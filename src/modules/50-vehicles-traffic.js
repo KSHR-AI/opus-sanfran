@@ -1,0 +1,764 @@
+/**
+ * 50-vehicles-traffic — everything on wheels.
+ *
+ *   • procedurally lofted sedans / coupes / SUVs / hatchbacks / delivery vans /
+ *     pickups / Muni trolley-buses, with clearcoat paint, tinted glass, chrome,
+ *     rubber and correct proportions (see lib/50-vehicles-traffic/carbody.js)
+ *   • the drivable hero car
+ *   • AI traffic flowing in the lanes, headlights and taillights when it is dark
+ *   • cars parked nose-to-tail along both curbs, the way an SF block actually looks
+ *   • burning wrecks with fire and vertical smoke columns for the combat framing
+ *
+ * CAMERA OWNERSHIP
+ *   This module owns the camera ONLY when `ctx.preset.kind === 'chase'`, and even
+ *   then it does not touch it until the player presses a key: the rig seeds itself
+ *   from `ctx.preset.camera` and stays a strict no-op until live input arrives, so
+ *   the hand-tuned bar framing is never silently overridden. For every other
+ *   preset kind the rig is not created at all.
+ *
+ * TERRAIN
+ *   `registry.on('terrain', ...)` supplies ground height and, if it publishes
+ *   them, lane centre lines. Everything is duck-typed, sanity-checked once and
+ *   permanently disabled on the first bad answer — a terrain module that throws
+ *   or returns NaN must not take the traffic down with it.
+ */
+import * as THREE from 'three';
+import { ARCHETYPES, bodyGeometry, wheelGeometries } from '../lib/50-vehicles-traffic/carbody.js';
+import { FireColumn } from '../lib/50-vehicles-traffic/vfx.js';
+import {
+  rimTexture, plateTexture, smokeTexture, flameTexture,
+  blobShadowTexture, glowTexture, scorchTexture, signTexture,
+} from '../lib/50-vehicles-traffic/textures.js';
+
+const TAG = '[50-vehicles-traffic]';
+
+/* ============================================================== module state */
+
+const S = {
+  installed: false,
+  scene: null,
+  preset: null,
+  rng: null,
+  lightsOn: false,
+  night: false,
+  vehicles: [],      // every vehicle in the world
+  moving: [],        // the subset the AI ticks
+  wheels: null,      // instanced tyre/rim pool
+  fires: [],
+  hero: null,
+  lanes: null,
+  ground: null,
+  rig: null,
+  mats: new Map(),
+  tmp: {
+    m: new THREE.Matrix4(), m2: new THREE.Matrix4(), q: new THREE.Quaternion(),
+    v: new THREE.Vector3(), v2: new THREE.Vector3(), e: new THREE.Euler(),
+  },
+};
+
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+
+/* ================================================================== terrain */
+
+/**
+ * Duck-typed adapter over whatever the terrain module publishes. Every call is
+ * wrapped: one throw or one non-finite answer and we fall back to flat ground
+ * for the rest of the run rather than NaN-ing every vehicle matrix.
+ */
+function makeGround() {
+  return {
+    fn: null,
+    normals: false,
+    heightAt(x, z) {
+      if (!this.fn) return 0;
+      let y;
+      try { y = this.fn(x, z); } catch (err) {
+        console.warn(`${TAG} terrain height query threw — falling back to flat ground`, err);
+        this.fn = null;
+        return 0;
+      }
+      return Number.isFinite(y) ? y : 0;
+    },
+    adopt(t) {
+      if (!t || this.fn) return false;
+      const names = ['heightAt', 'getHeight', 'sampleHeight', 'groundHeight', 'elevationAt', 'heightAtWorld'];
+      for (const n of names) {
+        const f = typeof t[n] === 'function' ? t[n].bind(t) : null;
+        if (!f) continue;
+        try {
+          const a = f(0, 0), b = f(14.5, -63.25), c = f(-40, 120);
+          if (![a, b, c].every(Number.isFinite)) continue;
+          this.fn = f;
+          console.log(`${TAG} using terrain.${n}() for ground height (h(0,0)=${a.toFixed(2)})`);
+          return true;
+        } catch { /* try the next name */ }
+      }
+      return false;
+    },
+  };
+}
+
+/* ==================================================================== lanes */
+
+/**
+ * Lane model for the hero street.
+ *
+ * The whole scene is authored around one street running along Z through the
+ * origin with the camera looking down -Z. Defaults match the street grid the
+ * terrain piece lays down (centre line on x=0, lane centres at +-3.21 and
+ * +-6.14, kerbs at +-8.4) so traffic sits on the painted lanes whether or not
+ * that module has published anything yet.
+ *
+ * The kerb lane is the PARKED lane — that is what an SF arterial looks like, and
+ * it also keeps moving traffic from driving through the parked row.
+ */
+function makeLanes(registry) {
+  const centerX = 0;         // double-yellow
+  const model = {
+    centerX,
+    laneW: 2.93,
+    halfRoad: 8.4,
+    // dir: -1 travels away from the camera (-Z), +1 comes toward it.
+    lanes: [
+      { x: 3.21, dir: -1 },
+      { x: -3.21, dir: +1 },
+    ],
+    // yaw 0 faces +Z, yaw PI faces -Z: each row parks with its side's flow.
+    parkRows: [
+      { x: -6.95, yaw: 0, from: -7 },
+      { x: 6.95, yaw: Math.PI, from: -9.5 },
+    ],
+    kerbRight: 8.4,
+    kerbLeft: -8.4,
+    source: 'fallback',
+  };
+
+  // If a road/terrain module publishes lanes in a recognisable shape, prefer it.
+  const adopt = (obj) => {
+    if (!obj) return;
+    const raw = Array.isArray(obj) ? obj : (obj.lanes || obj.lanePaths || obj.trafficLanes);
+    if (!Array.isArray(raw) || raw.length < 2) return;
+    const lanes = [];
+    for (const l of raw) {
+      const x = Number(l && (l.x ?? l.offset ?? l.centerX));
+      const dir = Number(l && (l.dir ?? l.direction ?? -1));
+      if (!Number.isFinite(x) || !(dir === 1 || dir === -1)) return;
+      lanes.push({ x, dir });
+    }
+    model.lanes = lanes;
+    model.source = 'registry';
+    console.log(`${TAG} adopted ${lanes.length} published lane(s)`);
+  };
+  registry.on('roads', adopt);
+  return model;
+}
+
+/* ================================================================ materials */
+
+function mat(key, make) {
+  if (!S.mats.has(key)) S.mats.set(key, make());
+  return S.mats.get(key);
+}
+
+const PAINT = [
+  0xdfe2e4, 0xc9ccd0, 0x9aa0a7, 0x6f757c, 0x3b4046, 0x181b20,
+  0x22314c, 0x2d4a58, 0x1f3d2e, 0x7d1f1c, 0x4a2530, 0x8a7f6b,
+  0x5a6b7a, 0xb8b2a4,
+];
+
+function paintMaterial(hex, { matte = false } = {}) {
+  // Automotive paint is a diffuse basecoat under a thin specular clearcoat — NOT
+  // a mirror. Push metalness up and the roof turns into a chrome plate that
+  // mirrors the sky and the whole car loses its form; the clearcoat lobe alone
+  // carries the highlight.
+  return mat(`paint:${hex}:${matte}`, () => new THREE.MeshPhysicalMaterial({
+    color: hex,
+    metalness: matte ? 0.05 : 0.14,
+    roughness: matte ? 0.70 : 0.44,
+    clearcoat: matte ? 0.25 : 0.85,
+    clearcoatRoughness: matte ? 0.42 : 0.21,
+    envMapIntensity: matte ? 0.42 : 0.50,
+  }));
+}
+
+function slotMaterial(slot, hex, variant) {
+  if (variant === 'burnt') {
+    switch (slot) {
+      case 'paint': return mat('burnt:paint', () => new THREE.MeshStandardMaterial({
+        color: 0x14120f, roughness: 0.88, metalness: 0.28, envMapIntensity: 0.5,
+      }));
+      case 'glass': return mat('burnt:glass', () => new THREE.MeshStandardMaterial({
+        color: 0x08090a, roughness: 0.95, metalness: 0.1, envMapIntensity: 0.25,
+      }));
+      case 'chrome': return mat('burnt:chrome', () => new THREE.MeshStandardMaterial({
+        color: 0x2a2724, roughness: 0.72, metalness: 0.6, envMapIntensity: 0.5,
+      }));
+      case 'tail': case 'head': case 'plate': case 'accent':
+        return mat('burnt:dark', () => new THREE.MeshStandardMaterial({
+          color: 0x100f0d, roughness: 0.9, metalness: 0.2, envMapIntensity: 0.3,
+        }));
+      default: return mat('burnt:trim', () => new THREE.MeshStandardMaterial({
+        color: 0x0c0b0a, roughness: 0.95, metalness: 0.05, envMapIntensity: 0.2,
+      }));
+    }
+  }
+
+  switch (slot) {
+    case 'paint':
+      return paintMaterial(hex, { matte: variant === 'matte' });
+    case 'glass':
+      // Deliberately opaque. There is no modelled interior, so a transparent
+      // window would show the road through the far side of the car; heavily
+      // tinted glass with a strong environment reflection reads correctly and
+      // is what makes the greenhouse glow warm at golden hour.
+      return mat('glass', () => new THREE.MeshPhysicalMaterial({
+        color: 0x080a0e, metalness: 0.0, roughness: 0.10,
+        clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.05,
+      }));
+    case 'trim':
+      return mat('trim', () => new THREE.MeshStandardMaterial({
+        color: 0x1a1c20, roughness: 0.78, metalness: 0.15, envMapIntensity: 0.6,
+      }));
+    case 'chrome':
+      return mat('chrome', () => new THREE.MeshStandardMaterial({
+        color: 0x9fa6ae, roughness: 0.28, metalness: 0.95, envMapIntensity: 0.9,
+      }));
+    case 'tail': {
+      const on = variant !== 'unlit';
+      return mat(`tail:${S.night}:${on}`, () => new THREE.MeshStandardMaterial({
+        color: 0x3a0507, roughness: 0.22, metalness: 0.1,
+        emissive: 0xe01005,
+        emissiveIntensity: !on ? 0.06 : (S.night ? 1.5 : (S.lightsOn ? 0.62 : 0.16)),
+        envMapIntensity: 0.9,
+      }));
+    }
+    case 'head': {
+      const on = variant !== 'unlit';
+      return mat(`head:${S.night}:${on}`, () => new THREE.MeshStandardMaterial({
+        color: 0xb8c2cf, roughness: 0.12, metalness: 0.25,
+        emissive: 0xfff0cf,
+        emissiveIntensity: !on ? 0.05 : (S.night ? 2.6 : (S.lightsOn ? 1.35 : 0.2)),
+        envMapIntensity: 1.1,
+      }));
+    }
+    case 'plate':
+      return mat('plate', () => new THREE.MeshStandardMaterial({
+        map: plateTexture(S.rng), color: 0xffffff, roughness: 0.55, metalness: 0.05,
+        emissive: 0xffffff, emissiveMap: plateTexture(S.rng),
+        emissiveIntensity: S.night ? 0.5 : 0.22,
+        side: THREE.DoubleSide, envMapIntensity: 0.8,
+      }));
+    case 'accent':
+      return mat(`accent:${hex}`, () => new THREE.MeshStandardMaterial({
+        color: hex, roughness: 0.5, metalness: 0.1, envMapIntensity: 0.9,
+      }));
+    default:
+      return paintMaterial(hex);
+  }
+}
+
+/* =============================================================== wheel pool */
+
+/**
+ * Every tyre in the city is one InstancedMesh and every rim face is another, so
+ * ~160 wheels cost two draw calls instead of hundreds.
+ */
+class WheelPool {
+  constructor(scene, max) {
+    const { tyre, rim } = wheelGeometries();
+    const tyreMat = new THREE.MeshStandardMaterial({
+      color: 0x141519, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.45,
+    });
+    const rimMat = new THREE.MeshStandardMaterial({
+      map: rimTexture(5), color: 0xffffff, roughness: 0.34, metalness: 0.82,
+      envMapIntensity: 1.2, transparent: false,
+    });
+    this.tyres = new THREE.InstancedMesh(tyre, tyreMat, max);
+    this.rims = new THREE.InstancedMesh(rim, rimMat, max);
+    for (const m of [this.tyres, this.rims]) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.count = 0;
+      scene.add(m);
+    }
+    this.n = 0;
+    this.max = max;
+    this._flip = new THREE.Matrix4().makeRotationY(Math.PI);
+    this._t = new THREE.Matrix4();
+    this._r = new THREE.Matrix4();
+    this._s = new THREE.Matrix4();
+    this._w = new THREE.Matrix4();
+  }
+
+  alloc(count) {
+    const base = this.n;
+    this.n = Math.min(this.max, this.n + count);
+    this.tyres.count = this.n;
+    this.rims.count = this.n;
+    return base;
+  }
+
+  /** Write one wheel's world matrices from the vehicle transform + local slot. */
+  write(slot, parentMatrix, w, spin) {
+    if (slot >= this.max) return;
+    const sx = Math.sign(w.x) || 1;
+    this._t.makeTranslation(w.x, w.y, w.z);
+    this._r.makeRotationX(spin);
+    // tyre: radius on Y/Z, width on X
+    this._w.copy(this._t).multiply(this._r).multiply(this._s.makeScale(w.w, w.r, w.r));
+    this._w.premultiply(parentMatrix);
+    this.tyres.setMatrixAt(slot, this._w);
+    // rim face: sits on the outer sidewall, flipped to face outward on the left
+    this._t.makeTranslation(w.x + sx * (w.w * 0.5 + 0.004), w.y, w.z);
+    this._w.copy(this._t).multiply(this._r);
+    if (sx < 0) this._w.multiply(this._flip);
+    this._w.multiply(this._s.makeScale(1, w.r, w.r));
+    this._w.premultiply(parentMatrix);
+    this.rims.setMatrixAt(slot, this._w);
+  }
+
+  flush() {
+    this.tyres.instanceMatrix.needsUpdate = true;
+    this.rims.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/* ================================================================= vehicles */
+
+function glowPlane(size, color, opacity, facing) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({
+      map: glowTexture(), color, transparent: true, opacity,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.FrontSide,
+      toneMapped: true, fog: false,
+    }),
+  );
+  if (facing < 0) m.rotation.y = Math.PI;
+  m.renderOrder = 6;
+  return m;
+}
+
+/**
+ * Build one vehicle: a single merged mesh with per-slot materials, an ambient
+ * contact blob and (when it is dark) additive lamp glows. Wheels live in the
+ * shared instanced pool.
+ */
+function makeVehicle(key, hex, opts = {}) {
+  const { geometry, wheels, lamps, spec } = bodyGeometry(key);
+  const variant = opts.variant || null;
+  const mats = geometry.userData.slots.map((slot) => {
+    // A parked car's lamps are off. Emissive headlights on every kerbside car
+    // turns a quiet block into a showroom.
+    if (opts.parked && (slot === 'tail' || slot === 'head')) return slotMaterial(slot, hex, 'unlit');
+    return slotMaterial(slot, opts.accent && slot === 'accent' ? opts.accent : hex, variant);
+  });
+  const mesh = new THREE.Mesh(geometry, mats);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+
+  const group = new THREE.Group();
+  group.add(mesh);
+  group.name = `vehicle-${key}`;
+
+  // Ambient contact darkening — grounds the car even where the sun shadow is
+  // soft or the vehicle sits outside the shadow cascade.
+  const blob = new THREE.Mesh(
+    new THREE.PlaneGeometry(spec.len * 1.16, spec.wid * 1.62),
+    new THREE.MeshBasicMaterial({
+      map: blobShadowTexture(), color: 0x000000, transparent: true,
+      opacity: variant === 'burnt' ? 0.62 : 0.46, depthWrite: false, fog: true,
+    }),
+  );
+  blob.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+  blob.position.y = 0.018;
+  blob.renderOrder = 1;
+  group.add(blob);
+
+  if (S.lightsOn && variant !== 'burnt' && !opts.parked) {
+    // Daylight running lamps read as a small hot core, not a halo; only after
+    // sunset does the glow itself become a light source in frame.
+    const gain = (opts.glow ?? 1) * (S.night ? 0.85 : 0.30);
+    for (const l of lamps.head) {
+      const g = glowPlane(Math.max(0.75, l.w * 2.4) * (S.night ? 1.25 : 0.9), 0xfff0cf, gain, +1);
+      g.position.set(l.x, l.y, l.z + 0.02);
+      group.add(g);
+    }
+    for (const l of lamps.tail) {
+      const g = glowPlane(Math.max(0.5, l.w * 1.7), 0xff2a12, gain * 0.8, -1);
+      g.position.set(l.x, l.y, l.z - 0.02);
+      group.add(g);
+    }
+  }
+
+  // After dark the headlights have to put light ON something or the street reads
+  // as a row of glowing dots. One additive pool per car on the road ahead — no
+  // real lights, because 40 vehicles x 2 spotlights blows the uniform budget and
+  // tanks the frame long before it looks good.
+  if (S.night && !opts.parked && variant !== 'burnt') {
+    const pool = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.2, 17),
+      new THREE.MeshBasicMaterial({
+        map: glowTexture(), color: 0xffe3b0, transparent: true, opacity: 0.30,
+        blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+      }),
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(0, 0.03, spec.len * 0.5 + 6.4);
+    pool.renderOrder = 3;
+    group.add(pool);
+  }
+
+  if (opts.taxiSign) {
+    const sign = new THREE.Mesh(
+      new THREE.BoxGeometry(0.66, 0.20, 0.26),
+      new THREE.MeshStandardMaterial({
+        map: signTexture('TAXI', '#f6d21f', '#141414'),
+        emissive: 0xffcc44, emissiveIntensity: S.lightsOn ? 0.55 : 0.12,
+        roughness: 0.5, metalness: 0.0,
+      }),
+    );
+    sign.position.set(0, spec.hgt + 0.10, spec.len * 0.06);
+    sign.castShadow = true;
+    group.add(sign);
+  }
+
+  const slot = S.wheels.alloc(wheels.length);
+  const v = {
+    key, group, mesh, spec, wheels, lamps, slot,
+    spin: 0, yaw: 0, x: 0, z: 0, speed: 0, dynamic: false,
+    wheelScale: opts.flatTyres ? 0.86 : 1,
+  };
+  S.vehicles.push(v);
+  return v;
+}
+
+/** Place a vehicle, conform it to the ground and push its wheel matrices. */
+function placeVehicle(v, x, z, yaw, roll = 0) {
+  v.x = x; v.z = z; v.yaw = yaw;
+  const g = S.ground;
+  const y = g.heightAt(x, z);
+  // Pitch/roll from the ground under the axles — SF is not flat.
+  const half = v.spec.len * 0.42;
+  const sinY = Math.sin(yaw), cosY = Math.cos(yaw);
+  const yF = g.heightAt(x + sinY * half, z + cosY * half);
+  const yR = g.heightAt(x - sinY * half, z - cosY * half);
+  const pitch = Math.atan2(yR - yF, half * 2);
+  const halfW = v.spec.wid * 0.45;
+  const yL = g.heightAt(x - cosY * halfW, z + sinY * halfW);
+  const yRt = g.heightAt(x + cosY * halfW, z - sinY * halfW);
+  const bank = Math.atan2(yL - yRt, halfW * 2);
+
+  v.group.position.set(x, (yF + yR) * 0.5, z);
+  S.tmp.e.set(pitch, yaw, bank + roll, 'YXZ');
+  v.group.quaternion.setFromEuler(S.tmp.e);
+  v.group.updateMatrixWorld(true);
+  writeWheels(v);
+}
+
+function writeWheels(v) {
+  const pm = v.group.matrixWorld;
+  for (let i = 0; i < v.wheels.length; i++) {
+    const w = v.wheels[i];
+    S.wheels.write(v.slot + i, pm, {
+      x: w.x, y: w.y * v.wheelScale, z: w.z,
+      r: w.r * v.wheelScale, w: w.w,
+    }, v.spin);
+  }
+}
+
+/* ============================================================== the traffic */
+
+function pickArchetype(r) {
+  const roll = r();
+  if (roll < 0.34) return 'sedan';
+  if (roll < 0.50) return 'suv';
+  if (roll < 0.64) return 'hatch';
+  if (roll < 0.75) return 'coupe';
+  if (roll < 0.85) return 'pickup';
+  return 'van';
+}
+
+function spawnTraffic(ctx) {
+  const r = S.rng;
+  const lanes = S.lanes.lanes;
+  // Nothing moving inside 30m: ref 04 has clear road around the hero and a car
+  // running alongside the camera at frame-zero just crowds the composition.
+  const zNear = -30, zFar = -300;
+
+  for (let li = 0; li < lanes.length; li++) {
+    const lane = lanes[li];
+    let z = zNear - r() * 22;
+    while (z > zFar) {
+      const gap = 13 + r() * 27;
+      z -= gap;
+      let key = pickArchetype(r);
+      let hex = PAINT[Math.floor(r() * PAINT.length)];
+      const opts = {};
+      if (r() < 0.10) { key = 'sedan'; hex = 0xf0b400; opts.taxiSign = true; opts.variant = 'matte'; }
+      else if (r() < 0.055) { key = 'bus'; hex = 0xe6e7e6; opts.accent = 0xb02b23; }
+      const v = makeVehicle(key, hex, opts);
+      v.lane = lane;
+      v.dynamic = true;
+      v.speed = (lane.dir < 0 ? 11.5 : 12.5) + r() * 5.5;
+      v.desired = v.speed;
+      const jitter = (r() - 0.5) * 0.42;
+      placeVehicle(v, lane.x + jitter, z, lane.dir < 0 ? Math.PI : 0);
+      v.jitter = jitter;
+      S.scene.add(v.group);
+      S.moving.push(v);
+    }
+  }
+  console.log(`${TAG} ${S.moving.length} moving vehicle(s) in ${lanes.length} lane(s)`);
+}
+
+function spawnParked(ctx) {
+  const r = S.rng;
+  let n = 0;
+  const combat = S.preset.kind === 'combat';
+  for (let row of S.lanes.parkRows) {
+    // In the combat framing the right kerb is where the wrecks burn — keep it clear.
+    if (combat && row.x > 0) row = { ...row, from: -46 };
+    // Start well down the block: a car parked level with the camera fills a
+    // third of the frame with a door and reads as an obstruction, not scenery.
+    let z = row.from - r() * 3;
+    while (z > -150) {
+      // Gaps thin out down the block; keep the near kerb solid so the frame reads
+      // like an SF commercial street rather than a car park with holes in it.
+      if (r() < (z > -60 ? 0.06 : 0.16)) { z -= 4.5 + r() * 9; continue; }
+      const key = pickArchetype(r);
+      const spec = ARCHETYPES[key];
+      const hex = PAINT[Math.floor(r() * PAINT.length)];
+      const v = makeVehicle(key, hex, { parked: true, variant: r() < 0.25 ? 'matte' : null });
+      placeVehicle(v, row.x + (r() - 0.5) * 0.22, z - spec.len * 0.5, row.yaw + (r() - 0.5) * 0.05);
+      S.scene.add(v.group);
+      z -= spec.len + 0.6 + r() * 1.15;
+      n++;
+    }
+  }
+  console.log(`${TAG} ${n} parked vehicle(s)`);
+}
+
+function tickTraffic(dt) {
+  const zNear = 34, zFar = -320;
+  for (const v of S.moving) {
+    // crude car-following: slow for whatever is close ahead in the same lane
+    let gapAhead = 1e9;
+    for (const o of S.moving) {
+      if (o === v || o.lane !== v.lane) continue;
+      const d = (o.z - v.z) * v.lane.dir;
+      if (d > 0 && d < gapAhead) gapAhead = d;
+    }
+    const want = gapAhead < 16 ? v.desired * clamp((gapAhead - 6) / 10, 0.12, 1) : v.desired;
+    v.speed += clamp(want - v.speed, -6 * dt, 3 * dt);
+    let z = v.z + v.lane.dir * v.speed * dt;
+    if (v.lane.dir < 0 && z < zFar) z = zNear + (z - zFar);
+    if (v.lane.dir > 0 && z > zNear) z = zFar + (z - zNear);
+    v.spin -= (v.lane.dir * v.speed * dt) / v.spec.tyre;
+    placeVehicle(v, v.lane.x + v.jitter, z, v.lane.dir < 0 ? Math.PI : 0);
+  }
+}
+
+/* ================================================================== wrecks */
+
+function spawnWrecks(ctx) {
+  const r = S.rng;
+  const smoke = smokeTexture();
+  const flame = flameTexture();
+  const spots = [
+    { x: S.lanes.centerX + 2.0, z: -9.8, yaw: Math.PI * 0.82, key: 'coupe', scale: 1.05 },
+    { x: S.lanes.centerX + 6.3, z: -17.2, yaw: Math.PI * 1.26, key: 'sedan', scale: 0.92 },
+  ];
+  for (const s of spots) {
+    const v = makeVehicle(s.key, 0x14120f, { variant: 'burnt', flatTyres: true });
+    placeVehicle(v, s.x, s.z, s.yaw, 0.035 * (r() - 0.5));
+    S.scene.add(v.group);
+
+    const scorch = new THREE.Mesh(
+      new THREE.PlaneGeometry(11 * s.scale, 11 * s.scale),
+      new THREE.MeshBasicMaterial({
+        map: scorchTexture(), color: 0x000000, transparent: true,
+        opacity: 0.72, depthWrite: false, fog: true,
+      }),
+    );
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.position.set(s.x, S.ground.heightAt(s.x, s.z) + 0.012, s.z);
+    scorch.renderOrder = 0;
+    S.scene.add(scorch);
+
+    const fire = new FireColumn({
+      origin: new THREE.Vector3(s.x, S.ground.heightAt(s.x, s.z) + 0.5, s.z),
+      flameTex: flame, smokeTex: smoke, rng: r, scale: s.scale,
+      wind: new THREE.Vector3(0.62, 0, -0.22),
+    });
+    S.scene.add(fire.group);
+    S.fires.push(fire);
+  }
+  // Pre-warm so the column is already tall on frame one — a screenshot is taken
+  // half a second after boot and an unwarmed plume is just a puff at the bumper.
+  for (let i = 0; i < 300; i++) for (const f of S.fires) f.step(1 / 45);
+  console.log(`${TAG} ${S.fires.length} burning wreck(s)`);
+}
+
+/* ============================================================== chase rig */
+
+/**
+ * Chase camera. Seeded from the preset so frame zero is byte-identical to the
+ * host framing, and completely inert until a key is pressed.
+ */
+function makeChaseRig(ctx) {
+  const cam = ctx.camera;
+  const rig = {
+    engaged: false,
+    keys: Object.create(null),
+    offset: new THREE.Vector3(),
+    lookOffset: new THREE.Vector3(),
+    pos: cam.position.clone(),
+    look: new THREE.Vector3().fromArray(ctx.preset.camera.lookAt),
+  };
+
+  const onKey = (down) => (e) => {
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (!['w', 'a', 's', 'd', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'Shift'].includes(k)) return;
+    rig.keys[k] = down;
+    if (down && !rig.engaged) engage();
+    e.preventDefault();
+  };
+
+  function engage() {
+    rig.engaged = true;
+    const hero = S.hero;
+    if (!hero) return;
+    // Freeze the *current* camera relationship so engaging does not snap.
+    hero.group.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(hero.group.matrixWorld).invert();
+    rig.offset.copy(cam.position).applyMatrix4(inv);
+    rig.lookOffset.copy(rig.look).applyMatrix4(inv);
+    console.log(`${TAG} chase camera engaged`);
+  }
+
+  addEventListener('keydown', onKey(true));
+  addEventListener('keyup', onKey(false));
+  return rig;
+}
+
+function tickChase(ctx, dt) {
+  const rig = S.rig;
+  if (!rig || !rig.engaged) return;      // hard no-op until live input
+  const hero = S.hero;
+  if (!hero) return;
+  const k = rig.keys;
+  const throttle = (k.w || k.ArrowUp ? 1 : 0) - (k.s || k.ArrowDown ? 1 : 0);
+  const steer = (k.a || k.ArrowLeft ? 1 : 0) - (k.d || k.ArrowRight ? 1 : 0);
+  const brake = k[' '] ? 1 : 0;
+
+  const maxSpeed = k.Shift ? 46 : 33;
+  hero.speed += throttle * (throttle > 0 ? 11 : 16) * dt;
+  hero.speed *= 1 - (0.45 + brake * 3.2) * dt;
+  hero.speed = clamp(hero.speed, -9, maxSpeed);
+
+  const grip = clamp(Math.abs(hero.speed) / 9, 0, 1);
+  hero.yaw += steer * 1.35 * dt * grip * Math.sign(hero.speed || 1);
+  const x = hero.x + Math.sin(hero.yaw) * hero.speed * dt;
+  const z = hero.z + Math.cos(hero.yaw) * hero.speed * dt;
+  hero.spin -= (hero.speed * dt) / hero.spec.tyre;
+  placeVehicle(hero, x, z, hero.yaw);
+
+  const cam = ctx.camera;
+  const want = S.tmp.v.copy(rig.offset).applyMatrix4(hero.group.matrixWorld);
+  const wantLook = S.tmp.v2.copy(rig.lookOffset).applyMatrix4(hero.group.matrixWorld);
+  const a = 1 - Math.exp(-6.5 * dt);
+  cam.position.lerp(want, a);
+  rig.look.lerp(wantLook, 1 - Math.exp(-9 * dt));
+  cam.lookAt(rig.look);
+}
+
+/* ================================================================== install */
+
+export function install(ctx) {
+  const { scene, THREE: T, registry, preset } = ctx;
+  S.installed = true;
+  S.scene = scene;
+  S.preset = preset;
+  S.rng = ctx.rng.fork('50-vehicles-traffic');
+  // Golden hour and later: everything on the street has its lights on. Ref 04 is
+  // shot with the sun at ~6 degrees; ref 06 is well after sunset.
+  S.lightsOn = !!preset.streetlights || preset.overcast > 0.75 || preset.sunElevation < 9;
+  S.night = !!preset.streetlights || preset.sunElevation < 0;
+  S.ground = makeGround();
+  S.lanes = makeLanes(registry);
+  S.wheels = new WheelPool(scene, 640);
+
+  registry.on('terrain', (t) => {
+    if (S.ground.adopt(t)) regroundAll();
+    if (t && (t.lanes || t.roads)) {
+      // A terrain module that also publishes lane geometry wins over the fallback,
+      // but never far enough to walk the hero off the street the camera is aimed at.
+      const before = S.lanes.lanes.slice();
+      try {
+        const raw = t.lanes || t.roads;
+        if (Array.isArray(raw) && raw.length >= 2 && raw.every((l) => Number.isFinite(l && l.x))) {
+          S.lanes.lanes = raw.map((l) => ({ x: l.x, dir: l.dir === 1 ? 1 : -1 }));
+          console.log(`${TAG} adopted ${S.lanes.lanes.length} lane(s) from terrain`);
+        }
+      } catch { S.lanes.lanes = before; }
+    }
+  });
+
+  /* ---- hero ---------------------------------------------------------- */
+  // Framing note: the chase preset puts the camera at (0, 2.62, 8.4) looking
+  // down -Z. Ref 04 has the car dead centre with its roof just under the
+  // horizon, which lands the rear bumper about 1.2m in front of the camera
+  // origin — hence z = -1.05 for a 4.6m car.
+  // The camera is hard-fixed on x = 0, so in the chase framing the hero has to
+  // ride the inner edge of its lane: far enough right that the double-yellow
+  // reads down its left flank (as in ref 04), near enough to centre that the
+  // camera still looks like it is sitting behind the car.
+  const heroLane = S.lanes.lanes.find((l) => l.dir < 0) || { x: 1.05, dir: -1 };
+  const heroX = preset.kind === 'chase' ? 1.05 : heroLane.x;
+  S.hero = makeVehicle('coupe', 0x1b2028, { glow: 1 });
+  S.hero.dynamic = true;
+  S.hero.speed = 0;
+  S.hero.yaw = Math.PI;
+  placeVehicle(S.hero, heroX, -1.05, Math.PI);
+  scene.add(S.hero.group);
+
+  spawnTraffic(ctx);
+  spawnParked(ctx);
+  if (preset.kind === 'combat') spawnWrecks(ctx);
+
+  if (preset.kind === 'chase') S.rig = makeChaseRig(ctx);
+
+  S.wheels.flush();
+
+  registry.set('vehicles', {
+    hero: S.hero,
+    all: S.vehicles,
+    moving: S.moving,
+    lanes: S.lanes,
+    heroPosition: () => S.hero.group.position.clone(),
+  });
+  registry.set('traffic.lanes', S.lanes);
+
+  console.log(`${TAG} installed — ${S.vehicles.length} vehicles, ${S.wheels.n} wheels, `
+    + `lights=${S.lightsOn}, lanes=${S.lanes.source}, kind=${preset.kind}`);
+}
+
+function regroundAll() {
+  for (const v of S.vehicles) placeVehicle(v, v.x, v.z, v.yaw);
+  S.wheels.flush();
+}
+
+/* =================================================================== update */
+
+export function update(ctx, dt) {
+  if (!S.installed) return;
+  const d = Math.min(dt, 0.05);
+  tickTraffic(d);
+  tickChase(ctx, d);
+  if (S.rig && S.rig.engaged) writeWheels(S.hero);
+  S.wheels.flush();
+  for (const f of S.fires) f.step(d);
+}
