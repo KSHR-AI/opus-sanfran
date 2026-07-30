@@ -25,8 +25,10 @@ import { PlanarReflection, makeWetSurface } from '../lib/10-terrain-streets/refl
 
 const PAINT_LIFT = 0.009;       // paint sits proud of the asphalt, as it does
 const ASPHALT_M = 11;           // metres covered by one asphalt texture tile
+const DETAIL_M = 2.0;           // metres covered by one aggregate tile (~1.3 cm grain)
 const CONCRETE_M = F.SIDEWALK_W;
-const MACRO_M = 76;             // the low-frequency puddle / repave-tone layer
+const MACRO_M = 76;             // the low-frequency repave-tone / polish layer
+const PUDDLE_M = 26;            // pools are 2-8 m, so their mask cannot tile at 76
 
 let S = null;                   // module state, shared with update()
 
@@ -110,7 +112,11 @@ function buildMaterials(ctx, wet) {
   const asph = T.asphaltCanvases(1024, seed, wet);
   const conc = T.concreteCanvases(512, seed + 100, wet, CONCRETE_M, 3);
   const grnd = T.groundCanvases(512, seed + 200);
-  const macroTex = tex(T.macroMaskCanvas(256, seed + 300), MACRO_M, false);
+  const macroTex = tex(T.macroMaskCanvas(512, seed + 300, MACRO_M, PUDDLE_M), MACRO_M, false);
+  // Sampled at DETAIL_M in the wet shader, at a grazing angle — this is the one
+  // texture that actually needs every anisotropic tap the card will give.
+  const grainTex = tex(T.asphaltDetailCanvas(512, seed + 700, DETAIL_M), DETAIL_M, false,
+    Math.min(16, renderer.capabilities.getMaxAnisotropy()));
   const paintTex = new THREE.CanvasTexture(T.paintCanvas(256, seed + 400, 0.34));
   paintTex.wrapS = paintTex.wrapT = THREE.RepeatWrapping;
   paintTex.colorSpace = THREE.SRGBColorSpace;
@@ -121,9 +127,11 @@ function buildMaterials(ctx, wet) {
     roughnessMap: tex(asph.roughness, ASPHALT_M, false),
     normalMap: tex(asph.normal, ASPHALT_M, false),
     normalScale: new THREE.Vector2(0.30 - wet * 0.21, 0.30 - wet * 0.21),
-    // A neutral road under a sky dome renders blue. Reference 07's wet asphalt
-    // samples warm — (138,113,100) — so bias the whole material warm.
-    color: new THREE.Color(0xfff4ea),
+    // A neutral road under a sky dome renders blue, so the material carries a
+    // warm bias — but only as a TINT. Reference 01's sunlit asphalt is luma 47
+    // and reference 07's wet asphalt is 70 against a 137 sidewalk; a colour
+    // multiplier anywhere near white leaves the road no dark floor to sit on.
+    color: new THREE.Color(0xf3e8dc),
     roughness: 1, metalness: 0,
     envMapIntensity: 1,
   });
@@ -206,7 +214,7 @@ function buildMaterials(ctx, wet) {
 
   return {
     asphaltMat, concreteMat, lotMat, curbRedMat, paintWhite, paintYellow,
-    railMat, slotMat, trackBedMat, groundMat, waterMat, macroTex, waterNrm,
+    railMat, slotMat, trackBedMat, groundMat, waterMat, macroTex, grainTex, waterNrm,
   };
 }
 
@@ -558,7 +566,13 @@ export function install(ctx) {
   ctx.registry.set('terrain', terrain);
 
   /* ---- materials & geometry ---------------------------------------------- */
-  // ?ts=nonorm,norough,norefl,nomacro — bisect the surfacing when it looks off.
+  // ?ts=... — bisect the surfacing when it looks off. Bisecting beats guessing:
+  // `blackroad,nowet,flatrough` is what proved the roadway's "milky wet veil"
+  // was a broad specular lobe off a globally-glossed roughness map, not albedo
+  // (zero-albedo road: luma 77 glossy vs 27 matte), after `norefl` had already
+  // ruled out the planar mirror.
+  //   nonorm norough nomap nomacro noenv blackroad flatrough nowet norefl
+  //   maskroad maskwalk maskbed maskpaint  (see the mask block below)
   const dbg = new Set((ctx.params?.get('ts') || '').split(',').filter(Boolean));
   const mats = buildMaterials(ctx, wet);
   if (dbg.size) {
@@ -568,7 +582,13 @@ export function install(ctx) {
       if (dbg.has('norough')) m.roughnessMap = null;
       if (dbg.has('nomap')) m.map = null;
     }
-    if (dbg.has('nomacro')) mats.macroTex.image = T.makeCanvas(4);
+    if (dbg.has('nomacro')) { mats.macroTex.image = T.makeCanvas(4); mats.macroTex.needsUpdate = true; }
+    if (dbg.has('noenv')) mats.asphaltMat.envMapIntensity = 0;
+    // ?ts=blackroad — how bright does the roadway render with ZERO albedo? That
+    // is the floor no amount of texture work can get under, and it decides
+    // whether the value gap is an albedo problem or a lighting one.
+    if (dbg.has('blackroad')) { mats.asphaltMat.map = null; mats.asphaltMat.color.setHex(0x000000); }
+    if (dbg.has('flatrough')) { mats.asphaltMat.roughnessMap = null; mats.asphaltMat.roughness = 1; }
   }
   const group = new THREE.Group();
   group.name = 'terrain-streets';
@@ -651,12 +671,55 @@ export function install(ctx) {
   });
   refl.setPlane(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
 
-  const wetOpts = { macroMap: mats.macroTex, macroScale: 1 / MACRO_M, wetness: wet };
-  makeWetSurface(mats.asphaltMat, refl.uniforms, { ...wetOpts, puddleDepth: 0.44, toneAmount: 0.22, polish: 0.16, blur: 0.012 });
-  makeWetSurface(mats.concreteMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.62, puddleDepth: 0.18, toneAmount: 0.11, polish: 0.05, blur: 0.011, fresnelFloor: 0.025 });
-  makeWetSurface(mats.lotMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.55, puddleDepth: 0.20, toneAmount: 0.13, polish: 0.05, blur: 0.012 });
-  makeWetSurface(mats.trackBedMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.75, puddleDepth: 0.22, toneAmount: 0.10, polish: 0.06, blur: 0.011 });
-  makeWetSurface(mats.curbRedMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.4, puddleDepth: 0.10, toneAmount: 0.09, polish: 0.03, blur: 0.011 });
+  const wetOpts = {
+    macroMap: mats.macroTex, macroScale: 1 / MACRO_M,
+    grainMap: mats.grainTex, grainScale: 1 / DETAIL_M,
+    puddleScale: 1 / PUDDLE_M, poolEdge: [0.478, 0.510],
+    wetness: wet,
+  };
+  // GRAIN_AMT is the single knob for near-field aggregate contrast; the target
+  // is the reference's 7-9 mean |dL/dx| on a mean of ~70 (12-15% of local mean).
+  // `sheen` is the mirror weight OUTSIDE a pool and has to stay near nothing —
+  // it was 0.56, which is what smeared a structureless white wash over the whole
+  // roadway; the reflected content belongs to the pools (`poolMirror`).
+  const GRAIN_AMT = 1.0;
+  if (!dbg.has('nowet')) makeWetSurface(mats.asphaltMat, refl.uniforms, {
+    ...wetOpts, puddleDepth: 0.44, toneAmount: 0.13, polish: 0.16, blur: 0.012,
+    grainAmount: GRAIN_AMT, grainFade: [30, 85], sheen: 0.10, poolMirror: 4.6,
+  });
+  // Kerb, sidewalk, block pad and track bed: same rule, slightly more forgiving.
+  // No grain — that is gated to the roadway by MIRAGE_ROAD_UV anyway, and
+  // darkening the sidewalk would move the value reference the road is measured
+  // against rather than fixing the road.
+  const dryish = { sheen: 0.20, poolMirror: 4.0 };
+  makeWetSurface(mats.concreteMat, refl.uniforms, { ...wetOpts, ...dryish, wetness: wet * 0.62, puddleDepth: 0.18, toneAmount: 0.11, polish: 0.05, blur: 0.011, fresnelFloor: 0.025 });
+  makeWetSurface(mats.lotMat, refl.uniforms, { ...wetOpts, ...dryish, wetness: wet * 0.55, puddleDepth: 0.20, toneAmount: 0.13, polish: 0.05, blur: 0.012 });
+  makeWetSurface(mats.trackBedMat, refl.uniforms, { ...wetOpts, ...dryish, wetness: wet * 0.75, puddleDepth: 0.22, toneAmount: 0.10, polish: 0.06, blur: 0.011 });
+  makeWetSurface(mats.curbRedMat, refl.uniforms, { ...wetOpts, ...dryish, wetness: wet * 0.4, puddleDepth: 0.10, toneAmount: 0.09, polish: 0.03, blur: 0.011 });
+
+  // ?ts=maskroad / ?ts=maskwalk — blow ONE material group out to flat emissive
+  // white. Shots are deterministic, so the mask shot registers pixel-for-pixel
+  // with the plain one and "differs here" is an exact material mask. That is the
+  // only honest way to say "this is asphalt and that is sidewalk" in a frame
+  // where kerb, track bed, block pad and roadway all interleave, and it is how
+  // the asphalt/sidewalk luma ratio in this piece gets verified rather than
+  // eyeballed. Purely a measuring instrument; nothing outside this branch sees it.
+  const maskSet = dbg.has('maskroad') ? [mats.asphaltMat]
+    : dbg.has('maskwalk') ? [mats.concreteMat, mats.lotMat]
+      : dbg.has('maskbed') ? [mats.trackBedMat]
+        : dbg.has('maskpaint') ? [mats.paintWhite, mats.paintYellow] : null;
+  if (maskSet) {
+    for (const m of maskSet) {
+      m.map = null; m.roughnessMap = null; m.normalMap = null; m.alphaMap = null;
+      m.color = new THREE.Color(0x000000);
+      m.emissive = new THREE.Color(0xffffff);
+      m.emissiveIntensity = 1.6;
+      m.transparent = false; m.opacity = 1;
+      m.onBeforeCompile = () => {};
+      m.customProgramCacheKey = () => 'mirage-mask';
+      m.needsUpdate = true;
+    }
+  }
 
   S = {
     ctx, refl, water, group, road, mats, wet,

@@ -151,24 +151,53 @@ export function asphaltCanvases(size, seed, wetness) {
   const img = ctx.createImageData(size, size);
   const d = img.data;
 
-  // Two rules learned the hard way from the reference plates:
-  //  - contrast must live at HIGH frequency (aggregate, tar) and stay low at
-  //    low frequency, or the road reads as blotchy wallpaper;
-  //  - asphalt is warm. Reference 07's wet road samples ~(138,113,100) and
-  //    reference 04's ~(106,82,61). A neutral grey renders blue under a sky
-  //    dome and instantly looks like untextured engine placeholder.
-  const base = 76 - wetness * 15;
+  // Three rules, all measured off the reference plates rather than guessed:
+  //
+  //  - Asphalt is the DARKEST large surface in the frame. Reference 01's road
+  //    in full midday sun measures luma 47 (rgb 61,43,36); reference 07's wet
+  //    road away from a pool measures 70 against a 137 sidewalk — a 1.95x
+  //    value split. A road that renders anywhere near its own kerb reads as
+  //    painted concrete, so the base has to sit low enough that the lighting
+  //    cannot lift it into the sidewalk's band.
+  //  - Wetness must never LIGHTEN the base. A water film drops diffuse albedo;
+  //    every bit of brightness a wet road gains is specular and belongs to the
+  //    puddle mask and the mirror. The coefficient here is deliberately small —
+  //    the overcast preset's own illumination already lands the wet road on the
+  //    reference value, so most of the wet/dry difference is carried by the
+  //    pools, not by this term.
+  //  - Contrast must live at HIGH frequency (aggregate, tar). Reference grain
+  //    is ~7-9 mean |dL/dx| on a mean of 47-70, i.e. 12-15% of local mean; a
+  //    flat dark sheet is no more convincing than a flat bright one.
+  const base = 70 - wetness * 2;
   const rough = new Float32Array(size * size);
   const height = new Float32Array(size * size);
 
   for (let k = 0; k < size * size; k++) {
     const f = fine[k], g = grain[k], b = blotch[k], m = meso[k];
-    let v = base + (b - 0.5) * 10 + (m - 0.5) * 9 + (g - 0.5) * 19 + (f - 0.5) * 54;
-    if (f > 0.77) v += (f - 0.77) * 250;             // exposed stone chips
+    let v = base + (b - 0.5) * 9 + (m - 0.5) * 8 + (g - 0.5) * 24 + (f - 0.5) * 64;
+    const chip = f > 0.75 ? (f - 0.75) * 330 : 0;    // exposed stone chips
+    v += chip;
+    if (v < 5) v = 5;
     const o = k * 4;
-    d[o] = v * 1.045 + 2; d[o + 1] = v; d[o + 2] = v * 0.945 - 1;
+    // Warm, and hard. A sky-lit road wants to render blue; reference 07's dry
+    // asphalt samples (79,71,61) and reference 01's (61,43,36), so the bitumen
+    // has to leave the mill warmer than the result is meant to look. The
+    // exposed stones do NOT: they are grey granite, and tinting them with the
+    // same multiplier is what makes a sunlit road read as sand rather than as
+    // asphalt, because saturation rides up with luminance.
+    const vm = Math.max(0, v - chip);
+    d[o] = vm * 1.28 + chip * 1.02 + 1;
+    d[o + 1] = vm + chip;
+    d[o + 2] = vm * 0.68 + chip * 0.97 - 1;
     d[o + 3] = 255;
-    rough[k] = 0.84 + (f - 0.5) * 0.20 + (b - 0.5) * 0.08;
+    // DRY asphalt is matte, and stays matte when it rains. A blanket roughness
+    // drop with wetness is what turns the whole roadway into one broad specular
+    // lobe fed by the sky: with a black albedo and this map at 0.37 the roadway
+    // still measured luma 77, versus 27 at roughness 1 — i.e. four fifths of the
+    // "wet road" was structureless sheen with no reflected content in it. Water
+    // gloss belongs to the puddle mask, which is hard-rimmed and covers a fifth
+    // of the surface, not to every square metre at once.
+    rough[k] = 0.95 + (f - 0.5) * 0.10 + (b - 0.5) * 0.06;
     height[k] = f * 0.82 + g * 0.18;
   }
   ctx.putImageData(img, 0, 0);
@@ -178,7 +207,17 @@ export function asphaltCanvases(size, seed, wetness) {
   for (let i = 0; i < 5; i++) {
     const px = rnd() * size, py = rnd() * size;
     const pw = size * (0.15 + rnd() * 0.4), ph = size * (0.1 + rnd() * 0.35);
-    const tone = (rnd() - 0.5) * 30;
+    // A repave patch is a different batch of asphalt — usually darker, because
+    // it is newer, occasionally lighter where the old surface is sun-bleached.
+    //
+    // MULTIPLY / LIGHTER, never a translucent flat fill. Two things went wrong
+    // with the flat fill: an absolute tone (the old 112) collapses into a 4-code
+    // whisper the moment the base is darkened, and any alpha under 1 mixes the
+    // aggregate underneath toward a constant — a 0.55 fill measured 1.9 lower
+    // mean |dL/dx| across the roadway, i.e. the seam was bought with the grain.
+    // Multiply scales the grain instead of averaging it away.
+    const darker = rnd() < 0.62;
+    const amt = 0.16 + rnd() * 0.26;
     for (const [ox, oy] of [[0, 0], [-size, 0], [0, -size], [-size, -size]]) {
       patchCtx.save();
       patchCtx.beginPath();
@@ -189,9 +228,14 @@ export function asphaltCanvases(size, seed, wetness) {
       patchCtx.lineTo(x0 + pw - rnd() * 8, y0 + ph - rnd() * 12);
       patchCtx.lineTo(x0 + rnd() * 14, y0 + ph - rnd() * 8);
       patchCtx.closePath();
-      patchCtx.fillStyle = rgb(112 + tone * 0.6, 110 + tone * 0.6, 106 + tone * 0.6, 0.30);
+      patchCtx.globalCompositeOperation = darker ? 'multiply' : 'lighter';
+      patchCtx.fillStyle = darker
+        ? rgb(255 * (1 - amt * 0.86), 255 * (1 - amt), 255 * (1 - amt * 1.12))
+        : rgb(base * amt * 1.22, base * amt, base * amt * 0.80);
       patchCtx.fill();
-      patchCtx.strokeStyle = rgb(48, 46, 44, 0.72);
+      // the cut line round the trench, which is what actually reads at distance
+      patchCtx.globalCompositeOperation = 'source-over';
+      patchCtx.strokeStyle = rgb(base * 0.32, base * 0.30, base * 0.29, 0.85);
       patchCtx.lineWidth = 2.5 + rnd() * 3;
       patchCtx.stroke();
       patchCtx.restore();
@@ -207,7 +251,7 @@ export function asphaltCanvases(size, seed, wetness) {
     const ang = rnd() * Math.PI * 2;
     const len = size * (0.15 + rnd() * 0.7);
     for (const [ox, oy] of [[0, 0], [size, 0], [-size, 0], [0, size], [0, -size]]) {
-      ctx.strokeStyle = rgb(24, 22, 22, 0.92);
+      ctx.strokeStyle = rgb(base * 0.30, base * 0.28, base * 0.28, 0.92);
       ctx.lineWidth = w;
       squiggle(ctx, mulberry(seed + i * 131), x + ox, y + oy, len, ang, 0.55);
     }
@@ -218,8 +262,10 @@ export function asphaltCanvases(size, seed, wetness) {
     const x = rnd() * size, y = rnd() * size;
     const r = size * (0.01 + rnd() * 0.05);
     const g2 = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const dark = rnd() < 0.5;
-    g2.addColorStop(0, dark ? 'rgba(26,24,24,0.5)' : 'rgba(150,148,142,0.22)');
+    const dark = rnd() < 0.62;
+    g2.addColorStop(0, dark
+      ? rgb(base * 0.30, base * 0.28, base * 0.28, 0.5)
+      : rgb(base * 1.55, base * 1.50, base * 1.42, 0.20));
     g2.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g2;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
@@ -230,9 +276,12 @@ export function asphaltCanvases(size, seed, wetness) {
   const painted = ctx.getImageData(0, 0, size, size).data;
   for (let k = 0; k < size * size; k++) {
     const lum = painted[k * 4] / 255;
-    // dark stuff (tar, oil) is smoother; bright aggregate is rougher
-    rough[k] = Math.max(0.05, Math.min(1, rough[k] * (0.55 + lum * 0.9)));
-    rough[k] = rough[k] * (1 - wetness * 0.40);
+    // Dark stuff (tar, oil) is smoother; bright aggregate is rougher. Measured
+    // RELATIVE to the base — an absolute luminance term silently glosses the
+    // whole road the moment the base is darkened, which is how a 0.94 map ends
+    // up shipping at 0.37.
+    const rel = Math.max(0.4, Math.min(1.6, lum / (base / 255)));
+    rough[k] = Math.max(0.28, Math.min(1, rough[k] * (0.74 + 0.26 * rel)));
     height[k] = height[k] * 0.82 + lum * 0.18;
   }
 
@@ -241,6 +290,60 @@ export function asphaltCanvases(size, seed, wetness) {
     roughness: grayFromField(rough, size, 0, 1),
     normal: normalFromHeight(height, size, (1 - wetness * 0.5) * 1.9),
   };
+}
+
+/**
+ * The near-field aggregate layer.
+ *
+ * The albedo above tiles over ~11 m so its repave patches and tar snakes stay
+ * the right size. At 1024 px that is 93 texels/m, and a metre of near-field
+ * roadway spans 250-300 screen pixels — so its own 5 cm grain arrives on screen
+ * magnified 3x, as mush. This canvas carries ONLY the aggregate, so it can tile
+ * every couple of metres (where 5 cm stones land at roughly one texel per pixel)
+ * without any repeating landmark to give the tiling away. It is a multiplier
+ * about 0.5, not a colour: 0.5 = leave the albedo alone.
+ *
+ * @param {number} metres  world size of one tile — sets the stone size
+ */
+export function asphaltDetailCanvas(size, seed, metres = 2.0, stone = 0.013, dither = 0.38) {
+  // `stone` is the world size of one grain. Reference 01 at 4x magnification is
+  // a dense field of grains about 1.5 cm across — not 5 cm cobbles: at 275
+  // screen px per near-field metre a 5 cm stone spans 14 px and the surface
+  // measures a flat 3 mean |dL/dx|, where the reference measures 8-9.
+  //
+  // Amplitude alone cannot close that gap: smoothed value noise puts its energy
+  // at the CELL scale, and once a cell is three pixels wide, doubling its
+  // contrast buys very little gradient. So the field is deliberately two-part —
+  // clumps at the grain scale, plus a per-texel term that carries the sand-sized
+  // sparkle at exactly one texel, which is where |dL/dx| actually lives.
+  //
+  // NOTE for whoever tunes motion: `dither` is single-texel energy, so it will
+  // crawl slightly under camera movement the way real film grain does. It is
+  // also most of the near-field |dL/dx| — drop it and the road goes back to
+  // measuring 3 against the reference's 8.
+  const cells = Math.max(8, Math.round(metres / stone));
+  const f = noiseField(size, cells, 2, seed + 61, 0.5);
+  const rnd = mulberry(seed + 77);
+  const c = makeCanvas(size);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let k = 0; k < size * size; k++) {
+    // S-curve first: value noise is far too Gaussian to read as crushed stone.
+    const t0 = f[k];
+    const t = t0 < 0.5 ? 0.5 * Math.pow(t0 * 2, 1.7) : 1 - 0.5 * Math.pow((1 - t0) * 2, 1.7);
+    // Asphalt is a dark bitumen matrix with a minority of pale stones catching
+    // the light — not a symmetric wobble. Skew the top end.
+    let v = (t - 0.5) * 1.55;
+    if (t > 0.70) v += (t - 0.70) * 2.6;
+    v += (rnd() - 0.5) * dither;
+    const g = Math.max(0, Math.min(1, 0.5 + v));
+    const o = k * 4;
+    d[o] = d[o + 1] = d[o + 2] = g * 255;
+    d[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
 }
 
 /* --------------------------------------------------------------- concrete -- */
@@ -268,7 +371,10 @@ export function concreteCanvases(size, seed, wetness, metres = 4.2, jointsPerSid
     d[o] = v * 1.03 + 2; d[o + 1] = v; d[o + 2] = v * 0.94 - 1;
     d[o + 3] = 255;
     height[k] = g * 0.6 + b * 0.4;
-    rough[k] = (0.90 + (g - 0.5) * 0.09) * (1 - wetness * 0.30);
+    // Same rule as the asphalt: a blanket roughness drop with wetness turns the
+    // whole slab into one broad sky-fed specular lobe. Wet concrete is still
+    // concrete everywhere the water is not actually standing.
+    rough[k] = 0.92 + (g - 0.5) * 0.09;
   }
   ctx.putImageData(img, 0, 0);
 
@@ -309,7 +415,8 @@ export function concreteCanvases(size, seed, wetness, metres = 4.2, jointsPerSid
   for (let k = 0; k < size * size; k++) {
     const lum = painted[k * 4] / 255;
     height[k] = height[k] * 0.5 + lum * 0.5;
-    rough[k] = Math.max(0.05, Math.min(1, rough[k] * (0.7 + lum * 0.5)));
+    const rel = Math.max(0.4, Math.min(1.5, lum / (base / 255)));
+    rough[k] = Math.max(0.45, Math.min(1, rough[k] * (0.80 + 0.20 * rel)));
   }
   return {
     albedo: c,
@@ -369,11 +476,31 @@ export function paintCanvas(size, seed, wear) {
  * over tens of metres, so it breaks up the detail texture's tiling.
  *   R = puddle (1 = standing water)   G = tonal variation   B = wheel polish
  */
-export function macroMaskCanvas(size, seed, metres = 76) {
+export function macroMaskCanvas(size, seed, metres = 76, puddleMetres = 26) {
   const rnd = mulberry(seed + 99);
-  const puddle = noiseField(size, 5, 4, seed + 21);
+  // R is sampled at its OWN, much smaller repeat (see PUDDLE_M in the module):
+  // reference 07's pools are 2-8 m across with a rim under 20 cm, and a 76 m
+  // tile with five cells gives 15 m blobs whose rims are metres wide — which is
+  // exactly how wetness degenerates into ground fog. Size the cells off the
+  // repeat the shader will actually use, and leave the field SMOOTH so the
+  // shader can cut the rim as tight as the texel grid allows.
+  const puddle = noiseField(size, Math.max(4, Math.round(puddleMetres / 3)), 4, seed + 21);
   const tone = noiseField(size, 3, 3, seed + 22);
   const polish = noiseField(size, 9, 3, seed + 23);
+  // Remap the puddle field so its 78th percentile lands exactly on 0.5. The
+  // shader then thresholds at 0.5 and gets ~22% standing water regardless of
+  // how the octave sum happened to distribute.
+  {
+    const sorted = Float32Array.from(puddle).sort();
+    const pick = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+    const lo = pick(0.02), mid = pick(0.78), hi = pick(0.995);
+    for (let k = 0; k < puddle.length; k++) {
+      const v = puddle[k];
+      puddle[k] = v <= mid
+        ? 0.5 * (v - lo) / Math.max(1e-4, mid - lo)
+        : 0.5 + 0.5 * (v - mid) / Math.max(1e-4, hi - mid);
+    }
+  }
   // Reference 07's realism is 10-30 m tonal REGIONS with visible edges, left by
   // trenching and repaving — not smooth noise. Stamp those first, on their own
   // canvas, then fold the result into the tone channel.
@@ -407,10 +534,10 @@ export function macroMaskCanvas(size, seed, metres = 76) {
   const img = ctx.createImageData(size, size);
   const d = img.data;
   for (let k = 0; k < size * size; k++) {
-    // puddles are pools, not fog: threshold hard, then feather the rim
-    const p = Math.max(0, Math.min(1, (puddle[k] - 0.742) * 9.0));
+    // R stays the raw (percentile-normalised) depth field. The pool edge is cut
+    // in the shader, where it can be one texel wide instead of one cell wide.
     const o = k * 4;
-    d[o] = p * 255;
+    d[o] = Math.max(0, Math.min(255, puddle[k] * 255));
     d[o + 1] = Math.max(0, Math.min(255, stamped[o] + (tone[k] - 0.5) * 44));
     d[o + 2] = polish[k] * 255;
     d[o + 3] = 255;

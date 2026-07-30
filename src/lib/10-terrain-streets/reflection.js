@@ -178,16 +178,26 @@ export class PlanarReflection {
  * tone mapping would double-map it and blow the highlights out.
  */
 export function makeWetSurface(material, uniforms, opts = {}) {
+  // three dispatches on the GLSL type, so a plain {x,y} uploads as a vec2.
+  const vec2 = (x, y) => ({ x, y });
   const shared = {
     ...uniforms,
     tMacro: { value: opts.macroMap || null },
+    tGrain: { value: opts.grainMap || null },
     uMacroScale: { value: opts.macroScale ?? 1 / 74 },
+    uPuddleScale: { value: opts.puddleScale ?? 1 / 26 },
+    uPoolEdge: { value: vec2(opts.poolEdge?.[0] ?? 0.480, opts.poolEdge?.[1] ?? 0.512) },
+    uGrainScale: { value: opts.grainScale ?? 1 / 2.5 },
+    uGrainAmt: { value: opts.grainAmount ?? 0 },
+    uGrainFade: { value: vec2(opts.grainFade?.[0] ?? 26, opts.grainFade?.[1] ?? 70) },
     uWetness: { value: opts.wetness ?? 0 },
     uPuddleDepth: { value: opts.puddleDepth ?? 0.45 },
     uToneAmount: { value: opts.toneAmount ?? 0.30 },
     uPolish: { value: opts.polish ?? 0.22 },
     uBlur: { value: opts.blur ?? 0.012 },
     uFresnelFloor: { value: opts.fresnelFloor ?? 0.035 },
+    uPoolMirror: { value: opts.poolMirror ?? 4.6 },
+    uSheen: { value: opts.sheen ?? 0.10 },
   };
   material.userData.wetUniforms = shared;
 
@@ -215,24 +225,33 @@ export function makeWetSurface(material, uniforms, opts = {}) {
       .replace('#include <common>', `#include <common>
         uniform sampler2D tReflect;
         uniform sampler2D tMacro;
+        uniform sampler2D tGrain;
         uniform float uReflStrength;
         uniform vec3 uPlaneOrigin;
         uniform vec3 uPlaneNormal;
         uniform vec2 uReflFade;
         uniform float uMacroScale;
+        uniform float uPuddleScale;
+        uniform vec2 uPoolEdge;
+        uniform float uGrainScale;
+        uniform float uGrainAmt;
+        uniform vec2 uGrainFade;
         uniform float uWetness;
         uniform float uPuddleDepth;
         uniform float uToneAmount;
         uniform float uPolish;
         uniform float uBlur;
         uniform float uFresnelFloor;
+        uniform float uPoolMirror;
+        uniform float uSheen;
         varying vec3 vWorldXYZ;
         varying vec4 vReflUv;
         #ifdef MIRAGE_ROAD_UV
           varying vec2 vRoadUv;
         #endif
         float wetPuddle;
-        float lanePolish;`)
+        float lanePolish;
+        float aggregate;`)
       // Large-scale albedo variation FIRST: without 10-30m tonal regions a
       // tiling detail texture reads as wallpaper no matter how good it is.
       .replace('#include <map_fragment>', `#include <map_fragment>
@@ -246,7 +265,29 @@ export function makeWetSurface(material, uniforms, opts = {}) {
           lanePolish = vRoadUv.x;
           gutter = vRoadUv.y;
         #endif
-        wetPuddle = clamp( macroTex.r * ( 0.60 + 0.55 * gutter ), 0.0, 1.0 ) * uWetness;
+        // The pool edge, cut at its OWN much smaller repeat. Two things make a
+        // puddle read as a puddle instead of as fog: the rim is hard (under
+        // 20 cm — here about one texel of the mask) and the pools are 2-8 m,
+        // not 15 m. Everything outside the rim must stay dry, gritty asphalt.
+        float poolRaw = texture2D( tMacro, vWorldXYZ.xz * uPuddleScale ).r;
+        float pool = smoothstep( uPoolEdge.x, uPoolEdge.y, poolRaw + 0.055 * gutter );
+        wetPuddle = pool * uWetness;
+        // Near-field aggregate. Gated to the roadway: the same helper surfaces
+        // the sidewalk, and darkening THAT would push the value split the wrong
+        // way. Faded out with distance so it never becomes mip shimmer.
+        aggregate = 0.0;
+        #ifdef MIRAGE_ROAD_UV
+          if ( uGrainAmt > 0.0001 ) {
+            float gFade = 1.0 - smoothstep( uGrainFade.x, uGrainFade.y, length( vViewPosition ) );
+            aggregate = ( texture2D( tGrain, vWorldXYZ.xz * uGrainScale ).r - 0.5 ) * 2.0 * gFade;
+            diffuseColor.rgb *= 1.0 + uGrainAmt * aggregate;
+            // The pale grains are grey stone, not bright bitumen. Without this
+            // the warm tint rides up with luminance and a sunlit road reads as
+            // sand; the dark matrix keeps all of its warmth.
+            float gl = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+            diffuseColor.rgb = mix( diffuseColor.rgb, vec3( gl ), 0.22 * max( aggregate, 0.0 ) );
+          }
+        #endif
         diffuseColor.rgb *= 1.0 - uToneAmount * ( 0.5 - macroTex.g ) * 2.0;
         diffuseColor.rgb *= 1.0 - uPolish * ( 0.35 * macroTex.b + 0.65 * lanePolish );
         diffuseColor.rgb *= 1.0 - uPuddleDepth * wetPuddle;`)
@@ -263,8 +304,11 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         }
         #endif`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor *= 1.0 - 0.16 * uWetness * macroTex.b - 0.30 * lanePolish;
-        roughnessFactor = mix( roughnessFactor, 0.10, wetPuddle );`)
+        // Only the wheel paths get polished, and only a little. Everything else
+        // outside a pool stays matte — see the note in asphaltCanvases.
+        roughnessFactor *= 1.0 - 0.06 * uWetness * macroTex.b - 0.14 * lanePolish;
+        roughnessFactor = clamp( roughnessFactor + 0.14 * aggregate, 0.30, 1.0 );
+        roughnessFactor = mix( roughnessFactor, 0.06, wetPuddle );`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         if ( uReflStrength > 0.001 ) {
           vec2 ruv = vReflUv.xy / max( 1e-5, vReflUv.w );
@@ -285,12 +329,17 @@ export function makeWetSurface(material, uniforms, opts = {}) {
           float valid = 1.0 - smoothstep( uReflFade.x, uReflFade.y, dev );
           float onScreen = step( -0.02, ruv.x ) * step( ruv.x, 1.02 )
                          * step( -0.02, ruv.y ) * step( ruv.y, 1.02 );
+          // Outside a pool the mirror term has to be nearly nothing. A broad
+          // base weight is what turns a wet road into a milky veil with no
+          // reflected content: reference 07 is hard-rimmed pools that mirror
+          // the sky and the wrecks, sitting in near-black gritty asphalt, and
+          // the wet/dry boundary is the highest-contrast edge in the frame.
           float k = uReflStrength * valid * onScreen * fres
-                  * uWetness * ( 0.56 + 3.8 * wetPuddle );
+                  * uWetness * ( uSheen + uPoolMirror * wetPuddle );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, refl, clamp( k, 0.0, 0.86 ) );
         }`);
   };
   // Without this every wet material compiles its own program variant.
-  material.customProgramCacheKey = () => 'mirage-wet-surface-1';
+  material.customProgramCacheKey = () => 'mirage-wet-surface-2';
   return material;
 }
