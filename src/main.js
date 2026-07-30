@@ -25,6 +25,8 @@
  *                      exposure, camera) are untouched. Omit to use the preset's
  *                      own hand-tuned sun, which is what the screenshot presets do.
  *   ?seed=<string>     Overrides the fixed RNG seed. Default "mirage-sf".
+ *   ?fixeddt=1         Every frame advances exactly 1/60s instead of wall-clock,
+ *                      making screenshots byte-reproducible. shot.mjs always sets it.
  *   ?only=a,b          Install only these module basenames (debugging).
  *   ?skip=a,b          Skip these module basenames (debugging / bisecting).
  *
@@ -76,8 +78,9 @@ function hashSeed(str) {
 }
 
 /**
- * Fixed-seed RNG. `rng()` returns [0,1). Deterministic for a given seed, so two
- * screenshot runs of the same preset produce byte-comparable scenes.
+ * Fixed-seed RNG. `rng()` returns [0,1). Deterministic for a given seed, so scene
+ * CONSTRUCTION is identical across runs. (Frame-level reproducibility of the
+ * rendered image additionally needs ?fixeddt — see the tick() comment.)
  *
  *   rng()                 -> float in [0,1)
  *   rng.range(a, b)       -> float in [a,b)
@@ -179,11 +182,14 @@ const PRESETS = {
     sunAzimuth: 6,
     sunColor: 0xffb877,
     sunIntensity: 3.0,
-    skyColor: 0x9dbcd8,
+    skyColor: 0xa8c4dc,
     horizonColor: 0xf2c79a,
-    groundColor: 0x6f6862,
-    ambientIntensity: 0.85,
-    environmentIntensity: 1.15,
+    groundColor: 0x8a7a68,
+    // Backlit scene: with the sun at 6.5deg almost nothing gets direct light, so
+    // the warm sky dome is doing nearly all the work. Ref 04's road is mid-tone,
+    // not black — undersell this and "golden hour" renders as "night".
+    ambientIntensity: 2.1,
+    environmentIntensity: 1.5,
     exposure: 1.05,
     fog: { color: 0xe3c3a2, near: 40, far: 1100, density: 0.0009 },
     overcast: 0,
@@ -391,6 +397,8 @@ function normaliseModuleList(names) {
 const params = new URLSearchParams(location.search);
 const preset = resolvePreset(params);
 const seed = params.get('seed') || 'mirage-sf';
+/** ?fixeddt=1 -> every frame advances exactly 1/60s (deterministic screenshots). */
+const FIXED_DT = params.has('fixeddt') ? 1 / 60 : null;
 
 const container = document.getElementById('app') || document.body;
 
@@ -621,7 +629,14 @@ function markReady() {
 function tick(nowMs) {
   requestAnimationFrame(tick);
   const now = nowMs * 0.001;
-  const dt = lastT === 0 ? 1 / 60 : Math.min(0.05, now - lastT);
+  // Under ?fixeddt (which tools/shot.mjs always sets) every frame advances by
+  // exactly 1/60s, so repeated screenshots of the same preset+seed are
+  // byte-identical. Critics A/B the same shot against the bar over and over;
+  // wall-clock dt would make identical scenes differ run to run and add noise to
+  // every comparison. Interactive play uses real time.
+  const dt = FIXED_DT !== null
+    ? FIXED_DT
+    : (lastT === 0 ? 1 / 60 : Math.min(0.05, now - lastT));
   lastT = now;
 
   ctx.time.dt = dt;

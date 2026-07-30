@@ -13,7 +13,12 @@
  *   --width/--height  viewport, default 1280x720
  *   --timeout <ms>    wait for window.__READY, default 45000
  *   --settle <ms>     extra wait after __READY before the shot, default 250
- *   --keep-going      exit 0 even if the page reported module errors
+ *   --realtime        use wall-clock frame time (default is a fixed 1/60s step, so
+ *                     repeated shots of one preset are byte-identical)
+ *   --strict          also exit 2 when the page logged module errors. By default
+ *                     module errors are reported loudly on stderr but exit 0,
+ *                     because one builder's broken module must not fail every
+ *                     other critic's screenshot.
  *
  * CONCURRENCY SAFETY: boots its own static server on port 0 (OS-assigned), uses
  * a fresh Playwright browser (isolated profile), writes only to --out. No fixed
@@ -33,7 +38,7 @@ const VALID_PRESETS = ['onfoot-day', 'chase-day', 'dusk', 'overcast-combat'];
 function parseArgs(argv) {
   const out = {
     preset: 'onfoot-day', out: null, t: null, seed: null, url: null,
-    width: 1280, height: 720, timeout: 45000, settle: 250, keepGoing: false,
+    width: 1280, height: 720, timeout: 45000, settle: 250, strict: false, realtime: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -52,7 +57,9 @@ function parseArgs(argv) {
       case '--height': out.height = Number(val()); break;
       case '--timeout': out.timeout = Number(val()); break;
       case '--settle': out.settle = Number(val()); break;
-      case '--keep-going': out.keepGoing = true; break;
+      case '--strict': out.strict = true; break;
+      case '--realtime': out.realtime = true; break;
+      case '--keep-going': break; // accepted and ignored: this is now the default
       case '--help': case '-h': printHelp(); process.exit(0); break;
       default: fail(`unknown argument: ${a}`);
     }
@@ -118,6 +125,8 @@ async function main() {
     q.set('preset', args.preset);
     if (args.t !== null) q.set('t', args.t);
     if (args.seed !== null) q.set('seed', args.seed);
+    // Deterministic frame time => repeated shots of the same preset are identical.
+    if (!args.realtime) q.set('fixeddt', '1');
     let target = `${server.url}/index.html?${q.toString()}`;
     if (args.url) target += `&${args.url.replace(/^[?&]/, '')}`;
 
@@ -203,11 +212,15 @@ async function main() {
 
     if (size < 1024) fail(`output PNG is suspiciously small (${size} bytes)`);
 
+    // A module error is NOT a shot failure. Seven critics shoot in parallel off
+    // the same tree; if builder D's module throws, the other six still got a
+    // perfectly good PNG and must not see a non-zero exit for it. Non-zero is
+    // reserved for "no usable PNG was produced". Use --strict to opt in.
     const hardErrors = info.errors.length + pageErrors.length;
-    if (hardErrors > 0 && !args.keepGoing) {
+    if (hardErrors > 0) {
       process.stderr.write(`[shot] ${hardErrors} page error(s) recorded; PNG was still written.\n`);
       process.stderr.write(`[shot] ${JSON.stringify(info.errors.slice(0, 5), null, 2)}\n`);
-      process.exitCode = 2;
+      if (args.strict) process.exitCode = 2;
     }
     process.stdout.write(`${outPath}\n`);
   } finally {

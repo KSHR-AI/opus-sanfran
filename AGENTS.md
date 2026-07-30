@@ -22,7 +22,14 @@ Presets: `onfoot-day` (bar 01,02,05) · `chase-day` (bar 04) · `dusk` (bar 06) 
 `overcast-combat` (bar 03,07). The harness boots its own static server on an
 ephemeral port, so it is safe to run concurrently with other agents.
 
-Exit codes: `0` clean · `2` PNG written but the page logged errors · `1` fatal.
+Exit codes: `0` a usable PNG was written · `1` fatal, no PNG. **Module errors do
+not fail the shot** — they are printed loudly on stderr and exit stays 0, so one
+builder's broken module cannot fail every other critic's screenshot. Pass
+`--strict` to exit 2 on module errors instead.
+
+Screenshots are deterministic: `shot.mjs` runs the page with a fixed 1/60s frame
+step, so two shots of the same preset and seed are byte-identical. Pass
+`--realtime` for wall-clock timing.
 
 ## File ownership — the rule that makes parallel work safe
 
@@ -59,14 +66,21 @@ ctx = { scene, renderer, camera, THREE, registry, time, rng }
 | `camera` | `THREE.PerspectiveCamera`, already framed for the active preset |
 | `THREE` | the three.js namespace (also `import * as THREE from 'three'`) |
 | `registry` | shared blackboard: `.set/.get/.has/.require/.on(key, fn)`, `.modules` |
-| `time` | live object mutated in place: `{ elapsed, dt, frame, timeOfDay }` |
+| `time` | **a live object mutated in place**, not a number: `{ elapsed, dt, frame, timeOfDay }`. Caching `const t = ctx.time` is fine; `ctx.time + dt` is not. |
 | `rng` | seeded RNG. **Call `ctx.rng.fork('my-piece')` in `install` and use that.** |
 
 Additive extras, safe to rely on: `ctx.preset` (camera + sun + atmosphere for the
 active preset, incl. `sunDirection` / `sunPosition` / `wetness` / `overcast` /
 `streetlights`), `ctx.params` (URLSearchParams), `ctx.container`, `ctx.viewport`.
 
-Addons are vendored: `import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`.
+Addons are vendored and verified working:
+`import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'`
+(the whole `examples/jsm` tree is under `vendor/jsm/`).
+
+`scene.background` and `scene.environment` are currently a **placeholder**
+procedural canvas gradient, there only so PBR materials don't reflect black. A
+lighting/sky module is expected to replace both outright — do not treat the
+gradient as the intended sky.
 
 A module that throws in `install` is skipped; a module that throws in `update` is
 disabled after the first throw. Either way the rest of the scene keeps rendering.
@@ -82,7 +96,8 @@ Check `window.__ERRORS` and the `shot.mjs` stderr log.
 ## URL parameters
 
 `?preset=` · `?t=<hours>` (overrides the preset's sun) · `?seed=` ·
-`?only=a,b` / `?skip=a,b` (bisect a broken module).
+`?fixeddt=1` (fixed 1/60s frame step) · `?only=a,b` / `?skip=a,b` (bisect a
+broken module).
 
 ## The bar
 
