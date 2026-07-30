@@ -1,0 +1,13 @@
+{
+  "name": "mirage-tools",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Headless screenshot harness. This is the ONLY directory allowed to have node_modules; the game itself runs with no build step.",
+  "scripts": {
+    "postinstall": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
