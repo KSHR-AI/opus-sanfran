@@ -29,7 +29,7 @@ import { Builder } from '../lib/30-buildings/batch.js';
 import {
   stuccoCanvas, sidingCanvas, brickCanvas, concreteCanvas, corrugatedCanvas,
   slatCanvas, awningCanvas, roofCanvas, curtainCanvas, signAtlasCanvas, paintCanvas,
-  verticalSignCanvas, glassRoughCanvas, SIGN_COUNT, VSIGN_COUNT,
+  verticalSignCanvas, glassRoughCanvas, mottleCanvas, SIGN_COUNT, VSIGN_COUNT,
 } from '../lib/30-buildings/textures.js';
 import { TILE, wall, mul } from '../lib/30-buildings/parts.js';
 import {
@@ -141,6 +141,7 @@ function teardown() {
     if (m.geometry) m.geometry.dispose();
   }
   if (liveMats) {
+    // `mottle` is a bare Texture rather than a material — dispose() covers both.
     for (const mat of Object.values(liveMats)) {
       for (const k of ['map', 'bumpMap', 'roughnessMap']) if (mat[k]) mat[k].dispose();
       mat.dispose();
@@ -221,7 +222,7 @@ function makeMaterials(THREE, renderer, nightMode) {
   const cBrick = brickCanvas(512, 9);
   const cConcrete = concreteCanvas(256, 13);
   const cCorr = corrugatedCanvas(256, 19, 10);
-  const cSlat = slatCanvas(256, 23, 18);
+  const cSlat = slatCanvas(512, 23, 16);
   const cAwn = awningCanvas(128, 27, 6);
   const cRoof = roofCanvas(128, 31);
   const cCurtain = curtainCanvas(256, 37, 4, 3, nightMode
@@ -262,7 +263,93 @@ function makeMaterials(THREE, renderer, nightMode) {
   };
   m.sign.map.wrapS = m.sign.map.wrapT = THREE.ClampToEdgeWrapping;
   m.vsign.map.wrapS = m.vsign.map.wrapT = THREE.ClampToEdgeWrapping;
+
+  // ---- world-scale grime -------------------------------------------------
+  // Every albedo above tiles at 1.2-3.1 m, so any wear baked into it repeats at
+  // that pitch and no wall can own a stain larger than its own tile. This layer
+  // is sampled from WORLD position at a ~14 m pitch, which phase-aligns with
+  // none of them, so each building carries its own unrepeated blotching, and
+  // the same value drives roughness — the variation in where the sun catches a
+  // sheen and where it dies is most of what sells a surface as real.
+  const mottle = tex(mottleCanvas(512, 47), false);
+  const GRIME = {
+    //            world pitch   diffuse lo/hi   roughness dirty/clean   desat
+    stucco:     { p: 14.0, lo: 0.68, hi: 1.12, rd: 1.12, rc: 0.72, ds: 0.24 },
+    siding:     { p: 15.5, lo: 0.72, hi: 1.10, rd: 1.16, rc: 0.70, ds: 0.22 },
+    brick:      { p: 12.5, lo: 0.64, hi: 1.12, rd: 1.06, rc: 0.72, ds: 0.16 },
+    concrete:   { p: 16.0, lo: 0.64, hi: 1.12, rd: 1.10, rc: 0.72, ds: 0.10 },
+    slat:       { p: 9.0,  lo: 0.62, hi: 1.12, rd: 1.42, rc: 0.60, ds: 0.30 },
+    corrugated: { p: 11.0, lo: 0.66, hi: 1.10, rd: 1.38, rc: 0.62, ds: 0.28 },
+    // Gloss paint sheds dirt, so the sign fascias and cornices only get a light
+    // touch — but they are the biggest single-colour areas on the street and a
+    // perfectly even 2 m navy band is its own kind of tell.
+    trim:       { p: 17.0, lo: 0.86, hi: 1.05, rd: 1.30, rc: 0.78, ds: 0.10 },
+    awning:     { p: 13.0, lo: 0.80, hi: 1.06, rd: 1.14, rc: 0.86, ds: 0.16 },
+    // The mid-distance fabric blocks are the largest single-colour fields in
+    // any frame; at 100 m a 20 m blotch is still 150 px wide.
+    curtain:    { p: 22.0, lo: 0.78, hi: 1.08, rd: 1.12, rc: 0.84, ds: 0.14 },
+  };
+  for (const [key, o] of Object.entries(GRIME)) applyGrime(THREE, m[key], mottle, o, key);
+  // Parked on the material table so teardown() disposes it. Safe because the
+  // table is only ever indexed by a Builder batch key, and no batch is named
+  // `mottle` — every key in use comes from the TILE map.
+  m.mottle = mottle;
   return m;
+}
+
+/**
+ * Inject the world-space grime sample. One identical GLSL body for every
+ * material — the per-material constants ride in as uniforms rather than inlined
+ * literals, because three.js keys shader programs on material *parameters* and
+ * these eight have near identical parameter sets, so eight differently-inlined
+ * bodies could collide on one cached program and hand seven of them the wrong
+ * numbers. The cache key is still made unique per material: a wrong-but-plausible
+ * constant is invisible in a screenshot, and eight extra compiled programs in a
+ * fourteen-mesh scene cost nothing measurable.
+ */
+function applyGrime(THREE, mat, mottle, o, key) {
+  if (!mat) return;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrimeMap = { value: mottle };
+    shader.uniforms.uGrimePitch = { value: o.p };
+    shader.uniforms.uGrimeDiff = { value: new THREE.Vector2(o.lo, o.hi) };
+    shader.uniforms.uGrimeRough = { value: new THREE.Vector2(o.rd, o.rc) };
+    shader.uniforms.uGrimeDesat = { value: o.ds ?? 0.18 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGrimePos;')
+      .replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvGrimePos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vGrimePos;
+uniform sampler2D uGrimeMap;
+uniform float uGrimePitch;
+uniform vec2 uGrimeDiff;
+uniform vec2 uGrimeRough;
+uniform float uGrimeDesat;
+float grimeAt() {
+  // x + z keeps the field continuous around a building corner: a facade facing
+  // +X varies along z, one facing +Z varies along x, and both agree on the edge.
+  vec2 g = vec2( vGrimePos.x + vGrimePos.z, vGrimePos.y ) / uGrimePitch;
+  return texture2D( uGrimeMap, g ).r;
+}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+float gGrime = grimeAt();
+// Dirt does not just darken paint, it kills the chroma — road soot is a warm
+// neutral, so the filthy end of the field pulls the body colour toward its own
+// luminance. Without this the wear reads as a lighting artefact, not as muck.
+float gLum = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+diffuseColor.rgb = mix( diffuseColor.rgb, gLum * vec3( 1.07, 1.0, 0.90 ),
+                        ( 1.0 - gGrime ) * uGrimeDesat );
+diffuseColor.rgb *= mix( uGrimeDiff.x, uGrimeDiff.y, gGrime );`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+roughnessFactor = clamp( roughnessFactor * mix( uGrimeRough.x, uGrimeRough.y, gGrime ), 0.05, 1.0 );`);
+  };
+  mat.customProgramCacheKey = () => `bld-grime-${key}`;
+  mat.userData.grime = o;
+  mat.needsUpdate = true;
 }
 
 /* ------------------------------------------------------------------ build -- */

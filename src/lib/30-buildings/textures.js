@@ -19,13 +19,14 @@ function ihash(x, y, s) {
   return (h >>> 0) / 4294967296;
 }
 
-/** Value noise on a torus of integer period P — tiles seamlessly. */
-function vnoise(x, y, P, s) {
+/** Value noise on a torus of integer periods Px,Py — tiles seamlessly. */
+function vnoise(x, y, Px, Py, s) {
   const x0 = Math.floor(x), y0 = Math.floor(y);
   const fx = x - x0, fy = y - y0;
   const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-  const wrap = (v) => ((v % P) + P) % P;
-  const xa = wrap(x0), xb = wrap(x0 + 1), ya = wrap(y0), yb = wrap(y0 + 1);
+  const wx = (v) => ((v % Px) + Px) % Px;
+  const wy = (v) => ((v % Py) + Py) % Py;
+  const xa = wx(x0), xb = wx(x0 + 1), ya = wy(y0), yb = wy(y0 + 1);
   const a = ihash(xa, ya, s), b = ihash(xb, ya, s);
   const c = ihash(xa, yb, s), d = ihash(xb, yb, s);
   return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
@@ -35,12 +36,39 @@ function vnoise(x, y, P, s) {
 export function fbm(u, v, P, oct, s) {
   let amp = 0.5, sum = 0, norm = 0, p = P;
   for (let i = 0; i < oct; i++) {
-    sum += amp * vnoise(u * p, v * p, p, s + i * 37);
+    sum += amp * vnoise(u * p, v * p, p, p, s + i * 37);
     norm += amp;
     amp *= 0.5;
     p *= 2;
   }
   return sum / norm;
+}
+
+/**
+ * Anisotropic seamless fbm: independent periods in u and v. A large Pu against
+ * a small Pv stretches every cell vertically, which is how a rain streak is
+ * drawn without a canvas gradient that would break the tile seam.
+ */
+export function fbm2(u, v, Pu, Pv, oct, s) {
+  let amp = 0.5, sum = 0, norm = 0, pu = Pu, pv = Pv;
+  for (let i = 0; i < oct; i++) {
+    sum += amp * vnoise(u * pu, v * pv, pu, pv, s + i * 37);
+    norm += amp;
+    amp *= 0.5;
+    pu *= 2; pv *= 2;
+  }
+  return sum / norm;
+}
+
+/**
+ * fbm() normalises by the amplitude sum, so a 3-4 octave field only ever
+ * occupies about 0.27..0.73 — feeding it straight into a mix() silently halves
+ * every amplitude you author and never reaches the ends of the range. Every
+ * *grime* term below is stretched through this first.
+ */
+function stretch(x, k = 2.1) {
+  const y = (x - 0.5) * k + 0.5;
+  return y < 0 ? 0 : y > 1 ? 1 : y;
 }
 
 function cv(w, h) {
@@ -62,12 +90,18 @@ export function stuccoCanvas(size = 256, seed = 3) {
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const grain = fbm(u, v, 48, 3, seed);
-      const blotch = fbm(u, v, 6, 3, seed + 17);
       const tooth = fbm(u, v, 120, 2, seed + 5);
-      let l = 0.855 + (grain - 0.5) * 0.17 + (blotch - 0.5) * 0.13 + (tooth - 0.5) * 0.09;
-      // vertical weathering streaks — a hint, not corduroy
-      const streak = fbm(u, v * 0.35, 22, 2, seed + 91);
-      l -= Math.max(0, streak - 0.66) * 0.34;
+      // 2.45 m tile: freq 3 = ~80 cm patches, freq 8 = ~30 cm. Both survive to
+      // 20 m; the old freq-48 grain alone integrates to flat grey past 2 m.
+      const patch = stretch(fbm(u, v, 3, 4, seed + 41), 2.3);
+      const blotch = stretch(fbm(u, v, 8, 3, seed + 17), 1.9);
+      let l = 0.855 + (grain - 0.5) * 0.11 + (tooth - 0.5) * 0.09
+        + (patch - 0.5) * 0.21 + (blotch - 0.5) * 0.12;
+      // vertical weathering streaks — a hint, not corduroy. The long runs come
+      // from the world-scale layer; anything strong at tile pitch reads as
+      // repeating water damage the moment the camera gets within three metres.
+      const streak = stretch(fbm2(u, v, 22, 5, 3, seed + 91), 1.7);
+      l -= Math.max(0, streak - 0.64) * 0.36;
       const p = (y * size + x) * 4;
       const q = clamp255(l * 255);
       d[p] = q; d[p + 1] = q; d[p + 2] = q; d[p + 3] = 255;
@@ -107,11 +141,14 @@ export function sidingCanvas(size = 256, seed = 5, boards = 12) {
     else shade = 0.92 + inBoard * 0.14;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const grain = fbm(u * 1.0, v * 0.16, 64, 2, seed);
-      const blotch = fbm(u, v, 5, 2, seed + 23);
-      const streak = fbm(u, v * 0.30, 20, 2, seed + 61);
-      let l = 0.855 * shade + (grain - 0.5) * 0.075 + (blotch - 0.5) * 0.09
-        - Math.max(0, streak - 0.70) * 0.22;
+      const grain = fbm2(u, v, 64, 10, 2, seed);
+      // 1.85 m tile: freq 3 = 60 cm chalked/patched paint, freq 7 = 26 cm.
+      const patch = stretch(fbm(u, v, 3, 4, seed + 41), 2.3);
+      const blotch = stretch(fbm(u, v, 7, 3, seed + 23), 1.9);
+      const streak = stretch(fbm2(u, v, 20, 4, 3, seed + 61), 1.7);
+      let l = 0.855 * shade + (grain - 0.5) * 0.075
+        + (patch - 0.5) * 0.22 + (blotch - 0.5) * 0.13
+        - Math.max(0, streak - 0.62) * 0.34;
       const p = (y * size + x) * 4;
       const q = clamp255(l * 255);
       d[p] = q; d[p + 1] = q; d[p + 2] = q; d[p + 3] = 255;
@@ -132,6 +169,12 @@ export function brickCanvas(size = 512, seed = 9, opts = {}) {
   const mortar = opts.mortar || '#a9a49a';
   g.fillStyle = mortar;
   g.fillRect(0, 0, size, size);
+  // A repointed wall is not one colour. `patch` is a ~40 cm field (freq 3 on a
+  // 1.22 m tile) that swings whole neighbourhoods of bricks toward a bleached
+  // buff or a dark over-fired purple, which is the thing that reads as brick
+  // from across a street — per-brick jitter alone averages back to one hue.
+  const buff = [186, 158, 128];
+  const dark = [96, 52, 46];
   for (let r = 0; r < rows; r++) {
     const off = (r % 2) * bw * 0.5;
     for (let k = -1; k <= cols; k++) {
@@ -140,7 +183,11 @@ export function brickCanvas(size = 512, seed = 9, opts = {}) {
       const h2 = ihash(k + 13, r + 5, seed + 3);
       const f = 0.72 + h * 0.5;
       const cool = (h2 - 0.5) * 26;
-      g.fillStyle = `rgb(${clamp255(base[0] * f + cool * 0.3)},${clamp255(base[1] * f + cool * 0.5)},${clamp255(base[2] * f + cool)})`;
+      const pt = stretch(fbm((x + bw * 0.5) / size, (y + bh * 0.5) / size, 3, 3, seed + 201), 2.4);
+      const tgt = pt > 0.5 ? buff : dark;
+      const mixw = Math.min(0.72, Math.abs(pt - 0.5) * 1.5);
+      const bl = (i) => base[i] * (1 - mixw) + tgt[i] * mixw;
+      g.fillStyle = `rgb(${clamp255(bl(0) * f + cool * 0.3)},${clamp255(bl(1) * f + cool * 0.5)},${clamp255(bl(2) * f + cool)})`;
       g.fillRect(x + 1.1, y + 1.1, bw - 2.2, bh - 2.2);
     }
   }
@@ -150,13 +197,17 @@ export function brickCanvas(size = 512, seed = 9, opts = {}) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
+      // freq 24 on a 1.22 m tile is 5 cm speckle — it integrates to flat grey
+      // past 2 m. Half its amplitude, and carry the rest at freq 3 (40 cm).
       const n = fbm(u, v, 24, 3, seed + 41);
-      const s = fbm(u, v * 0.1, 30, 2, seed + 77);
-      const f = 0.90 + (n - 0.5) * 0.20 - Math.max(0, s - 0.6) * 0.28;
+      const lo = stretch(fbm(u, v, 3, 4, seed + 41), 2.3);
+      const s = stretch(fbm2(u, v, 30, 6, 3, seed + 77), 1.8);
+      const f = 0.90 + (n - 0.5) * 0.10 + (lo - 0.5) * 0.30
+        - Math.max(0, s - 0.58) * 0.42;
       const p = (y * size + x) * 4;
       d[p] = clamp255(d[p] * f);
-      d[p + 1] = clamp255(d[p + 1] * f);
-      d[p + 2] = clamp255(d[p + 2] * f);
+      d[p + 1] = clamp255(d[p + 1] * (f - (1 - f) * 0.10));
+      d[p + 2] = clamp255(d[p + 2] * (f - (1 - f) * 0.16));
     }
   }
   g.putImageData(img, 0, 0);
@@ -173,12 +224,52 @@ export function concreteCanvas(size = 256, seed = 13) {
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const n = fbm(u, v, 40, 4, seed);
-      const b = fbm(u, v, 7, 2, seed + 31);
-      const s = fbm(u, v * 0.14, 26, 2, seed + 63);
-      let l = 0.80 + (n - 0.5) * 0.10 + (b - 0.5) * 0.10 - Math.max(0, s - 0.62) * 0.30;
+      // 3.1 m tile: freq 3 = 1 m form-pour blotch, freq 7 = 44 cm.
+      const patch = stretch(fbm(u, v, 3, 4, seed + 41), 2.3);
+      const b = stretch(fbm(u, v, 7, 3, seed + 31), 1.9);
+      const s = stretch(fbm2(u, v, 26, 5, 3, seed + 63), 1.7);
+      let l = 0.80 + (n - 0.5) * 0.06 + (patch - 0.5) * 0.18 + (b - 0.5) * 0.11
+        - Math.max(0, s - 0.60) * 0.34;
       const p = (y * size + x) * 4;
       const q = clamp255(l * 255);
       d[p] = q; d[p + 1] = clamp255(l * 253); d[p + 2] = clamp255(l * 248); d[p + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+/* --------------------------------------------------------- world grime ---- */
+
+/**
+ * The one texture that is NOT tiled at material scale. Every albedo above tiles
+ * at 1.2-3.1 m, so whatever wear is baked into it repeats byte-identically at
+ * that pitch and no wall can ever own a stain bigger than its own tile. This
+ * one is sampled in WORLD space at a ~14 m pitch, which never phase-aligns with
+ * any of them, so each building ends up with a unique unrepeated blotch field.
+ *
+ * Single channel (R). Roughly uniform over 0..1: 0 = filthy, 1 = clean.
+ */
+export function mottleCanvas(size = 512, seed = 47) {
+  const c = cv(size, size), g = c.getContext('2d');
+  const img = g.createImageData(size, size), d = img.data;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const big = stretch(fbm(u, v, 2, 4, seed), 2.6);            // ~7 m fields
+      const mid = stretch(fbm(u, v, 5, 3, seed + 13), 2.1);       // ~2.8 m
+      // 8-ish soft vertical runs: rain off a sill, never a canvas gradient,
+      // which would tear the tile seam.
+      const drip = stretch(fbm2(u, v, 9, 2, 3, seed + 29), 1.9);
+      let m = big * 0.58 + mid * 0.42;
+      m = stretch(m, 1.30);
+      m -= Math.max(0, drip - 0.70) * 0.80;
+      m = 0.26 + m * 0.84;
+      m = m < 0 ? 0 : m > 1 ? 1 : m;
+      const p = (y * size + x) * 4;
+      const q = clamp255(m * 255);
+      d[p] = q; d[p + 1] = q; d[p + 2] = q; d[p + 3] = 255;
     }
   }
   g.putImageData(img, 0, 0);
@@ -214,8 +305,15 @@ export function corrugatedCanvas(size = 256, seed = 19, ribs = 10) {
 
 /* ------------------------------------------------- roll-up / slat door ---- */
 
-/** Horizontal slat roll-up door. Grey — tinted teal / blue / grey per door. */
-export function slatCanvas(size = 256, seed = 23, slats = 18) {
+/**
+ * Horizontal slat roll-up door. In the reference this is the single most
+ * convincing surface in the frame, and the reason is that the paint is *gone*
+ * in places: horizontal rust smears follow the slat seams, the middle third is
+ * sun-bleached, and the bottom metre is kicked and scraped. Drawn near-grey with
+ * a strongly warm rust channel so the per-door teal / blue tint multiplies down
+ * to a dark warm band rather than washing the corrosion away.
+ */
+export function slatCanvas(size = 512, seed = 23, slats = 16) {
   const c = cv(size, size), g = c.getContext('2d');
   const img = g.createImageData(size, size), d = img.data;
   const sh = size / slats;
@@ -228,17 +326,68 @@ export function slatCanvas(size = 256, seed = 23, slats = 18) {
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const n = fbm(u, v, 36, 2, seed);
-      const dent = fbm(u, v * 0.4, 9, 2, seed + 12);
-      const wear = Math.max(0, fbm(u, v * 0.3, 14, 2, seed + 88) - 0.58) * 1.3;
-      let l = 0.80 * shade + (n - 0.5) * 0.06 + (dent - 0.5) * 0.09;
+      const dent = stretch(fbm2(u, v, 9, 4, 3, seed + 12), 2.0);
+      const patch = stretch(fbm(u, v, 3, 4, seed + 44), 2.3);
+      const wear = Math.max(0, stretch(fbm2(u, v, 14, 4, 3, seed + 88), 1.8) - 0.55) * 1.5;
+      const l = 0.80 * shade + (n - 0.5) * 0.05 + (dent - 0.5) * 0.13 + (patch - 0.5) * 0.16;
       const p = (y * size + x) * 4;
-      d[p] = clamp255((l * (1 - wear) + wear * 0.46) * 255);
-      d[p + 1] = clamp255((l * (1 - wear) + wear * 0.36) * 255);
-      d[p + 2] = clamp255((l * (1 - wear) + wear * 0.31) * 255);
+      d[p] = clamp255((l * (1 - wear) + wear * 0.52) * 255);
+      d[p + 1] = clamp255((l * (1 - wear) + wear * 0.31) * 255);
+      d[p + 2] = clamp255((l * (1 - wear) + wear * 0.22) * 255);
       d[p + 3] = 255;
     }
   }
   g.putImageData(img, 0, 0);
+
+  // Sun-bleached band across the middle third — the paint that faced the street
+  // all day. Full width, so it never breaks the horizontal tile seam.
+  const bg = g.createLinearGradient(0, size * 0.30, 0, size * 0.68);
+  bg.addColorStop(0, 'rgba(236,232,220,0.0)');
+  bg.addColorStop(0.5, 'rgba(236,232,220,0.26)');
+  bg.addColorStop(1, 'rgba(236,232,220,0.0)');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, size, size);
+
+  // 16 horizontal rust smears, aligned to slat seams, randomised x-extent.
+  // Each is drawn three times (x-size, x, x+size) so a smear that runs off one
+  // edge continues onto the other and the vertical seam stays invisible.
+  for (let i = 0; i < 16; i++) {
+    const row = Math.floor(ihash(i, 3, seed) * slats);
+    const y = row * sh + ihash(i, 9, seed) * sh * 0.5;
+    const h = sh * (0.35 + ihash(i, 15, seed) * 1.5);
+    const x = ihash(i, 21, seed) * size;
+    const w = size * (0.10 + ihash(i, 27, seed) * 0.45);
+    const a = 0.20 + ihash(i, 33, seed) * 0.30;
+    const gr = g.createLinearGradient(x, 0, x + w, 0);
+    gr.addColorStop(0, 'rgba(168,96,44,0)');
+    gr.addColorStop(0.22, `rgba(168,96,44,${a.toFixed(3)})`);
+    gr.addColorStop(0.62, `rgba(140,72,36,${(a * 0.85).toFixed(3)})`);
+    gr.addColorStop(1, 'rgba(168,96,44,0)');
+    for (const off of [-size, 0, size]) {
+      g.save();
+      g.translate(off, 0);
+      g.fillStyle = gr;
+      g.fillRect(x, y, w, h);
+      g.restore();
+    }
+  }
+
+  // Kicked, scraped, rusted-through band. `opening()` maps v = 0 to the door
+  // sill, so this band — deliberately straddling the tile seam, half at the
+  // canvas bottom and half at the top, which keeps it continuous under
+  // RepeatWrapping — always lands at the base of whatever door it dresses.
+  const bot = g.createLinearGradient(0, size, 0, size * 0.86);
+  bot.addColorStop(0, 'rgba(120,62,30,0.50)');
+  bot.addColorStop(0.45, 'rgba(140,74,36,0.24)');
+  bot.addColorStop(1, 'rgba(140,74,36,0.0)');
+  g.fillStyle = bot;
+  g.fillRect(0, size * 0.86, size, size * 0.14);
+  const top = g.createLinearGradient(0, 0, 0, size * 0.14);
+  top.addColorStop(0, 'rgba(120,62,30,0.50)');
+  top.addColorStop(0.45, 'rgba(140,74,36,0.24)');
+  top.addColorStop(1, 'rgba(140,74,36,0.0)');
+  g.fillStyle = top;
+  g.fillRect(0, 0, size, size * 0.14);
   return c;
 }
 

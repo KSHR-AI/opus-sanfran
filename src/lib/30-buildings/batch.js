@@ -65,7 +65,8 @@ export class Builder {
    * Quad from four local points, counter-clockwise seen from the front.
    * p  = [ax,ay,az, bx,by,bz, cx,cy,cz, dx,dy,dz]
    * uv = [au,av, bu,bv, cu,cv, du,dv]
-   * col = [r,g,b]
+   * col = [r,g,b] for a flat quad, or 12 floats (one rgb per corner, same
+   *       winding as p) for a graded one — used for the wet/kicked base band.
    */
   quad(key, p, uv, col) {
     const B = this.batch(key);
@@ -78,12 +79,14 @@ export class Builder {
     if (n.lengthSq() > 1e-12) n.normalize(); else n.set(0, 1, 0);
 
     const base = B.n;
+    const graded = col.length >= 12;
     for (let i = 0; i < 4; i++) {
       v.set(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]).applyMatrix4(m);
       B.pos.push(v.x, v.y, v.z);
       B.nor.push(n.x, n.y, n.z);
       B.uv.push(uv[i * 2], uv[i * 2 + 1]);
-      B.col.push(col[0], col[1], col[2]);
+      const o = graded ? i * 3 : 0;
+      B.col.push(col[o], col[o + 1], col[o + 2]);
     }
     B.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     B.n += 4;

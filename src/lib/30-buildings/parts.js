@@ -38,27 +38,62 @@ export const TILE = {
  *
  * o = { key, x0, x1, y0, y1, z, col, s, uo, vo, rows:[{y0,y1,cols:[opening]}] }
  */
+/** Splash zone: metres of wall above the finished floor that carry road dirt. */
+const SPLASH_H = 2.0;
+/** Vertex-colour multiplier at the very bottom of that band. */
+const SPLASH_K = 0.78;
+
 export function wall(B, o) {
   const { key, x0, x1, y0, y1 } = o;
   const z = o.z ?? 0, col = o.col, s = o.s ?? 1, uo = o.uo ?? 0, vo = o.vo ?? 0;
+  const sx = Array.isArray(s) ? s[0] : s, sy = Array.isArray(s) ? s[1] : s;
   const rows = o.rows || [];
+  const yb = y0 + SPLASH_H;
+
+  // Every wall in this city meets a pavement that throws rain, exhaust and tyre
+  // grit at its bottom two metres, and that dark base band is one of the first
+  // things the eye uses to decide a facade is a real object rather than a
+  // painted box. Graded through vertex colour so it costs no texture and no
+  // extra draw call — only the quads that reach into the band are split.
+  const splash = (y) => (y >= yb ? 1 : SPLASH_K + (1 - SPLASH_K) * Math.max(0, (y - y0) / SPLASH_H));
+
+  function strip(px0, py0, px1, py1) {
+    if (py0 < yb - 1e-4 && py1 > yb + 1e-4) {     // straddles — split so the
+      strip(px0, py0, px1, yb);                   // ramp stays piecewise-exact
+      strip(px0, yb, px1, py1);
+      return;
+    }
+    const fb = splash(py0), ft = splash(py1);
+    if (fb > 0.9995 && ft > 0.9995) {
+      B.rect(key, px0, py0, px1, py1, z, col, s, uo, vo);
+      return;
+    }
+    const cb = [col[0] * fb, col[1] * fb, col[2] * fb];
+    const ct = [col[0] * ft, col[1] * ft, col[2] * ft];
+    B.quad(key,
+      [px0, py0, z, px1, py0, z, px1, py1, z, px0, py1, z],
+      [(px0 + uo) / sx, (py0 + vo) / sy, (px1 + uo) / sx, (py0 + vo) / sy,
+       (px1 + uo) / sx, (py1 + vo) / sy, (px0 + uo) / sx, (py1 + vo) / sy],
+      [cb[0], cb[1], cb[2], cb[0], cb[1], cb[2], ct[0], ct[1], ct[2], ct[0], ct[1], ct[2]]);
+  }
+
   let yc = y0;
   for (const row of rows) {
     const ry0 = Math.max(y0, row.y0), ry1 = Math.min(y1, row.y1);
     if (ry1 <= ry0) continue;
-    if (ry0 > yc + 1e-4) B.rect(key, x0, yc, x1, ry0, z, col, s, uo, vo);
+    if (ry0 > yc + 1e-4) strip(x0, yc, x1, ry0);
     let xc = x0;
     for (const c of row.cols) {
       const cx0 = Math.max(x0, c.x0), cx1 = Math.min(x1, c.x1);
       if (cx1 <= cx0) continue;
-      if (cx0 > xc + 1e-4) B.rect(key, xc, ry0, cx0, ry1, z, col, s, uo, vo);
+      if (cx0 > xc + 1e-4) strip(xc, ry0, cx0, ry1);
       opening(B, { ...c, x0: cx0, x1: cx1, y0: ry0, y1: ry1, z, wallKey: key, wallCol: col, wallS: s, uo, vo });
       xc = cx1;
     }
-    if (x1 > xc + 1e-4) B.rect(key, xc, ry0, x1, ry1, z, col, s, uo, vo);
+    if (x1 > xc + 1e-4) strip(xc, ry0, x1, ry1);
     yc = ry1;
   }
-  if (y1 > yc + 1e-4) B.rect(key, x0, yc, x1, y1, z, col, s, uo, vo);
+  if (y1 > yc + 1e-4) strip(x0, yc, x1, y1);
 }
 
 /* --------------------------------------------------------------- openings -- */
@@ -95,7 +130,10 @@ export function opening(B, o) {
   const gk = (gc[0] + gc[1] + gc[2]) > 0.9 ? 'lit' : 'glass';
 
   if (kind === 'garage') {
-    B.rect('slat', x0, y0, x1, y1, zb, o.door || [0.35, 0.44, 0.46], TILE.slat, o.x0, 0);
+    // vo = -y0 pins texture v = 0 to the sill, so the rust-through band the
+    // slat tile carries across its seam always lands at the base of the door
+    // instead of wherever the storey height happens to put it.
+    B.rect('slat', x0, y0, x1, y1, zb, o.door || [0.35, 0.44, 0.46], TILE.slat, o.x0, -y0);
     // lintel plate
     B.box('metal', x0, y1 - 0.10, zb, x1, y1, z - 0.02, [0.16, 0.17, 0.18], TILE.metal, 1 | 16);
   } else if (kind === 'door') {
