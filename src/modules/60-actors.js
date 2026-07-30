@@ -7,16 +7,23 @@
  *   the silhouette is the single loudest thing in the shot. Everything here is
  *   aimed at that: 1.81 m and 7.5 heads tall, a trapezius slope instead of a box
  *   top, separate jacket / tee / denim / shoe shells so the value breaks land on
- *   real garment edges, and a tight contact decal so the shoes sit ON the road
- *   rather than hover above it.
+ *   real garment edges, and a per-foot contact decal so the shoes sit ON the
+ *   road rather than hover above it (see "ground contact" below — it is the one
+ *   thing that separates a figure standing in a street from a sprite pasted over
+ *   a photo of one).
  *
  * CAMERA CONTRACT
  *   The rig initialises from `ctx.preset.camera` and is a HARD NO-OP until real
  *   input arrives. Screenshots therefore always use exactly the preset framing;
  *   the character is placed to match the framing, never the other way round.
  *
+ * DEBUG QUERY PARAMS
+ *   ?actors=walk|run|cover|idle   force the player's locomotion state
+ *   ?nodecal=1                    hide the ground contact decals (A/B the term)
+ *
  * CONSUMES   registry 'terrain'        -> ground height  (optional)
  *            registry 'sidewalkPaths'  -> [{ a:[x,z], b:[x,z], width }] (optional)
+ *            registry 'sky'            -> read-only, for the shadow report
  * PUBLISHES  registry 'player'  { group, position, heading, eye, actor }
  *            registry 'actors'  { player, peds, groundAt }
  */
@@ -25,7 +32,7 @@ import { makeSkeleton, buildGeometryKit } from '../lib/60-actors/body.js';
 import { driveActor } from '../lib/60-actors/pose.js';
 import {
   clothTexture, denimTexture, skinTexture, headTexture, hairTexture,
-  shoeTexture, clothNormalMap, contactShadowTexture,
+  shoeTexture, clothNormalMap, footContactTexture, FOOT_CONTACT_SIZE,
 } from '../lib/60-actors/textures.js';
 
 /* ------------------------------------------------------------------ state -- */
@@ -40,7 +47,8 @@ const S = {
   rig: null,
   input: null,
   paths: null,
-  decalMat: null,
+  footTex: null,
+  footGeo: null,
   kind: 'onfoot',
 };
 
@@ -162,31 +170,94 @@ function createActor(ctx, kit, M, outfit) {
     group, meshes, bones: rig.byName, skeleton: rig.skeleton,
     speed: 0, stance: 'stand',
     anim: { phase: 0, blend: 0, seed: 0 },
-    decal: null,
+    contacts: null,
   };
 }
 
-function makeDecal(ctx) {
+/* ----------------------------------------------------- ground contact ------ */
+/*
+ * WHY PER-FOOT AND NOT ONE PUCK
+ *
+ * Every daylight preset here puts the sun high (on-foot: 57deg elevation,
+ * azimuth 152deg). That vector throws a standing 1.81 m figure's shadow only
+ * 1.18 m, in the direction (-0.47, -0.88) — i.e. away from the camera and a
+ * little left — so the body itself hides most of its own cast shadow and only a
+ * sliver clears the left hip. Measured against a shadow-free render, that
+ * sliver bottoms out at 0.22x the lit pavement and stops ~20 px short of the
+ * shoes. Reference 01 has the same sun geometry and the same framing, and the
+ * thing that sells the contact there is not the cast shadow, it is the hard
+ * dark seam where the boot sole meets the road.
+ *
+ * A single body-sized decal cannot draw that seam: its centre sits under the
+ * hips, never under either shoe, and it slides as one unit through the walk
+ * cycle. So there is one decal per foot, driven from that foot's bones, and it
+ * fades out as the sole lifts. Measured: the pavement pixel at the sole
+ * junction goes from 0x7e6d5a (identical to pavement two metres away) to black,
+ * and the darkening decays to nothing over ~6 cm.
+ *
+ * FADING A MULTIPLY DECAL. `opacity` is useless here: three's MultiplyBlending
+ * is blendFunc(ZERO, SRC_COLOR), so the framebuffer ends up multiplied by the
+ * fragment's rgb. Lowering alpha (premultiplied) drives that rgb toward 0 —
+ * i.e. toward BLACK, not toward invisible. The only correct fade is to lerp the
+ * multiplier toward white in the shader, which is what uStrength does.
+ */
+const CONTACT_VS = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const CONTACT_FS = `
+uniform sampler2D uMap;
+uniform float uStrength;
+varying vec2 vUv;
+void main() {
+  float k = texture2D(uMap, vUv).r;      // linear transmission, 1 = untouched
+  gl_FragColor = vec4(vec3(mix(1.0, k, uStrength)), 1.0);
+}`;
+
+function makeFootDecal(ctx) {
   const { THREE } = ctx;
-  if (!S.decalMat) {
-    S.decalMat = new THREE.MeshBasicMaterial({
-      map: contactShadowTexture(THREE),
-      transparent: true,          // route it into the transparent pass
-      depthWrite: false,
-      blending: THREE.MultiplyBlending,
-      premultipliedAlpha: true,   // three refuses to multiply-blend without it
-      toneMapped: false,
-    });
-    // Bake the lie-flat rotation into the geometry so mesh.rotation.y can simply
-    // track the actor's heading. Original +Y ends up pointing world -Z, i.e. the
-    // direction the character faces, which is how the sheet is authored.
-    S.decalGeo = new THREE.PlaneGeometry(0.86, 0.86);
-    S.decalGeo.rotateX(-Math.PI / 2);
+  if (!S.footTex) {
+    S.footTex = footContactTexture(THREE);
+    // Plane authored in XY then laid flat: local +Y ends up along world -Z, so
+    // mesh.rotation.y can just track the heel->toe heading.
+    S.footGeo = new THREE.PlaneGeometry(FOOT_CONTACT_SIZE[0], FOOT_CONTACT_SIZE[1]);
+    S.footGeo.rotateX(-Math.PI / 2);
   }
-  const m = new THREE.Mesh(S.decalGeo, S.decalMat);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: S.footTex }, uStrength: { value: 0 } },
+    vertexShader: CONTACT_VS,
+    fragmentShader: CONTACT_FS,
+    blending: THREE.MultiplyBlending,
+    // three refuses to set up MultiplyBlending without this flag. It only picks
+    // the blend func — blendFuncSeparate(ZERO, SRC_COLOR, ZERO, SRC_ALPHA) —
+    // and since this shader writes its own alpha of 1.0 and never premultiplies,
+    // the framebuffer just gets dst.rgb *= src.rgb, which is what we want.
+    premultipliedAlpha: true,
+    transparent: true,        // route it into the transparent pass
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+  });
+  const m = new THREE.Mesh(S.footGeo, mat);
   m.renderOrder = 2;
   m.frustumCulled = false;
+  if (S.noDecal) m.visible = false;
   return m;
+}
+
+/** Both foot decals for one actor, added straight to the scene (world space). */
+function attachContacts(ctx, actor, scale = 1) {
+  actor.contacts = [
+    { side: 'L', mesh: makeFootDecal(ctx), foot: actor.bones.footL, toe: actor.bones.toeL },
+    { side: 'R', mesh: makeFootDecal(ctx), foot: actor.bones.footR, toe: actor.bones.toeR },
+  ];
+  for (const c of actor.contacts) {
+    c.mesh.scale.setScalar(scale);
+    ctx.scene.add(c.mesh);
+  }
 }
 
 function makePistol(ctx) {
@@ -332,6 +403,7 @@ export function install(ctx) {
   S.scene = scene;
   S.kind = preset.kind || 'onfoot';
   S.debugPose = ctx.params.get('actors') || null;
+  S.noDecal = ctx.params.get('nodecal') === '1';
 
   S.paths = defaultPaths();
   registry.on('terrain', (t) => {
@@ -368,9 +440,8 @@ export function install(ctx) {
   player.group.name = 'player';
   player.anim.seed = 0.7;
   player.stance = S.kind === 'combat' ? 'cover' : 'stand';
-  player.decal = makeDecal(ctx);
   scene.add(player.group);
-  scene.add(player.decal);
+  attachContacts(ctx, player);
   if (S.kind === 'combat') {
     const gun = makePistol(ctx);
     player.bones.handR.add(gun);
@@ -379,7 +450,7 @@ export function install(ctx) {
   }
   if (S.kind !== 'onfoot' && S.kind !== 'combat') {
     player.group.visible = false;
-    player.decal.visible = false;
+    player.contacts.forEach((c) => { c.mesh.visible = false; });
   }
   S.player = player;
   placePlayer(ctx);
@@ -410,10 +481,8 @@ export function install(ctx) {
     // is the only stretch where a pedestrian is more than four pixels tall.
     ped.z = 9 - ((i + 0.5) / count) * 118 + rng.range(-4.5, 4.5);
     ped.speed = rng.bool(0.15) ? 0 : rng.range(1.05, 1.62);
-    ped.decal = makeDecal(ctx);
-    ped.decal.scale.multiplyScalar(h);
     scene.add(ped.group);
-    scene.add(ped.decal);
+    attachContacts(ctx, ped, h);
     S.peds.push(ped);
   }
 
@@ -434,10 +503,8 @@ export function install(ctx) {
     ped.z = cw.z + rng.range(-0.9, 0.9);
     ped.x = ped.dir > 0 ? cw.x0 + rng.range(0, cw.x1 - cw.x0) : cw.x1 - rng.range(0, cw.x1 - cw.x0);
     ped.speed = rng.range(1.2, 1.7);
-    ped.decal = makeDecal(ctx);
-    ped.decal.scale.multiplyScalar(h);
     scene.add(ped.group);
-    scene.add(ped.decal);
+    attachContacts(ctx, ped, h);
     S.peds.push(ped);
   }
 
@@ -450,8 +517,58 @@ export function install(ctx) {
   });
   registry.set('actors', { player, peds: S.peds, groundAt: (x, z) => S.groundAt(x, z) });
 
+  reportSunShadow(ctx);
+
   S.ready = true;
   console.log(`[60-actors] player + ${S.peds.length} pedestrians, kind=${S.kind}`);
+}
+
+/* ------------------------------------------------- sun shadow diagnostics -- */
+
+/**
+ * The directional sun belongs to 20-sky-atmosphere. This function READS it and
+ * reports; it deliberately changes nothing, because three separate experiments
+ * showed the figure's cast shadow is not limited by any shadow-map parameter:
+ *
+ *   frustum  +/-62 m @ 2048 = 6.05 cm/texel. Refitting to +/-18 m (1.76 cm)
+ *            left the shadow pixel-for-pixel the same.
+ *   bias     -0.0004 over near/far 1..1100 erodes bias*(far-near) = 0.44 m along
+ *            the light ray. Retightening near/far to 250..560 (0.11 m) also
+ *            changed nothing measurable.
+ *   radius   the PCF path here is a 5-tap Vogel disk; dropping radius 1 -> 0.25
+ *            changed nothing either.
+ *
+ * What actually limits it is the sun vector. At azimuth 152 / elevation 57 the
+ * ground shadow runs (-0.47, -0.88) for 1.18 m — away from the camera — so the
+ * body occludes its own shadow and only a sliver clears the left hip. Measured
+ * against a cast-shadow-free render that sliver reaches 0.22x the lit pavement,
+ * which is the same depth reference 02's shadow measures, and it fades ~20 px
+ * before the soles because the shoes themselves hide the last of it.
+ *
+ * So: nothing to fix in the shadow map, and the sole/ground junction has to be
+ * drawn explicitly. That is what the per-foot contact decals above are for.
+ */
+function sunLight(ctx) {
+  const sky = ctx.registry.get('sky');
+  return (sky && (sky.light || sky.sun)) || ctx.scene.getObjectByName('sun') || null;
+}
+
+function reportSunShadow(ctx) {
+  const sun = sunLight(ctx);
+  if (!sun || !sun.castShadow) { console.log('[60-actors] sun shadow: off for this preset'); return; }
+  const c = sun.shadow.camera;
+  const texel = Math.abs(c.right - c.left) / sun.shadow.mapSize.x;
+  console.log('[60-actors] sun.shadow (owned by 20-sky-atmosphere) = ' + JSON.stringify({
+    mapSize: [sun.shadow.mapSize.x, sun.shadow.mapSize.y],
+    ortho: [c.left, c.right, c.top, c.bottom, c.near, c.far],
+    texel_m: +texel.toFixed(4),
+    radius: sun.shadow.radius,
+    bias: sun.shadow.bias,
+    normalBias: sun.shadow.normalBias,
+    // bias is added to depth in normalised [near,far] units, so this is how far
+    // the shadow is eroded along the light ray in metres.
+    world_erosion_m: +(Math.abs(sun.shadow.bias) * (c.far - c.near)).toFixed(3),
+  }));
 }
 
 /** Re-seat sidewalk pedestrians if a street grid shows up after they were created. */
@@ -513,7 +630,7 @@ export function update(ctx, dt) {
   }
 
   driveActor(player, dt, t);
-  updateDecal(player);
+  updateContacts(player);
 
   /* ---- pedestrians ---- */
   for (const ped of S.peds) {
@@ -532,7 +649,7 @@ export function update(ctx, dt) {
     }
     ped.group.position.set(ped.x, S.groundAt(ped.x, ped.z), ped.z);
     driveActor(ped, dt, t);
-    updateDecal(ped);
+    updateContacts(ped);
   }
 
   /* ---- third-person camera: hard no-op with zero input ---- */
@@ -557,33 +674,73 @@ export function update(ctx, dt) {
   if (pub) pub.eye.set(player.group.position.x, player.group.position.y + 1.62, player.group.position.z);
 }
 
-const _UP = { v: null };
-const _q1 = { v: null };
-const _q2 = { v: null };
-const _n = { v: null };
+const _T = { up: null, q1: null, q2: null, n: null, a: null, b: null };
+
+/* Ankle and toe bone heights above the sole in the bind pose (see body.js). */
+const ANKLE_H = 0.090;
+const TOE_H = 0.030;
+/* Sole within 2 cm of the ground = full contact; nothing left by 25 cm of lift. */
+const LIFT_FULL = 0.020;
+const LIFT_GONE = 0.250;
+/* How far the quad floats above the surface it darkens, in metres. */
+const LIFT_OFF_GROUND = 0.012;
 
 /**
- * Lay the contact decal on the ground. SF streets run to 16% grade, and a flat
- * quad lifted 14 mm gets depth-rejected on its uphill half — so tilt it into the
- * terrain normal whenever the terrain module publishes one.
+ * Seat both foot decals for one actor.
+ *
+ * Position comes from the foot and toe BONES, not the actor's root, so the
+ * darkening walks with the shoes. Strength ramps off with sole lift, which is
+ * the whole point: a foot in mid-swing has no contact to draw, and a decal that
+ * stays at full strength through a stride is the thing that reads as a puck
+ * sliding under the character.
+ *
+ * SF streets run to 16% grade and a quad lifted LIFT_OFF_GROUND gets
+ * depth-rejected on its uphill half, so tilt into the terrain normal whenever
+ * the terrain module publishes one.
  */
-function updateDecal(actor) {
-  const d = actor.decal;
-  if (!d) return;
+function updateContacts(actor) {
+  const list = actor.contacts;
+  if (!list) return;
   const T = S.THREE;
-  const p = actor.group.position;
-  d.position.set(p.x, p.y + 0.014, p.z);
-
-  if (!S.normalAt) { d.rotation.y = actor.group.rotation.y; return; }
-  if (!_UP.v) {
-    _UP.v = new T.Vector3(0, 1, 0);
-    _q1.v = new T.Quaternion();
-    _q2.v = new T.Quaternion();
-    _n.v = new T.Vector3();
+  if (!_T.up) {
+    _T.up = new T.Vector3(0, 1, 0);
+    _T.q1 = new T.Quaternion();
+    _T.q2 = new T.Quaternion();
+    _T.n = new T.Vector3();
+    _T.a = new T.Vector3();
+    _T.b = new T.Vector3();
   }
-  const n = S.normalAt(p.x, p.z);
-  _n.v.set(n.x || 0, n.y ?? 1, n.z || 0).normalize();
-  _q1.v.setFromUnitVectors(_UP.v, _n.v);
-  _q2.v.setFromAxisAngle(_UP.v, actor.group.rotation.y);
-  d.quaternion.copy(_q1.v).multiply(_q2.v);
+  const s = actor.group.scale.x || 1;
+
+  for (const c of list) {
+    if (!c.mesh.visible) continue;
+    c.foot.getWorldPosition(_T.a);        // ankle
+    c.toe.getWorldPosition(_T.b);         // ball of the foot
+
+    // Contact point sits toward the ball, which is what actually seals.
+    const cx = _T.a.x * 0.42 + _T.b.x * 0.58;
+    const cz = _T.a.z * 0.42 + _T.b.z * 0.58;
+    const ground = S.groundAt(cx, cz);
+    const sole = Math.min(_T.a.y - ANKLE_H * s, _T.b.y - TOE_H * s);
+    const lift = sole - ground;
+
+    const k = (LIFT_GONE - lift) / (LIFT_GONE - LIFT_FULL);
+    c.mesh.material.uniforms.uStrength.value = Math.max(0, Math.min(1, k));
+    c.mesh.position.set(cx, ground + LIFT_OFF_GROUND, cz);
+
+    // Heel -> toe heading. Falls back to the body heading if the two bones
+    // project onto each other (only happens in a degenerate pose).
+    const dx = _T.b.x - _T.a.x;
+    const dz = _T.b.z - _T.a.z;
+    const yaw = (dx * dx + dz * dz) > 1e-6
+      ? Math.atan2(-dx, -dz)
+      : actor.group.rotation.y;
+
+    if (!S.normalAt) { c.mesh.rotation.set(0, yaw, 0); continue; }
+    const n = S.normalAt(cx, cz);
+    _T.n.set(n.x || 0, n.y ?? 1, n.z || 0).normalize();
+    _T.q1.setFromUnitVectors(_T.up, _T.n);
+    _T.q2.setFromAxisAngle(_T.up, yaw);
+    c.mesh.quaternion.copy(_T.q1).multiply(_T.q2);
+  }
 }

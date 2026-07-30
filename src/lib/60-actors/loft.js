@@ -55,9 +55,19 @@ export class SkinBuilder {
    *   r:     [a, b]  ring-plane radii
    *   n:     super-ellipse exponent (default 2)
    *   w:     [[boneIndex, weight], ...] (up to 4)
-   *   shade: baked AO multiplier, default 1
+   *   shade: baked AO multiplier, default 1. May be a (theta) => number so a
+   *          contact term can hug one side of a tube (armpit) instead of
+   *          darkening the whole ring.
    *   warp:  optional (theta) => [dp, dq, dAlong] displacement
    * }
+   *
+   * NOTE ON HARD EDGES: build() runs computeVertexNormals over the whole buffer
+   * and rings inside one addLoft share vertices, so every ring boundary inside a
+   * single loft is smoothed. A garment edge that must read as an EDGE — a hem, a
+   * cuff, a collar lip — therefore has to be its own addLoft whose first ring is
+   * positionally identical to the last ring of the piece it continues (same at,
+   * c, r, n, radial, warp). Identical positions = no crack; independent normals
+   * = a real crease.
    */
   addLoft({
     axis = 'y', rings, radial = 16, capStart = false, capEnd = false,

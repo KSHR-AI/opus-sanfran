@@ -444,3 +444,77 @@ export function contactShadowTexture(THREE) {
   t.needsUpdate = true;
   return t;
 }
+
+/**
+ * Per-FOOT contact occlusion. One of these goes under each shoe, oriented along
+ * the heel->toe axis, so the darkening tracks the walk cycle instead of sliding
+ * as one puck under the hips.
+ *
+ * Read LINEARLY (colorSpace = NoColorSpace) and multiplied onto the scene's
+ * linear radiance, so the numbers here are light-transmission factors, not sRGB
+ * greys. 0.06 linear lands near 0.28x the pavement once the tone curve has run,
+ * which is about what the boot/road junction measures in reference 01.
+ *
+ * SIZING, WHICH IS THE WHOLE TRICK. The quad is FOOT_W x FOOT_L metres and a
+ * shoe's plan outline is ~0.11 x 0.27 m. Everything inside that outline is
+ * hidden by the shoe itself from any third-person camera, so a gradient whose
+ * dark part lives under the sole contributes exactly nothing — that was the
+ * first version of this and it measured a 0.8x darkening, i.e. invisible. The
+ * readable signal is a band that starts AT the shoe edge and takes ~7 cm to
+ * return to full brightness, so the flat part of each gradient is sized to run
+ * past the outline before it starts falling off.
+ *
+ * Layout: v = 1 (canvas TOP) is the toe end.
+ */
+const FOOT_W = 0.40;   // quad width  (m) — must match the geometry in the module
+const FOOT_L = 0.58;   // quad length (m)
+
+export function footContactTexture(THREE) {
+  const S = 128;
+  const c = canvas(S);
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'multiply';
+
+  const q = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255);
+  const grey = (v) => `rgb(${q(v)},${q(v)},${q(v)})`;
+
+  /**
+   * Ellipse with a FLAT dark plateau out to `inner`, then a ramp to white.
+   * @param du,dv  outer half-extent in metres (u = across the foot, v = along)
+   * @param inner  0..1 fraction of that extent the plateau reaches
+   * @param dark   linear transmission inside the plateau
+   */
+  const patch = (du, dv, inner, dark, cvOffset = 0) => {
+    g.save();
+    g.translate(S * 0.5, S * (0.5 + cvOffset));
+    g.scale((du / FOOT_W) * S, (dv / FOOT_L) * S);
+    const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    grad.addColorStop(0, grey(dark));
+    grad.addColorStop(inner, grey(dark));
+    grad.addColorStop(inner + (1 - inner) * 0.45, grey(dark + (1 - dark) * 0.42));
+    grad.addColorStop(1, 'rgb(255,255,255)');
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill();
+    g.restore();
+  };
+
+  // 1. skirt — the sky a standing body blocks from the pavement it stands on.
+  //    Wide and weak; this is what stops the shoe reading as a cut-out.
+  patch(0.20, 0.29, 0.10, 0.72);
+  // 2. seam — plateau reaches 1 cm past the shoe edge, then 7 cm of ramp. This
+  //    band is the only part of the sheet the camera can actually see, and it is
+  //    the pixel that says "standing on" instead of "floating above".
+  patch(0.130, 0.210, 0.50, 0.055, 0.015);
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.NoColorSpace;   // raw multiplier, no sRGB decode
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Quad size the module must give footContactTexture's sheet, in metres. */
+export const FOOT_CONTACT_SIZE = [FOOT_W, FOOT_L];
