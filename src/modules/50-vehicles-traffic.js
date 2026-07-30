@@ -27,7 +27,7 @@ import { ARCHETYPES, bodyGeometry, wheelGeometries } from '../lib/50-vehicles-tr
 import { FireColumn } from '../lib/50-vehicles-traffic/vfx.js';
 import {
   rimTexture, plateTexture, smokeTexture, flameTexture,
-  blobShadowTexture, glowTexture, scorchTexture, signTexture,
+  contactShadowTexture, glowTexture, scorchTexture, signTexture,
 } from '../lib/50-vehicles-traffic/textures.js';
 
 const TAG = '[50-vehicles-traffic]';
@@ -294,9 +294,12 @@ class WheelPool {
     const tyreMat = new THREE.MeshStandardMaterial({
       color: 0x141519, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.45,
     });
+    // The disc carries BOTH the alloy and the tyre's sidewall, so it cannot be
+    // full-metal: at 0.82 metalness the black sidewall band renders as a dark
+    // mirror and smears golden-hour sky across what should be matte rubber.
     const rimMat = new THREE.MeshStandardMaterial({
-      map: rimTexture(5), color: 0xffffff, roughness: 0.34, metalness: 0.82,
-      envMapIntensity: 1.2, transparent: false,
+      map: rimTexture(5), color: 0xf0f2f5, roughness: 0.44, metalness: 0.55,
+      envMapIntensity: 0.95, transparent: false,
     });
     this.tyres = new THREE.InstancedMesh(tyre, tyreMat, max);
     this.rims = new THREE.InstancedMesh(rim, rimMat, max);
@@ -366,6 +369,61 @@ function glowPlane(size, color, opacity, facing) {
   return m;
 }
 
+/* --------------------------------------------------------- contact shadow -- */
+
+/**
+ * The ground plane under a vehicle, in the vehicle's own frame.
+ *
+ * The mesh is a PlaneGeometry rotated by euler(-PI/2, 0, PI/2) in XYZ order, i.e.
+ * R = Rx(-90) * Rz(90). That sends local +X to world -Z and local +Y to world -X,
+ * so with three.js' default flipped V the canvas maps as
+ *     canvasX / S = 0.5 - z / planeLen
+ *     canvasY / S = 0.5 + x / planeWid
+ * Get this wrong and the four dark pools land somewhere other than under the four
+ * tyres, which looks worse than no shadow at all — hence the derivation in full.
+ */
+const SHADOW_PAD = { len: 1.34, wid: 2.05 };
+
+function contactShadow(key, spec, wheels) {
+  const PL = spec.len * SHADOW_PAD.len;
+  const PW = spec.wid * SHADOW_PAD.wid;
+  // World metres -> canvas UV. `along` is the car's length (canvas x), `across`
+  // its width (canvas y); the two axes have different scales, so every radius has
+  // to be converted separately or round pools come out as lozenges.
+  const cx = (z) => 0.5 - z / PL;
+  const cy = (x) => 0.5 + x / PW;
+  const along = (m) => m / PL;
+  const across = (m) => m / PW;
+
+  // The pools have to reach OUTBOARD of the tyre, because from any street-level
+  // camera the ground directly under the car is hidden by the car — the only part
+  // of this texture anyone ever sees is the fringe that escapes the silhouette.
+  const spots = wheels.map((w) => ({
+    cx: cx(w.z), cy: cy(w.x),
+    rx: along(w.r * 1.75),
+    ry: across(w.r * 1.45),
+  }));
+  const tracks = [];
+  if (wheels.length >= 4) {
+    for (const s of [-1, 1]) {
+      const side = wheels.filter((w) => Math.sign(w.x) === s);
+      if (side.length < 2) continue;
+      const zA = Math.min(...side.map((w) => w.z));
+      const zB = Math.max(...side.map((w) => w.z));
+      tracks.push({
+        cx: cx((zA + zB) * 0.5), cy: cy(s * Math.abs(side[0].x)),
+        rx: along((zB - zA) * 0.5 + spec.tyre * 0.8),
+        ry: across(spec.tyreW * 1.7),
+      });
+    }
+  }
+  return contactShadowTexture(key, {
+    body: { cx: 0.5, cy: 0.5, rx: along(spec.len * 0.61), ry: across(spec.wid * 0.76) },
+    tracks,
+    spots,
+  });
+}
+
 /**
  * Build one vehicle: a single merged mesh with per-slot materials, an ambient
  * contact blob and (when it is dark) additive lamp glows. Wheels live in the
@@ -389,12 +447,14 @@ function makeVehicle(key, hex, opts = {}) {
   group.name = `vehicle-${key}`;
 
   // Ambient contact darkening — grounds the car even where the sun shadow is
-  // soft or the vehicle sits outside the shadow cascade.
+  // soft or the vehicle sits outside the shadow cascade. Four hard pools at the
+  // contact patches inside one soft body pool; a single flat ellipse left the road
+  // under the car reading exactly as bright as the road beside it.
   const blob = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.len * 1.16, spec.wid * 1.62),
+    new THREE.PlaneGeometry(spec.len * SHADOW_PAD.len, spec.wid * SHADOW_PAD.wid),
     new THREE.MeshBasicMaterial({
-      map: blobShadowTexture(), color: 0x000000, transparent: true,
-      opacity: variant === 'burnt' ? 0.62 : 0.46, depthWrite: false, fog: true,
+      map: contactShadow(key, spec, wheels), color: 0x000000, transparent: true,
+      opacity: variant === 'burnt' ? 0.86 : 0.78, depthWrite: false, fog: true,
     }),
   );
   blob.rotation.set(-Math.PI / 2, 0, Math.PI / 2);

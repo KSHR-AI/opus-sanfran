@@ -248,13 +248,57 @@ export const ARCHETYPES = {
   },
 };
 
+/* ------------------------------------------------------------- wheel arches -- */
+
+/**
+ * THE WHEEL ARCH IS THE SILHOUETTE.
+ *
+ * The loft's bottom edge is NOT a constant ride-height line. Over each axle it
+ * swings up on an ellipse a little wider than the tyre, so roughly the lower half
+ * of the wheel stands proud of the bodywork and the flank gets a real scallop cut
+ * out of it. Every other detail on the car is optional next to this one: a body
+ * whose lower edge runs flat from bumper to bumper buries the tyres inside the
+ * hull, and the car reads as a wedge SLIDING along the road instead of rolling on
+ * it — from every angle, at every distance, in every light.
+ *
+ * A ring decal pasted on the flank cannot do this job. It paints an arch on a slab
+ * and leaves the outline untouched, so it vanishes the moment the camera is not
+ * square to the side of the car (dead astern in the chase framing, for instance).
+ * The opening has to exist in the geometry.
+ *
+ * `top` is tuned so ring()'s point 2 — the actual lower lip of the flank, which
+ * sits `rise` above the bottom edge — exposes ~55% of the tyre's height, which is
+ * what the reference sedans read at street distance. `span` is wider than the tyre
+ * radius so there is daylight between rubber and lip at the mouth.
+ */
+function archTop(spec) { return spec.tyre * 0.88; }
+function archSpan(spec) { return spec.tyre * 1.22; }
+
+/**
+ * Bottom-edge height of the hull at station `t`.
+ * `k` is 0 on the rocker and 1 at the crown of an arch — it also flares the
+ * underside out to meet the fender lip so the tyre is not shadowed by the sill.
+ */
+function underside(spec, t) {
+  const top = archTop(spec);
+  const a = archSpan(spec);
+  let k = 0;
+  for (const ax of spec.axle) {
+    const dz = (t - ax) * spec.len;
+    const q = Math.abs(dz) / a;
+    if (q < 1) k = Math.max(k, Math.sqrt(1 - q * q));
+  }
+  return { y: spec.clearance + (top - spec.clearance) * k, k };
+}
+
 /* ---------------------------------------------------------------- stations --- */
 
 /**
  * Station list for the loft.
  *
  * Break points are every zone edge (a HARD crease — the cowl, the roof rails, the
- * base of the backlight) plus the two cabin glass limits (a material change only).
+ * base of the backlight) plus the two cabin glass limits (a material change only)
+ * and the three arch stations per axle (both mouths + the crown).
  * `hardAt[i]` marks stations where the patch builder must split vertices so
  * `computeVertexNormals()` cannot average a crease away.
  */
@@ -264,6 +308,18 @@ function buildStations(spec) {
   const hardT = new Set(zones.map((z) => key(z.t)));
   const bps = [0, ...zones.map((z) => z.t)];
   for (const t of spec.cab) if (t > 0.002 && t < 0.998) bps.push(t);
+  // Land stations exactly on each arch mouth and crown. At the default ~0.075 m
+  // station spacing an arch that falls between samples comes out as a soft dimple
+  // instead of a cut, and the mouth — where the ellipse is near-vertical — is
+  // where the shape lives. The mouths are creases; the crown is not.
+  const aFrac = archSpan(spec) / spec.len;
+  for (const ax of spec.axle) {
+    for (const t of [ax - aFrac, ax, ax + aFrac]) {
+      if (!(t > 0.004 && t < 0.996)) continue;
+      bps.push(t);
+      if (t !== ax) hardT.add(key(t));
+    }
+  }
   const uniq = [...new Set(bps.map(key))].sort((a, b) => a - b);
   if (uniq[uniq.length - 1] < 0.999999) uniq.push(1);
 
@@ -314,15 +370,23 @@ function makeStation(spec, t, zone, zA, zB) {
 
   const halfW = spec.wid * 0.5 * bw;
   const yTop = spec.hgt * yTopFrac;
-  const yB = spec.clearance;
+  const und = underside(spec, t);
+  const yB = und.y;
   const yBelt = Math.min(spec.hgt * spec.belt, yTop - 0.035);
   return {
     t,
     z: -spec.len * 0.5 + t * spec.len,
     yB,
+    // Un-arched ride height. The flank's character line and shoulder are measured
+    // from THIS, not from yB, so they stay dead level down the side of the car
+    // instead of undulating over the arches.
+    yFloor: spec.clearance,
     yBelt,
     yTop,
-    wB: halfW * 0.905,
+    // The sill tucks inboard between the wheels and flares back out to (nearly)
+    // full width at the arch lip, so what you see beside a tyre is rubber, not
+    // rocker.
+    wB: halfW * (0.905 + 0.075 * und.k),
     wBelt: halfW,
     wTop: halfW * wTopFrac,
     zone: zone.z,
@@ -332,16 +396,19 @@ function makeStation(spec, t, zone, zA, zB) {
 /** 18 outline points, index 0 = bottom centre, 9 = top centre. */
 function ring(st) {
   const g = Math.max(0.02, st.yTop - st.yBelt);
-  const low = st.yB + (st.yBelt - st.yB) * 0.60;
-  const shoulder = st.yBelt - Math.min(0.055, (st.yBelt - st.yB) * 0.22);
+  const low = st.yFloor + (st.yBelt - st.yFloor) * 0.60;
+  const shoulder = st.yBelt - Math.min(0.055, (st.yBelt - st.yFloor) * 0.22);
   const wGlassMid = Math.min(st.wTop * 1.04, st.wBelt * 0.998);
   // Roofs, bonnets and boot lids are crowned a couple of centimetres — dead flat
   // top surfaces are the single loudest "this is a toy" tell at street distance.
   const crown = Math.min(0.030, st.wTop * 0.055);
+  // Height of the flank's lower lip above the bottom edge. Capped so a tall van
+  // or bus does not open an arch you could stand in.
+  const rise = Math.min(0.14, (st.yBelt - st.yFloor) * 0.17);
   const r = [
     [0, st.yB],
     [st.wB * 0.60, st.yB * 0.965],
-    [st.wB, st.yB + (st.yBelt - st.yB) * 0.17],
+    [st.wB, st.yB + rise],
     [st.wBelt * 0.972, low],
     [st.wBelt, shoulder],
     [st.wBelt * 0.982, st.yBelt],
@@ -566,15 +633,17 @@ function addDetails(gb, spec, stations, opts) {
     gb.add(new THREE.PlaneGeometry(0.34, 0.175), 'plate', place(0, spec.clearance + 0.34, L / 2 + 0.012));
   }
 
-  /* ---- wheel arches + wells ------------------------------------------ */
+  /* ---- wheel wells ----------------------------------------------------- */
+  // The arch itself is cut into the loft (see `underside`) — there is no decal
+  // here any more. A flat ring pasted on the flank left the outline untouched and
+  // disappeared entirely from behind, which is exactly the angle the chase camera
+  // spends its whole life at. All that is left is the dark backing disc that stops
+  // the opening from reading as a hole into a hollow shell.
   const wheels = wheelSlots(spec, stations);
   for (const w of wheels) {
-    const arch = new THREE.RingGeometry(w.r * 1.03, w.r * 1.03 + 0.085, 22, 1, 0.06, Math.PI - 0.12);
     const sx = Math.sign(w.x);
-    gb.add(arch, 'trim', place(w.x + sx * 0.006, w.y, w.z, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2, 0));
-    arch.dispose();
-    const well = new THREE.CircleGeometry(w.r * 1.0, 18);
-    gb.add(well, 'trim', place(w.x - sx * 0.10, w.y, w.z, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2, 0));
+    const well = new THREE.CircleGeometry(w.r * 1.02, 18);
+    gb.add(well, 'trim', place(w.x - sx * 0.085, w.y, w.z, 0, sx > 0 ? Math.PI / 2 : -Math.PI / 2, 0));
     well.dispose();
   }
 
@@ -646,8 +715,11 @@ export function wheelSlots(spec, stations) {
   const out = [];
   for (const [i, t] of spec.axle.entries()) {
     const st = stationAt(stations, t);
-    // A shade proud of the flank so the rear silhouette actually shows tyre.
-    const x = Math.max(0.35, st.wBelt - spec.tyreW * 0.5 + 0.022);
+    // Proud of the flank, not tucked behind it: dead astern the tyre has to be the
+    // widest thing at the bottom of the car (ref 04) or it contributes nothing to
+    // the silhouette. `buildStations` puts a station exactly on the axle, so
+    // `st.wBelt` here is the real fender width over the wheel.
+    const x = Math.max(0.35, st.wBelt - spec.tyreW * 0.5 + 0.034);
     for (const s of [-1, 1]) {
       out.push({ x: s * x, y: spec.tyre, z: st.z, r: spec.tyre, w: spec.tyreW, front: i === 1 });
     }

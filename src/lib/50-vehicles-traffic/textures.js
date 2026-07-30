@@ -41,34 +41,45 @@ export function rimTexture(spokes = 5) {
     const R = S / 2;
     g.clearRect(0, 0, S, S);
 
-    // tyre sidewall (outer band) — the disc geometry extends past the rim lip
-    g.fillStyle = '#111318';
+    // Tyre sidewall (outer band). This band has to be WIDE — the alloy is about
+    // 0.70 of the tyre radius on a road car, so roughly a third of the disc is
+    // black rubber. A rim that runs almost to the tread turns every wheel into a
+    // bright wagon wheel, which is the opposite of the reference read: black
+    // doughnut first, bright rim second.
+    g.fillStyle = '#101216';
+    g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.fill();
+    // shoulder catches a little light, the bead area stays in its own shadow
+    const side = g.createRadialGradient(R, R, R * 0.66, R, R, R);
+    side.addColorStop(0.0, 'rgba(0,0,0,0.55)');
+    side.addColorStop(0.45, 'rgba(46,48,54,0.35)');
+    side.addColorStop(1.0, 'rgba(74,76,82,0.30)');
+    g.fillStyle = side;
     g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.fill();
     // faint sidewall lettering ring
     g.strokeStyle = 'rgba(120,120,125,0.16)';
-    g.lineWidth = S * 0.012;
-    g.beginPath(); g.arc(R, R, R * 0.90, 0, Math.PI * 2); g.stroke();
+    g.lineWidth = S * 0.010;
+    g.beginPath(); g.arc(R, R, R * 0.86, 0, Math.PI * 2); g.stroke();
 
     // rim lip
-    const lip = g.createRadialGradient(R * 0.78, R * 0.72, R * 0.1, R, R, R * 0.80);
-    lip.addColorStop(0, '#d6dae0');
-    lip.addColorStop(0.55, '#9aa1aa');
-    lip.addColorStop(1, '#5d646d');
+    const lip = g.createRadialGradient(R * 0.80, R * 0.74, R * 0.08, R, R, R * 0.72);
+    lip.addColorStop(0, '#d2d6dc');
+    lip.addColorStop(0.55, '#959ca5');
+    lip.addColorStop(1, '#565d66');
     g.fillStyle = lip;
-    g.beginPath(); g.arc(R, R, R * 0.79, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(R, R, R * 0.70, 0, Math.PI * 2); g.fill();
 
     // dark barrel behind the spokes
-    g.fillStyle = '#191b20';
-    g.beginPath(); g.arc(R, R, R * 0.71, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#15171c';
+    g.beginPath(); g.arc(R, R, R * 0.63, 0, Math.PI * 2); g.fill();
 
     // brake disc + caliper
-    g.fillStyle = '#3b3f45';
-    g.beginPath(); g.arc(R, R, R * 0.52, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#383c42';
+    g.beginPath(); g.arc(R, R, R * 0.46, 0, Math.PI * 2); g.fill();
     g.strokeStyle = '#2a2d33'; g.lineWidth = S * 0.006;
-    for (let i = 1; i <= 4; i++) { g.beginPath(); g.arc(R, R, R * 0.52 * (i / 5), 0, Math.PI * 2); g.stroke(); }
+    for (let i = 1; i <= 4; i++) { g.beginPath(); g.arc(R, R, R * 0.46 * (i / 5), 0, Math.PI * 2); g.stroke(); }
     g.fillStyle = '#7a2a22';
     g.beginPath();
-    g.arc(R, R, R * 0.50, Math.PI * 0.62, Math.PI * 0.98); g.arc(R, R, R * 0.30, Math.PI * 0.98, Math.PI * 0.62, true);
+    g.arc(R, R, R * 0.44, Math.PI * 0.62, Math.PI * 0.98); g.arc(R, R, R * 0.26, Math.PI * 0.98, Math.PI * 0.62, true);
     g.closePath(); g.fill();
 
     // spokes
@@ -77,26 +88,26 @@ export function rimTexture(spokes = 5) {
     for (let i = 0; i < spokes; i++) {
       const a = (i / spokes) * Math.PI * 2 + 0.2;
       g.save(); g.rotate(a);
-      const grd = g.createLinearGradient(0, -R * 0.7, 0, 0);
-      grd.addColorStop(0, '#e2e6ea');
-      grd.addColorStop(0.6, '#a8aeb6');
-      grd.addColorStop(1, '#767c85');
+      const grd = g.createLinearGradient(0, -R * 0.62, 0, 0);
+      grd.addColorStop(0, '#dde1e6');
+      grd.addColorStop(0.6, '#a2a8b0');
+      grd.addColorStop(1, '#71777f');
       g.fillStyle = grd;
       g.beginPath();
-      g.moveTo(-R * 0.085, -R * 0.12);
-      g.lineTo(-R * 0.135, -R * 0.70);
-      g.lineTo(R * 0.135, -R * 0.70);
-      g.lineTo(R * 0.085, -R * 0.12);
+      g.moveTo(-R * 0.075, -R * 0.11);
+      g.lineTo(-R * 0.120, -R * 0.62);
+      g.lineTo(R * 0.120, -R * 0.62);
+      g.lineTo(R * 0.075, -R * 0.11);
       g.closePath(); g.fill();
       g.restore();
     }
     // hub
-    const hub = g.createRadialGradient(-R * 0.05, -R * 0.06, R * 0.02, 0, 0, R * 0.20);
+    const hub = g.createRadialGradient(-R * 0.045, -R * 0.055, R * 0.02, 0, 0, R * 0.18);
     hub.addColorStop(0, '#cfd4da'); hub.addColorStop(1, '#6a7078');
     g.fillStyle = hub;
-    g.beginPath(); g.arc(0, 0, R * 0.19, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(0, 0, R * 0.17, 0, Math.PI * 2); g.fill();
     g.fillStyle = '#2b2e34';
-    g.beginPath(); g.arc(0, 0, R * 0.075, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(0, 0, R * 0.068, 0, Math.PI * 2); g.fill();
     g.restore();
 
     return tex(c);
@@ -212,17 +223,57 @@ export function flameTexture() {
   });
 }
 
-/** Soft elliptical darkening used as a contact/ambient-occlusion blob. */
-export function blobShadowTexture() {
-  return memo('blob', () => {
-    const S = 128, c = canvas(S, S), g = c.getContext('2d');
+/** Axis-aligned elliptical alpha falloff, composited over whatever is there. */
+function ellipseFalloff(g, S, cx, cy, rx, ry, stops) {
+  if (!(rx > 0) || !(ry > 0)) return;
+  g.save();
+  g.translate(cx * S, cy * S);
+  g.scale(rx * S, ry * S);
+  const grd = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+  for (const [p, a] of stops) grd.addColorStop(p, `rgba(0,0,0,${a})`);
+  g.fillStyle = grd;
+  g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill();
+  g.restore();
+}
+
+/**
+ * Contact shadow for one vehicle archetype.
+ *
+ * One flat elliptical blob under a car is worse than none: it darkens the road
+ * uniformly under a body that already occludes it, contributes nothing where the
+ * eye actually looks for grounding, and fades out well before the tyres. What
+ * grounds a car is a HARD, SMALL pool at each contact patch — that is the only
+ * place the ambient sky is fully occluded — sitting inside a much softer pool
+ * under the body. Memoised per archetype, so the whole city costs ~7 textures and
+ * still one mesh per vehicle.
+ *
+ * `layout` is already in canvas UV space (x right, y down, 0..1); the caller owns
+ * the mapping from vehicle space, because it owns the plane's orientation.
+ */
+export function contactShadowTexture(key, layout) {
+  return memo(`contact:${key}`, () => {
+    const S = 256, c = canvas(S, S), g = c.getContext('2d');
     g.clearRect(0, 0, S, S);
-    const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
-    grd.addColorStop(0.0, 'rgba(0,0,0,0.95)');
-    grd.addColorStop(0.42, 'rgba(0,0,0,0.72)');
-    grd.addColorStop(0.72, 'rgba(0,0,0,0.24)');
-    grd.addColorStop(1.0, 'rgba(0,0,0,0)');
-    g.fillStyle = grd; g.fillRect(0, 0, S, S);
+    // Flat-topped, then a fast shoulder. A gentle radial falloff spends all its
+    // density under the middle of the car — which nothing can see — and has
+    // already faded to nearly nothing by the time it reaches the sills and
+    // bumpers, which is the only part of it that ever reaches the frame.
+    const b = layout.body;
+    ellipseFalloff(g, S, b.cx, b.cy, b.rx, b.ry, [
+      [0.00, 0.86], [0.56, 0.76], [0.84, 0.30], [1.00, 0.0],
+    ]);
+    // Track smear between the two axles on each side — a rolling car drags a
+    // little occlusion along the line its wheels run on.
+    for (const s of layout.tracks || []) {
+      ellipseFalloff(g, S, s.cx, s.cy, s.rx, s.ry, [
+        [0.00, 0.55], [0.55, 0.40], [0.85, 0.12], [1.00, 0.0],
+      ]);
+    }
+    for (const s of layout.spots) {
+      ellipseFalloff(g, S, s.cx, s.cy, s.rx, s.ry, [
+        [0.00, 1.00], [0.40, 0.96], [0.68, 0.52], [0.88, 0.14], [1.00, 0.0],
+      ]);
+    }
     return tex(c, { srgb: false });
   });
 }
