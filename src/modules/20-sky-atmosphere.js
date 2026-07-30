@@ -121,7 +121,11 @@ function bakeEnvironment(ctx, uniforms) {
   rt.texture.name = 'sky-equirect';
 
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...uniforms, uEnvSunClamp: { value: 30.0 } },
+    uniforms: {
+      ...uniforms,
+      uEnvSunClamp: { value: 30.0 },
+      uEnvSaturation: { value: ctx.preset.sunElevation > 3 ? 0.74 : 0.88 },
+    },
     vertexShader: EQUIRECT_VERT_GLSL,
     fragmentShader: EQUIRECT_FRAG_GLSL,
     depthTest: false,
@@ -225,7 +229,11 @@ function buildLights(ctx, p) {
   // (~0.05) in as the colour silently multiplied the whole fill down by 20x and
   // left the night street black; the magnitude belongs in the intensity, scaled
   // by how bright the sky actually is (clamped so twilight still gets a floor).
-  const norm = avg.map((v) => v / peak);
+  // Desaturate the fill hue toward white. A physically pure sky-blue hemisphere
+  // paints every shadow navy; reference 01's shadowed asphalt is a warm-neutral
+  // grey because half of what fills a real street shadow is bounce off sunlit
+  // walls and road, not skylight.
+  const norm = avg.map((v) => (v / peak) * 0.66 + 0.34);
   const skyScale = Math.min(1.0, Math.max(0.30, peak));
   const skyTint = new THREE.Color().setRGB(norm[0], norm[1], norm[2], THREE.LinearSRGBColorSpace);
 
@@ -240,10 +248,12 @@ function buildLights(ctx, p) {
   const hPeak = Math.max(p.horizon[0], p.horizon[1], p.horizon[2], 1e-4);
   const amb = new THREE.AmbientLight(
     new THREE.Color().setRGB(
-      p.horizon[0] / hPeak, p.horizon[1] / hPeak, p.horizon[2] / hPeak,
+      (p.horizon[0] / hPeak) * 0.55 + gndTint.r * 0.45,
+      (p.horizon[1] / hPeak) * 0.55 + gndTint.g * 0.45,
+      (p.horizon[2] / hPeak) * 0.55 + gndTint.b * 0.45,
       THREE.LinearSRGBColorSpace,
     ),
-    (fill * 0.16 + 0.03) * skyScale,
+    (fill * 0.30 + 0.08) * skyScale,
   );
   amb.name = 'sky-ambient';
   scene.add(amb);
@@ -319,9 +329,10 @@ function postConfig(preset, params) {
     shadowGain: night ? 1.20 : (overcast > 0.5 ? 0.22 : 0.30),
     shadowKnee: night ? 0.022 : 0.020,
     saturation: 1.02 + (night ? 0.02 : 0.04) - overcast * 0.06,
-    contrast: 1.05 - overcast * 0.03,
+    // S-curve amount in [0,1], not a multiplier around mid grey.
+    contrast: night ? 0.20 : (0.18 - overcast * 0.07),
     gain: 1.0,
-    grain: 0.010,
+    grain: night ? 0.0075 : 0.009,
     lift: night ? [0.0040, 0.0048, 0.0092] : (overcast > 0.5 ? [0.0022, 0.0026, 0.0032] : [0.0020, 0.0026, 0.0042]),
     vignette: night ? [0.58, 1.08, 0.80] : [0.64, 1.12, 0.86],
   };

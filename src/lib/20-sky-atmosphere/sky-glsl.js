@@ -183,6 +183,7 @@ void main() {
 export const EQUIRECT_FRAG_GLSL = /* glsl */`
 varying vec2 vUv;
 uniform float uEnvSunClamp;
+uniform float uEnvSaturation;
 ${SKY_UNIFORMS_GLSL}
 ${SKY_FUNCS_GLSL}
 void main() {
@@ -192,8 +193,14 @@ void main() {
   float theta = (vUv.y - 0.5) * 3.141592653;
   vec3 d = vec3(cos(theta) * cos(phi), sin(theta), cos(theta) * sin(phi));
   vec3 c = skyRadiance(d, 1.0);
+  // Pull some saturation out of the environment. A physically pure blue sky IBL
+  // renders every daylight shadow navy; the reference's shadowed asphalt is a
+  // warm neutral, because in a real street half the fill is bounce off sunlit
+  // surfaces, which this single-bounce sky map has no way to know about.
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(lum), c, uEnvSaturation);
   // A raw HDR sun disc in the PMREM turns into fireflies on every rough metal in
   // the city; clamp it but keep it far brighter than the sky so speculars aim.
-  gl_FragColor = vec4(min(c, vec3(uEnvSunClamp)), 1.0);
+  gl_FragColor = vec4(min(max(c, vec3(0.0)), vec3(uEnvSunClamp)), 1.0);
 }
 `;

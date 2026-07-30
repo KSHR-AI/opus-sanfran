@@ -212,7 +212,7 @@ uniform float uBloom;
 uniform float uAspect;
 uniform float uTime;
 uniform vec3 uLift;
-uniform vec4 uGrade;   // x saturation, y contrast, z grain, w gain
+uniform vec4 uGrade;   // x saturation, y S-curve amount, z grain, w gain
 uniform vec3 uVignette; // x inner, y outer, z darkness
 uniform vec2 uShadow;   // x shadow gain, y knee luminance
 
@@ -255,11 +255,12 @@ void main() {
   // code values — so lift only what is below the knee and leave the gradient
   // and the light sources exactly where they are.
   c *= 1.0 + uShadow.x * (1.0 - smoothstep(0.0, uShadow.y, l));
-  // Contrast pivots about mid grey, which drives true black BELOW zero. Clamp
-  // before the toe lift or the lift is spent climbing back out of the negative
-  // and the frame clips to pure #000000 — reference 06's shadows are near-black
-  // but never empty.
-  c = max((c - 0.5) * uGrade.y + 0.5, vec3(0.0));
+  // Contrast as an S-curve that fixes both endpoints, NOT (c-0.5)*k+0.5. The
+  // linear form drives everything below sRGB #2c negative, and clamping that at
+  // zero silently crushes every shadow in the frame to pure black — which is
+  // exactly the failure reference 06 does not have.
+  c = clamp(c, 0.0, 1.0);
+  c = mix(c, c * c * (3.0 - 2.0 * c), uGrade.y);
   c += uLift * (1.0 - smoothstep(0.0, 0.30, l));
   c *= uGrade.w;
 
