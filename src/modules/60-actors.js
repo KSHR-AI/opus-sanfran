@@ -50,6 +50,8 @@ const S = {
   footTex: null,
   footGeo: null,
   kind: 'onfoot',
+  /** Set by 70-gameplay while the player is driving; see registry 'player'. */
+  suspended: false,
 };
 
 /* ------------------------------------------------------------------ setup -- */
@@ -369,7 +371,10 @@ function makeInput(ctx) {
   addEventListener('keyup', (e) => keys.delete(e.code));
   addEventListener('blur', () => keys.clear());
   el.addEventListener('pointerdown', () => {
-    if (document.pointerLockElement !== el && el.requestPointerLock) el.requestPointerLock();
+    if (document.pointerLockElement === el || !el.requestPointerLock) return;
+    // requestPointerLock returns a promise in current Chrome and rejects in
+    // headless; unguarded that rejection is recorded as a page error.
+    try { const r = el.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch { /* no capture */ }
   });
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== el) return;
@@ -514,6 +519,18 @@ export function install(ctx) {
     get heading() { return player.group.rotation.y; },
     eye: new THREE.Vector3(),
     actor: player,
+
+    /* ---- control handover for 70-gameplay --------------------------------
+       While the player is sitting in a car this module must stop walking the
+       body and stop moving the camera, otherwise both pieces integrate the same
+       frame and the figure wanders off under the road. `rig` is exposed so the
+       hand-back after climbing out can leave the camera where the driver was
+       already looking instead of snapping to a stale yaw. Both are inert unless
+       something sets them — nothing here changes the dormant-until-input rule. */
+    get suspended() { return S.suspended; },
+    set suspended(v) { S.suspended = !!v; },
+    get rig() { return S.rig; },
+    get input() { return S.input; },
   });
   registry.set('actors', { player, peds: S.peds, groundAt: (x, z) => S.groundAt(x, z) });
 
@@ -600,7 +617,7 @@ export function update(ctx, dt) {
   const player = S.player;
 
   /* ---- player locomotion (only ever moves under real input) ---- */
-  if (S.input && S.input.active) {
+  if (S.input && S.input.active && !S.suspended) {
     const k = S.input.keys;
     V.x = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     V.z = (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0);
@@ -653,7 +670,7 @@ export function update(ctx, dt) {
   }
 
   /* ---- third-person camera: hard no-op with zero input ---- */
-  if (S.rig && S.input && S.input.active) {
+  if (S.rig && S.input && S.input.active && !S.suspended) {
     const r = S.rig;
     r.yaw += S.input.dyaw;
     r.pitch = Math.max(-0.9, Math.min(0.62, r.pitch + S.input.dpitch));

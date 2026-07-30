@@ -742,17 +742,22 @@ function makeChaseRig(ctx) {
   return rig;
 }
 
-function tickChase(ctx, dt) {
-  const rig = S.rig;
-  if (!rig || !rig.engaged) return;      // hard no-op until live input
+/**
+ * One integration step of the hero car from an abstract command, with no camera
+ * side effects. Split out of tickChase so that 70-gameplay — which owns the
+ * unified foot/vehicle control scheme — can drive the same physics and the same
+ * wheel pool in every preset, not just `kind === 'chase'`.
+ *
+ *   cmd = { throttle: -1..1, steer: -1..1, brake: 0|1, boost: bool }
+ */
+function driveHero(cmd, dt) {
   const hero = S.hero;
   if (!hero) return;
-  const k = rig.keys;
-  const throttle = (k.w || k.ArrowUp ? 1 : 0) - (k.s || k.ArrowDown ? 1 : 0);
-  const steer = (k.a || k.ArrowLeft ? 1 : 0) - (k.d || k.ArrowRight ? 1 : 0);
-  const brake = k[' '] ? 1 : 0;
+  const throttle = cmd.throttle || 0;
+  const steer = cmd.steer || 0;
+  const brake = cmd.brake ? 1 : 0;
 
-  const maxSpeed = k.Shift ? 46 : 33;
+  const maxSpeed = cmd.boost ? 46 : 33;
   hero.speed += throttle * (throttle > 0 ? 11 : 16) * dt;
   hero.speed *= 1 - (0.45 + brake * 3.2) * dt;
   hero.speed = clamp(hero.speed, -9, maxSpeed);
@@ -763,6 +768,22 @@ function tickChase(ctx, dt) {
   const z = hero.z + Math.cos(hero.yaw) * hero.speed * dt;
   hero.spin -= (hero.speed * dt) / hero.spec.tyre;
   placeVehicle(hero, x, z, hero.yaw);
+}
+
+function tickChase(ctx, dt) {
+  const rig = S.rig;
+  // `disabled` is set by 70-gameplay when it takes the wheel, so the two never
+  // integrate the same car twice in one frame.
+  if (!rig || rig.disabled || !rig.engaged) return;   // hard no-op until live input
+  const hero = S.hero;
+  if (!hero) return;
+  const k = rig.keys;
+  driveHero({
+    throttle: (k.w || k.ArrowUp ? 1 : 0) - (k.s || k.ArrowDown ? 1 : 0),
+    steer: (k.a || k.ArrowLeft ? 1 : 0) - (k.d || k.ArrowRight ? 1 : 0),
+    brake: k[' '] ? 1 : 0,
+    boost: !!k.Shift,
+  }, dt);
 
   const cam = ctx.camera;
   const f = heroFrame(S.tmp.m);
@@ -870,6 +891,23 @@ export function install(ctx) {
     moving: S.moving,
     lanes: S.lanes,
     heroPosition: () => S.hero.group.position.clone(),
+
+    /* ---- control surface for 70-gameplay ----------------------------------
+       The wheel pool is one InstancedMesh for the whole city, so a caller that
+       moved hero.group directly would leave its tyres standing in the road.
+       Everything below goes through placeVehicle()/flush() so the car, its
+       ground conform and its wheels stay one object. */
+    /** Integrate the hero one step. cmd = {throttle,steer,brake,boost}. */
+    drive(cmd, dt) { driveHero(cmd, dt); S.wheels.flush(); },
+    /** Teleport the hero (used to seat it on a lane after a respawn). */
+    place(x, z, yaw) { placeVehicle(S.hero, x, z, yaw); S.wheels.flush(); },
+    /** Current heading in the same convention as drive(): forward = (sin,0,cos). */
+    heroYaw: () => S.hero.yaw,
+    heroSpeed: () => S.hero.speed,
+    /** Half-length / half-width, for door placement and enter-range tests. */
+    heroSize: () => ({ len: S.hero.spec.len, wid: S.hero.spec.wid }),
+    /** Hand the wheel to 70-gameplay: this module's own chase rig stands down. */
+    releaseChaseRig() { if (S.rig) S.rig.disabled = true; },
   });
   registry.set('traffic.lanes', S.lanes);
 

@@ -298,9 +298,21 @@ export function makeWetSurface(material, uniforms, opts = {}) {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         #ifndef FLAT_SHADED
         {
-          vec3 flatN = normalize( vNormal );
-          float ndvG = saturate( dot( normal, normalize( vViewPosition ) ) );
-          normal = normalize( mix( flatN, normal, smoothstep( 0.12, 0.82, ndvG ) ) );
+          // Every normalize() here is length-guarded. On a sliver triangle
+          // vNormal or vViewPosition interpolates to ~zero, and normalize(0)
+          // is NaN in GLSL — a NaN normal makes the hemisphere fill term NaN,
+          // which rasterises as pure white and then blooms. That is what put a
+          // blown-out bar on the right-hand kerb in every wet preset; it was
+          // albedo-, envmap- and reflection-independent, which is the signature
+          // of a bad normal rather than a bad material.
+          float lenN = length( vNormal );
+          vec3 flatN = lenN > 1e-6 ? vNormal / lenN : normal;
+          float lenV = length( vViewPosition );
+          vec3 viewDir = lenV > 1e-6 ? vViewPosition / lenV : vec3( 0.0, 0.0, 1.0 );
+          float ndvG = saturate( dot( normal, viewDir ) );
+          vec3 mixedN = mix( flatN, normal, smoothstep( 0.12, 0.82, ndvG ) );
+          float lenM = length( mixedN );
+          normal = lenM > 1e-6 ? mixedN / lenM : flatN;
         }
         #endif`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>

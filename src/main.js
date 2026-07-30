@@ -26,7 +26,9 @@
  *                      own hand-tuned sun, which is what the screenshot presets do.
  *   ?seed=<string>     Overrides the fixed RNG seed. Default "mirage-sf".
  *   ?fixeddt=1         Every frame advances exactly 1/60s instead of wall-clock,
- *                      making screenshots byte-reproducible. shot.mjs always sets it.
+ *                      and the world stops advancing altogether once __READY is
+ *                      set, making screenshots byte-reproducible. shot.mjs always
+ *                      sets it. Play the game without it.
  *   ?only=a,b          Install only these module basenames (debugging).
  *   ?skip=a,b          Skip these module basenames (debugging / bisecting).
  *
@@ -634,9 +636,25 @@ function tick(nowMs) {
   // byte-identical. Critics A/B the same shot against the bar over and over;
   // wall-clock dt would make identical scenes differ run to run and add noise to
   // every comparison. Interactive play uses real time.
-  const dt = FIXED_DT !== null
-    ? FIXED_DT
-    : (lastT === 0 ? 1 / 60 : Math.min(0.05, now - lastT));
+  //
+  // ...and once READY it advances by ZERO. Without this the promise above is
+  // false: shot.mjs waits `--settle` milliseconds after __READY before it grabs
+  // the PNG, and the number of animation frames chromium fits into that window
+  // is wall-clock dependent, so the world was photographed 12-18 frames further
+  // on from one run to the next. Measured on the dusk preset, two consecutive
+  // shots of an unmodified tree differed on 93% of their pixels (mean delta 10).
+  // Freezing at exactly frame READY_FRAMES takes that to 0.04% at a mean delta
+  // of 1.8 — the residue is GPU-level noise in the reflection/PMREM passes
+  // across separate browser processes, not the world moving. Close enough that a
+  // critic can A/B one change instead of chasing frame drift.
+  // update() is still called every frame with dt = 0, so anything that re-fits
+  // to the camera (the planar road reflection) keeps working.
+  const frozen = FIXED_DT !== null && frames >= READY_FRAMES;
+  const dt = frozen
+    ? 0
+    : (FIXED_DT !== null
+      ? FIXED_DT
+      : (lastT === 0 ? 1 / 60 : Math.min(0.05, now - lastT)));
   lastT = now;
 
   ctx.time.dt = dt;

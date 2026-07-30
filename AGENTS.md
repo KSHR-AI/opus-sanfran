@@ -27,9 +27,22 @@ not fail the shot** — they are printed loudly on stderr and exit stays 0, so o
 builder's broken module cannot fail every other critic's screenshot. Pass
 `--strict` to exit 2 on module errors instead.
 
-Screenshots are deterministic: `shot.mjs` runs the page with a fixed 1/60s frame
-step, so two shots of the same preset and seed are byte-identical. Pass
-`--realtime` for wall-clock timing.
+Screenshots are reproducible: `shot.mjs` runs the page with a fixed 1/60s frame
+step and the world stops advancing the moment `window.__READY` is set, so two
+shots of the same preset and seed differ on ~0.04% of pixels at a mean delta of
+2/765 — GPU noise, not the scene moving. Pass `--realtime` for wall-clock timing.
+
+## Play it
+
+```
+node tools/serve.mjs      # then open http://127.0.0.1:5173/index.html
+node tools/playtest.mjs   # drives the game with real key input and asserts it works
+```
+
+WASD move · Shift sprint · **E** enter/exit the hero car · Space brake · click to
+capture the mouse and look. `src/modules/70-gameplay.js` (integrator-owned) is
+the seam between 60-actors' character and 50-vehicles' car; it is a hard no-op
+until the first real input, which is why it never shows up in a screenshot.
 
 ## File ownership — the rule that makes parallel work safe
 

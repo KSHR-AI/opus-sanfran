@@ -1,5 +1,9 @@
 tools/node_modules/
 node_modules/
-shots/*.png
 .DS_Store
 *.log
+
+# Screenshots are scratch by default — only the reviewed set in shots/final/ is
+# committed, so a critic always has the current four to compare against the bar.
+shots/**/*.png
+!shots/final/*.png
