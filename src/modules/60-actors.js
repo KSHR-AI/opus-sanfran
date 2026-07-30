@@ -1,0 +1,564 @@
+/**
+ * 60-actors — the player character, sidewalk pedestrians, and (only when the
+ * preset is an on-foot / combat one) the third-person camera rig.
+ *
+ * WHY THE FIGURE IS BUILT THE WAY IT IS
+ *   In bar images 01/02/03 the character occupies 45-65% of the frame height, so
+ *   the silhouette is the single loudest thing in the shot. Everything here is
+ *   aimed at that: 1.81 m and 7.5 heads tall, a trapezius slope instead of a box
+ *   top, separate jacket / tee / denim / shoe shells so the value breaks land on
+ *   real garment edges, and a tight contact decal so the shoes sit ON the road
+ *   rather than hover above it.
+ *
+ * CAMERA CONTRACT
+ *   The rig initialises from `ctx.preset.camera` and is a HARD NO-OP until real
+ *   input arrives. Screenshots therefore always use exactly the preset framing;
+ *   the character is placed to match the framing, never the other way round.
+ *
+ * CONSUMES   registry 'terrain'        -> ground height  (optional)
+ *            registry 'sidewalkPaths'  -> [{ a:[x,z], b:[x,z], width }] (optional)
+ * PUBLISHES  registry 'player'  { group, position, heading, eye, actor }
+ *            registry 'actors'  { player, peds, groundAt }
+ */
+
+import { makeSkeleton, buildGeometryKit } from '../lib/60-actors/body.js';
+import { driveActor } from '../lib/60-actors/pose.js';
+import {
+  clothTexture, denimTexture, skinTexture, headTexture, hairTexture,
+  shoeTexture, clothNormalMap, contactShadowTexture,
+} from '../lib/60-actors/textures.js';
+
+/* ------------------------------------------------------------------ state -- */
+
+const S = {
+  ready: false,
+  THREE: null,
+  scene: null,
+  player: null,
+  peds: [],
+  groundAt: () => 0,
+  rig: null,
+  input: null,
+  paths: null,
+  decalMat: null,
+  kind: 'onfoot',
+};
+
+/* ------------------------------------------------------------------ setup -- */
+
+/** Where the feet must land so the figure sits in the frame the preset asked for. */
+const FRAMING = {
+  onfoot: { ndc: [-0.115, -0.885], heading: 0.10 },
+  combat: { ndc: [0.150, -0.930], heading: -0.55 },
+};
+
+function anchorFromFraming(ctx, ndcX, ndcY) {
+  const { THREE, camera } = ctx;
+  camera.updateMatrixWorld();
+  const p = new THREE.Vector3(ndcX, ndcY, 0.5).unproject(camera);
+  const dir = p.sub(camera.position).normalize();
+  const out = new THREE.Vector3(0, 0, -4);
+  if (Math.abs(dir.y) < 1e-4) return out;
+  let y = S.groundAt(0, 0);
+  for (let i = 0; i < 4; i++) {
+    const t = (y - camera.position.y) / dir.y;
+    if (!(t > 0.2 && t < 200)) return out;
+    out.copy(camera.position).addScaledVector(dir, t);
+    y = S.groundAt(out.x, out.z);
+  }
+  out.y = y;
+  return out;
+}
+
+function makeMaterials(ctx, rng) {
+  const { THREE } = ctx;
+  const cloth = clothTexture(THREE, rng, { base: '#c6c9cd' });
+  const denim = denimTexture(THREE, rng);
+  const normal = clothNormalMap(THREE, rng, 1.7);
+  const shoe = shoeTexture(THREE, rng, '#98948d', '#e9e5dd');
+  const shoeDark = shoeTexture(THREE, rng, '#57534e', '#a9a59d');
+  const tones = ['#966f56', '#7d5941', '#523a2b'];
+  const hairs = ['#241c17', '#171310', '#3a2a1c', '#4a4038'];
+  const skinTex = tones.map((t) => skinTexture(THREE, rng, t));
+  const headTex = tones.map((t, i) => headTexture(THREE, rng, t, hairs[i % hairs.length]));
+  const hairTex = hairs.map((h) => hairTexture(THREE, rng, h));
+
+  const clothMat = (color, rough = 0.94) => new THREE.MeshStandardMaterial({
+    map: cloth, normalMap: normal, normalScale: new THREE.Vector2(0.55, 0.55),
+    color: new THREE.Color(color), roughness: rough, metalness: 0, vertexColors: true,
+  });
+
+  return {
+    cloth, denim, normal,
+    jacket: clothMat,
+    tee: (color) => new THREE.MeshStandardMaterial({
+      map: cloth, normalMap: normal, normalScale: new THREE.Vector2(0.4, 0.4),
+      color: new THREE.Color(color), roughness: 0.96, metalness: 0, vertexColors: true,
+    }),
+    denimMat: (color) => new THREE.MeshStandardMaterial({
+      map: denim, normalMap: normal, normalScale: new THREE.Vector2(0.5, 0.5),
+      color: new THREE.Color(color), roughness: 0.92, metalness: 0, vertexColors: true,
+    }),
+    skinMat: (i) => new THREE.MeshStandardMaterial({
+      map: skinTex[i % skinTex.length], color: 0xffffff,
+      roughness: 0.68, metalness: 0, vertexColors: true,
+    }),
+    headMat: (i) => new THREE.MeshStandardMaterial({
+      map: headTex[i % headTex.length], color: 0xffffff,
+      roughness: 0.62, metalness: 0, vertexColors: true,
+    }),
+    hairMat: (i) => new THREE.MeshStandardMaterial({
+      map: hairTex[i % hairTex.length], color: 0xffffff,
+      roughness: 0.90, metalness: 0, vertexColors: true,
+    }),
+    shoeMat: (dark, color) => new THREE.MeshStandardMaterial({
+      map: dark ? shoeDark : shoe, color: new THREE.Color(color || 0xffffff),
+      roughness: 0.66, metalness: 0, vertexColors: true,
+    }),
+  };
+}
+
+const OUTFITS = [
+  // jacket        tee       denim     shoes             hair skin
+  { j: 0x517470, t: 0xb8b3a7, d: 0xcfd0d8, s: [false, 0xffffff], hair: 0, skin: 0 },
+  { j: 0x3d444e, t: 0xb8b2a6, d: 0x9aa2b4, s: [true, 0xdad6ce], hair: 1, skin: 1 },
+  { j: 0x6c4438, t: 0xcfcabc, d: 0x8f97a8, s: [true, 0xc8c4bc], hair: 2, skin: 2 },
+  { j: 0x8d8577, t: 0xc4bfb2, d: 0xc2c6d0, s: [false, 0xe6e2da], hair: 0, skin: 1 },
+  { j: 0x2f3d52, t: 0xd8d4c8, d: 0xb0b6c4, s: [true, 0xb8b4ac], hair: 3, skin: 0 },
+  { j: 0x5a5f4a, t: 0xa9a496, d: 0x8a92a4, s: [false, 0xd0ccc4], hair: 1, skin: 2 },
+  { j: 0x99414a, t: 0xd2cec2, d: 0xa6aebe, s: [true, 0xcecac2], hair: 2, skin: 1 },
+  { j: 0x46586b, t: 0xbfbaad, d: 0xcacfd8, s: [false, 0xdedad2], hair: 0, skin: 2 },
+];
+
+function createActor(ctx, kit, M, outfit) {
+  const { THREE } = ctx;
+  const group = new THREE.Group();
+  const rig = makeSkeleton(THREE);
+  group.add(rig.root);
+
+  const parts = [
+    ['jacket', M.jacket(outfit.j)],
+    ['tee', M.tee(outfit.t)],
+    ['denim', M.denimMat(outfit.d)],
+    ['skin', M.skinMat(outfit.skin)],
+    ['head', M.headMat(outfit.skin)],
+    ['hair', M.hairMat(outfit.hair)],
+    ['shoes', M.shoeMat(outfit.s[0], outfit.s[1])],
+  ];
+  const meshes = [];
+  const identity = new THREE.Matrix4();
+  for (const [key, mat] of parts) {
+    const m = new THREE.SkinnedMesh(kit[key], mat);
+    m.name = `actor-${key}`;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.frustumCulled = false;
+    group.add(m);
+    m.bind(rig.skeleton, identity);
+    meshes.push(m);
+  }
+
+  return {
+    group, meshes, bones: rig.byName, skeleton: rig.skeleton,
+    speed: 0, stance: 'stand',
+    anim: { phase: 0, blend: 0, seed: 0 },
+    decal: null,
+  };
+}
+
+function makeDecal(ctx) {
+  const { THREE } = ctx;
+  if (!S.decalMat) {
+    S.decalMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTexture(THREE),
+      transparent: true,          // route it into the transparent pass
+      depthWrite: false,
+      blending: THREE.MultiplyBlending,
+      premultipliedAlpha: true,   // three refuses to multiply-blend without it
+      toneMapped: false,
+    });
+    // Bake the lie-flat rotation into the geometry so mesh.rotation.y can simply
+    // track the actor's heading. Original +Y ends up pointing world -Z, i.e. the
+    // direction the character faces, which is how the sheet is authored.
+    S.decalGeo = new THREE.PlaneGeometry(0.86, 0.86);
+    S.decalGeo.rotateX(-Math.PI / 2);
+  }
+  const m = new THREE.Mesh(S.decalGeo, S.decalMat);
+  m.renderOrder = 2;
+  m.frustumCulled = false;
+  return m;
+}
+
+function makePistol(ctx) {
+  const { THREE } = ctx;
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0x27292d, roughness: 0.38, metalness: 0.7 });
+  // Slide + barrel run along the hand's local -Z (out past the thumb); the grip
+  // hangs along -Y, which is the direction the fingers curl.
+  const slide = new THREE.Mesh(new THREE.BoxGeometry(0.030, 0.042, 0.168), mat);
+  slide.position.set(0, 0.010, -0.058);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.100, 0.040), mat);
+  grip.position.set(0, -0.050, 0.014);
+  grip.rotation.x = -0.22;
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.030, 0.008), mat);
+  guard.position.set(0, -0.022, -0.030);
+  g.add(slide, grip, guard);
+  g.traverse((o) => { o.castShadow = true; });
+  return g;
+}
+
+/* ------------------------------------------------------------------ paths -- */
+
+function defaultPaths() {
+  // Fallback only — used if no terrain module ever publishes a street grid.
+  return [
+    { x: -12.4, dir: 1 }, { x: -10.9, dir: -1 },
+    { x: 10.9, dir: 1 }, { x: 12.4, dir: -1 },
+  ];
+}
+
+/**
+ * Walking lanes down the sidewalks of the hero street. Derived from the terrain
+ * contract so pedestrians never end up strolling down the middle of the road:
+ * `halfRoad` is the kerb line and `halfCorridor` the back of the sidewalk.
+ */
+function pathsFromTerrain(terrain) {
+  const list = terrain && terrain.streets;
+  if (!Array.isArray(list) || !list.length) return null;
+  let hero = null;
+  for (const s of list) {
+    if (s.axis !== 'z') continue;
+    if (!hero || Math.abs(s.line) < Math.abs(hero.line)) hero = s;
+  }
+  if (!hero) return null;
+  const inner = hero.halfRoad + 1.15;
+  const outer = hero.halfRoad + (hero.halfCorridor - hero.halfRoad) * 0.72;
+  return [
+    { x: hero.line - outer, dir: 1 },
+    { x: hero.line - inner, dir: -1 },
+    { x: hero.line + inner, dir: 1 },
+    { x: hero.line + outer, dir: -1 },
+  ];
+}
+
+/**
+ * Crosswalk lines on the hero street near the camera. Sidewalk walkers are
+ * always far away — the pavement sits outside the horizontal FOV for the first
+ * ~25 m — so the only pedestrians that ever read at a useful size in an on-foot
+ * frame are the ones crossing the road in front of you.
+ */
+function crossingsFromTerrain(terrain) {
+  const xs = terrain && terrain.intersections;
+  if (!Array.isArray(xs) || !xs.length) return null;
+  const out = [];
+  for (const it of xs) {
+    if (Math.abs(it.x) > 6) continue;                 // hero street only
+    if (it.z > -6 || it.z < -150) continue;           // ahead of the camera
+    const halfZ = it.halfZ ?? 8;
+    const halfX = it.halfX ?? 10;
+    out.push({ z: it.z + halfZ + 2.1, x0: -halfX - 3.4, x1: halfX + 3.4 });
+    out.push({ z: it.z - halfZ - 2.1, x0: -halfX - 3.4, x1: halfX + 3.4 });
+  }
+  out.sort((a, b) => b.z - a.z);
+  return out.slice(0, 3);
+}
+
+function adoptPaths(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const out = [];
+  for (const p of list) {
+    if (!p) continue;
+    if (typeof p.x === 'number') { out.push({ x: p.x, dir: p.dir || 1 }); continue; }
+    if (Array.isArray(p.a) && Array.isArray(p.b)) {
+      out.push({ x: (p.a[0] + p.b[0]) * 0.5, dir: (p.b[1] ?? 0) < (p.a[1] ?? 0) ? 1 : -1 });
+    }
+  }
+  if (out.length) S.paths = out;
+}
+
+/* ------------------------------------------------------------------ input -- */
+
+/**
+ * The rig only wakes up on genuine user input. Until then update() never touches
+ * ctx.camera, so every screenshot is exactly the preset framing.
+ */
+function makeInput(ctx) {
+  const keys = new Set();
+  const state = { active: false, keys, dyaw: 0, dpitch: 0 };
+  const el = ctx.renderer.domElement;
+
+  const wake = () => { state.active = true; };
+  addEventListener('keydown', (e) => {
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      keys.add(e.code);
+      wake();
+    }
+  });
+  addEventListener('keyup', (e) => keys.delete(e.code));
+  addEventListener('blur', () => keys.clear());
+  el.addEventListener('pointerdown', () => {
+    if (document.pointerLockElement !== el && el.requestPointerLock) el.requestPointerLock();
+  });
+  addEventListener('mousemove', (e) => {
+    if (document.pointerLockElement !== el) return;
+    state.dyaw -= e.movementX * 0.0026;
+    state.dpitch -= e.movementY * 0.0021;
+    wake();
+  });
+  return state;
+}
+
+function makeRig(ctx, anchor) {
+  const { THREE, camera } = ctx;
+  const focus = anchor.clone().setY(anchor.y + 1.42);
+  const off = camera.position.clone().sub(focus);
+  const flat = Math.hypot(off.x, off.z) || 1;
+  return {
+    yaw: Math.atan2(off.x, off.z),
+    pitch: Math.atan2(off.y, flat),
+    dist: off.length(),
+    focusHeight: 1.42,
+    tmp: new THREE.Vector3(),
+  };
+}
+
+/* ---------------------------------------------------------------- install -- */
+
+export function install(ctx) {
+  const { THREE, scene, registry, preset } = ctx;
+  const rng = ctx.rng.fork('60-actors');
+  S.THREE = THREE;
+  S.scene = scene;
+  S.kind = preset.kind || 'onfoot';
+  S.debugPose = ctx.params.get('actors') || null;
+
+  S.paths = defaultPaths();
+  registry.on('terrain', (t) => {
+    if (!t) return;
+    // surfaceAt is the one that already includes the kerb rise, so a pedestrian
+    // on the pavement stands 155 mm higher than one in the roadway.
+    if (typeof t.surfaceAt === 'function') {
+      S.groundAt = (x, z) => {
+        const s = t.surfaceAt(x, z);
+        return s && Number.isFinite(s.y) ? s.y : 0;
+      };
+    } else {
+      const fn = t.heightAt || t.getHeight || t.sampleHeight || t.elevationAt;
+      if (typeof fn !== 'function') return;
+      S.groundAt = (x, z) => {
+        const y = fn.call(t, x, z);
+        return Number.isFinite(y) ? y : 0;
+      };
+    }
+    const lanes = pathsFromTerrain(t);
+    if (lanes) S.paths = lanes;
+    S.crossings = crossingsFromTerrain(t);
+    if (S.player) { placePlayer(ctx); relaneP(); }
+  });
+  registry.on('sidewalkPaths', adoptPaths);
+  registry.on('sidewalks', adoptPaths);
+
+  const kit = buildGeometryKit(THREE);
+  const M = makeMaterials(ctx, rng);
+
+  /* ---- player ---- */
+  const player = createActor(ctx, kit, M, OUTFITS[0]);
+  player.group.name = 'player';
+  player.anim.seed = 0.7;
+  player.stance = S.kind === 'combat' ? 'cover' : 'stand';
+  player.decal = makeDecal(ctx);
+  scene.add(player.group);
+  scene.add(player.decal);
+  if (S.kind === 'combat') {
+    const gun = makePistol(ctx);
+    player.bones.handR.add(gun);
+    gun.position.set(0.004, -0.086, 0.002);
+    gun.rotation.set(0.12, 0.06, 0.0);
+  }
+  if (S.kind !== 'onfoot' && S.kind !== 'combat') {
+    player.group.visible = false;
+    player.decal.visible = false;
+  }
+  S.player = player;
+  placePlayer(ctx);
+
+  /* ---- third-person rig (dormant until input) ---- */
+  if (S.kind === 'onfoot' || S.kind === 'combat') {
+    S.rig = makeRig(ctx, player.group.position);
+    S.input = makeInput(ctx);
+  }
+
+  /* ---- pedestrians ---- */
+  const count = 24;
+  for (let i = 0; i < count; i++) {
+    const lane = S.paths[i % S.paths.length];
+    const outfit = OUTFITS[1 + (i % (OUTFITS.length - 1))];
+    const ped = createActor(ctx, kit, M, outfit);
+    ped.group.name = `ped-${i}`;
+    const h = rng.range(0.93, 1.06);
+    ped.group.scale.setScalar(h);
+    ped.anim.seed = rng.range(0, 12);
+    ped.anim.phase = rng.range(0, 1);
+    ped.lane = lane;
+    ped.dir = lane.dir;
+    ped.jitter = rng.range(-0.55, 0.55);
+    ped.x = lane.x + ped.jitter;
+    // Spread deterministically down the block rather than sampling uniformly:
+    // pure random leaves gaps, and the gap that matters is the first 25 m, which
+    // is the only stretch where a pedestrian is more than four pixels tall.
+    ped.z = 9 - ((i + 0.5) / count) * 118 + rng.range(-4.5, 4.5);
+    ped.speed = rng.bool(0.15) ? 0 : rng.range(1.05, 1.62);
+    ped.decal = makeDecal(ctx);
+    ped.decal.scale.multiplyScalar(h);
+    scene.add(ped.group);
+    scene.add(ped.decal);
+    S.peds.push(ped);
+  }
+
+  /* ---- crosswalk traffic, the only pedestrians that read at close range ---- */
+  const crossings = S.crossings || [];
+  for (let i = 0; i < crossings.length * 2; i++) {
+    const cw = crossings[i % crossings.length];
+    const outfit = OUTFITS[1 + ((i + 3) % (OUTFITS.length - 1))];
+    const ped = createActor(ctx, kit, M, outfit);
+    ped.group.name = `ped-cross-${i}`;
+    const h = rng.range(0.94, 1.05);
+    ped.group.scale.setScalar(h);
+    ped.anim.seed = rng.range(0, 12);
+    ped.anim.phase = rng.range(0, 1);
+    ped.mode = 'cross';
+    ped.cw = cw;
+    ped.dir = i % 2 === 0 ? 1 : -1;
+    ped.z = cw.z + rng.range(-0.9, 0.9);
+    ped.x = ped.dir > 0 ? cw.x0 + rng.range(0, cw.x1 - cw.x0) : cw.x1 - rng.range(0, cw.x1 - cw.x0);
+    ped.speed = rng.range(1.2, 1.7);
+    ped.decal = makeDecal(ctx);
+    ped.decal.scale.multiplyScalar(h);
+    scene.add(ped.group);
+    scene.add(ped.decal);
+    S.peds.push(ped);
+  }
+
+  registry.set('player', {
+    group: player.group,
+    position: player.group.position,
+    get heading() { return player.group.rotation.y; },
+    eye: new THREE.Vector3(),
+    actor: player,
+  });
+  registry.set('actors', { player, peds: S.peds, groundAt: (x, z) => S.groundAt(x, z) });
+
+  S.ready = true;
+  console.log(`[60-actors] player + ${S.peds.length} pedestrians, kind=${S.kind}`);
+}
+
+/** Re-seat pedestrians if a street grid shows up after they were created. */
+function relaneP() {
+  S.peds.forEach((ped, i) => {
+    const lane = S.paths[i % S.paths.length];
+    ped.lane = lane;
+    ped.dir = lane.dir;
+    ped.x = lane.x + (ped.jitter || 0);
+  });
+}
+
+function placePlayer(ctx) {
+  const f = FRAMING[S.kind] || FRAMING.onfoot;
+  const p = anchorFromFraming(ctx, f.ndc[0], f.ndc[1]);
+  S.player.group.position.copy(p);
+  S.player.group.rotation.y = f.heading;
+}
+
+/* ----------------------------------------------------------------- update -- */
+
+const V = { x: 0, z: 0 };
+
+export function update(ctx, dt) {
+  if (!S.ready) return;
+  const { THREE, camera, time } = ctx;
+  const t = time.elapsed;
+  const player = S.player;
+
+  /* ---- player locomotion (only ever moves under real input) ---- */
+  if (S.input && S.input.active) {
+    const k = S.input.keys;
+    V.x = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    V.z = (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0);
+    const mag = Math.hypot(V.x, V.z);
+    const run = k.has('ShiftLeft') || k.has('ShiftRight');
+    const target = mag > 0 ? (run ? 5.1 : 1.65) : 0;
+    player.speed += (target - player.speed) * Math.min(1, dt * 7);
+    if (mag > 0) {
+      const yaw = S.rig.yaw + Math.atan2(V.x, V.z) + Math.PI;
+      let d = yaw - player.group.rotation.y;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      player.group.rotation.y += d * Math.min(1, dt * 9);
+      const g = player.group;
+      g.position.x -= Math.sin(g.rotation.y) * player.speed * dt;
+      g.position.z -= Math.cos(g.rotation.y) * player.speed * dt;
+      g.position.y = S.groundAt(g.position.x, g.position.z);
+    }
+    if (player.stance === 'cover') player.stance = 'stand';
+  }
+
+  // ?actors=walk|run|cover|idle forces the player's locomotion state. Debug-only
+  // affordance for inspecting a cycle head-on; absent, nothing changes.
+  if (S.debugPose) {
+    if (S.debugPose === 'cover') player.stance = 'cover';
+    else { player.stance = 'stand'; player.speed = S.debugPose === 'run' ? 5.1 : (S.debugPose === 'walk' ? 1.5 : 0); }
+  }
+
+  driveActor(player, dt, t);
+  updateDecal(player);
+
+  /* ---- pedestrians ---- */
+  for (const ped of S.peds) {
+    if (ped.mode === 'cross') {
+      ped.x += ped.dir * ped.speed * dt;
+      if (ped.x > ped.cw.x1) ped.x = ped.cw.x0;
+      if (ped.x < ped.cw.x0) ped.x = ped.cw.x1;
+      ped.group.rotation.y = ped.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+    } else {
+      if (ped.speed > 0.05) {
+        ped.z += ped.dir * ped.speed * dt;
+        if (ped.z > 22) ped.z = -150;
+        if (ped.z < -150) ped.z = 22;
+      }
+      ped.group.rotation.y = ped.dir > 0 ? Math.PI : 0;
+    }
+    ped.group.position.set(ped.x, S.groundAt(ped.x, ped.z), ped.z);
+    driveActor(ped, dt, t);
+    updateDecal(ped);
+  }
+
+  /* ---- third-person camera: hard no-op with zero input ---- */
+  if (S.rig && S.input && S.input.active) {
+    const r = S.rig;
+    r.yaw += S.input.dyaw;
+    r.pitch = Math.max(-0.9, Math.min(0.62, r.pitch + S.input.dpitch));
+    S.input.dyaw = 0;
+    S.input.dpitch = 0;
+    const g = player.group.position;
+    const fx = g.x, fy = g.y + r.focusHeight, fz = g.z;
+    const cp = Math.cos(r.pitch);
+    camera.position.set(
+      fx + Math.sin(r.yaw) * cp * r.dist,
+      fy + Math.sin(r.pitch) * r.dist,
+      fz + Math.cos(r.yaw) * cp * r.dist,
+    );
+    camera.lookAt(fx - Math.sin(r.yaw) * 0.35, fy - 0.10, fz - Math.cos(r.yaw) * 0.35);
+  }
+
+  const pub = ctx.registry.get('player');
+  if (pub) pub.eye.set(player.group.position.x, player.group.position.y + 1.62, player.group.position.z);
+}
+
+function updateDecal(actor) {
+  const d = actor.decal;
+  if (!d) return;
+  const p = actor.group.position;
+  d.position.set(p.x, p.y + 0.014, p.z);
+  d.rotation.y = actor.group.rotation.y;
+}
