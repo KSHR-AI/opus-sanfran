@@ -351,6 +351,7 @@ export function install(ctx) {
         return Number.isFinite(y) ? y : 0;
       };
     }
+    if (typeof t.normalAt === 'function') S.normalAt = (x, z) => t.normalAt(x, z);
     const lanes = pathsFromTerrain(t);
     if (lanes) S.paths = lanes;
     S.crossings = crossingsFromTerrain(t);
@@ -453,9 +454,10 @@ export function install(ctx) {
   console.log(`[60-actors] player + ${S.peds.length} pedestrians, kind=${S.kind}`);
 }
 
-/** Re-seat pedestrians if a street grid shows up after they were created. */
+/** Re-seat sidewalk pedestrians if a street grid shows up after they were created. */
 function relaneP() {
   S.peds.forEach((ped, i) => {
+    if (ped.mode === 'cross') return;   // crossers are bound to a crosswalk, not a lane
     const lane = S.paths[i % S.paths.length];
     ped.lane = lane;
     ped.dir = lane.dir;
@@ -555,10 +557,33 @@ export function update(ctx, dt) {
   if (pub) pub.eye.set(player.group.position.x, player.group.position.y + 1.62, player.group.position.z);
 }
 
+const _UP = { v: null };
+const _q1 = { v: null };
+const _q2 = { v: null };
+const _n = { v: null };
+
+/**
+ * Lay the contact decal on the ground. SF streets run to 16% grade, and a flat
+ * quad lifted 14 mm gets depth-rejected on its uphill half — so tilt it into the
+ * terrain normal whenever the terrain module publishes one.
+ */
 function updateDecal(actor) {
   const d = actor.decal;
   if (!d) return;
+  const T = S.THREE;
   const p = actor.group.position;
   d.position.set(p.x, p.y + 0.014, p.z);
-  d.rotation.y = actor.group.rotation.y;
+
+  if (!S.normalAt) { d.rotation.y = actor.group.rotation.y; return; }
+  if (!_UP.v) {
+    _UP.v = new T.Vector3(0, 1, 0);
+    _q1.v = new T.Quaternion();
+    _q2.v = new T.Quaternion();
+    _n.v = new T.Vector3();
+  }
+  const n = S.normalAt(p.x, p.z);
+  _n.v.set(n.x || 0, n.y ?? 1, n.z || 0).normalize();
+  _q1.v.setFromUnitVectors(_UP.v, _n.v);
+  _q2.v.setFromAxisAngle(_UP.v, actor.group.rotation.y);
+  d.quaternion.copy(_q1.v).multiply(_q2.v);
 }

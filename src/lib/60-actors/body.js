@@ -169,10 +169,13 @@ function teeGeometry(THREE) {
     b.addLoft({
       axis: 'y', radial: 12, uvRect: [0, 0.75, 1, 1.0],
       rings: [
+        // Only ~2 cm of undershirt shows past the jacket cuff. Any more and the
+        // brightest band on the whole figure sits right at the silhouette edge,
+        // leading the eye straight to the least-modelled part of it.
         { at: 0.945, c: [s * 0.199, 0.018], r: [0.040, 0.042], w: w1(F), shade: 0.7 },
-        { at: 0.900, c: [s * 0.199, 0.019], r: [0.040, 0.042], w: w2(F, 0.7, H, 0.3) },
-        { at: 0.862, c: [s * 0.200, 0.020], r: [0.038, 0.040], w: w2(F, 0.4, H, 0.6) },
-        { at: 0.855, c: [s * 0.200, 0.020], r: [0.031, 0.033], w: w2(F, 0.4, H, 0.6), shade: 0.5 },
+        { at: 0.905, c: [s * 0.199, 0.019], r: [0.040, 0.042], w: w2(F, 0.7, H, 0.3) },
+        { at: 0.880, c: [s * 0.200, 0.020], r: [0.038, 0.040], w: w2(F, 0.4, H, 0.6) },
+        { at: 0.874, c: [s * 0.200, 0.020], r: [0.031, 0.033], w: w2(F, 0.4, H, 0.6), shade: 0.5 },
       ],
     });
   }

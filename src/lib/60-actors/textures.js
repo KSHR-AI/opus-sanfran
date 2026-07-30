@@ -430,10 +430,12 @@ export function contactShadowTexture(THREE) {
   };
 
   // body-wide ambient darkening, very soft
-  soft(S * 0.5, S * 0.5, S * 0.44, S * 0.44, 186, 0.35);
-  // tight, dark occlusion hugging each shoe (u across = left/right of the body)
-  soft(S * 0.5 - S * 0.13, S * 0.5 + S * 0.02, S * 0.10, S * 0.21, 74, 0.45);
-  soft(S * 0.5 + S * 0.13, S * 0.5 + S * 0.02, S * 0.10, S * 0.21, 74, 0.45);
+  soft(S * 0.5, S * 0.5, S * 0.44, S * 0.44, 190, 0.35);
+  // Tight, dark occlusion hugging each shoe (u across = left/right of the body).
+  // Small and hard-cored on purpose: spread it out and it stops reading as
+  // contact and starts reading as a second, wrong-shaped shadow.
+  soft(S * 0.5 - S * 0.13, S * 0.5 + S * 0.02, S * 0.078, S * 0.175, 48, 0.55);
+  soft(S * 0.5 + S * 0.13, S * 0.5 + S * 0.02, S * 0.078, S * 0.175, 48, 0.55);
 
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
