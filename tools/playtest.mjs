@@ -23,7 +23,9 @@ import { fileURLToPath } from 'node:url';
 import { startStaticServer, PROJECT_ROOT } from './static-server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ALL_PRESETS = ['onfoot-day', 'chase-day', 'dusk', 'overcast-combat'];
+/* 'bare-url' is not a preset — it is `index.html` with no query string at all,
+   which is what a reviewer actually opens. It has to be playable too. */
+const ALL_PRESETS = ['bare-url', 'onfoot-day', 'chase-day', 'dusk', 'overcast-combat'];
 
 const normalisePw = (m) => (m && m.chromium ? m : (m && m.default) || m);
 async function loadPlaywright() {
@@ -90,7 +92,8 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   const uncaught = [];
   page.on('pageerror', (e) => uncaught.push(String(e && e.message || e)));
 
-  await page.goto(`${baseUrl}/index.html?preset=${preset}`, { waitUntil: 'domcontentloaded', timeout });
+  const target = preset === 'bare-url' ? `${baseUrl}/index.html` : `${baseUrl}/index.html?preset=${preset}`;
+  await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
   await page.waitForFunction('window.__READY === true', null, { timeout });
   await page.waitForTimeout(200);
 
@@ -103,23 +106,44 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   await page.click('#app canvas', { position: { x: 512, y: 320 } });
 
   if (s0.mode === 'foot') {
+    /* ---- 0. the car you spawn next to is reachable without walking --------
+       This is the check that says "walk up to a car and press E" works against
+       real spawn geometry rather than against a position the harness chose. */
+    const spawnGap = dist(s0.player, s0.hero);
+    await page.keyboard.press('e');
+    await page.waitForTimeout(150);
+    const sSeat0 = await page.evaluate(SNAP);
+    check('E at spawn seats the player in the car parked beside them',
+      sSeat0.mode === 'car', `hero was ${spawnGap.toFixed(2)} m away, mode=${sSeat0.mode}`);
+    if (sSeat0.mode === 'car') {
+      await page.keyboard.press('e');
+      await page.waitForTimeout(150);
+    }
+  }
+
+  if (s0.mode === 'foot') {
     /* ---- 1. walk ---------------------------------------------------------- */
+    // Re-baseline: the seat test above ended by putting the body down beside the
+    // car, which is not where s0 found it. Measuring the walk from s0 would score
+    // that step-out as locomotion.
+    const sw0 = await page.evaluate(SNAP);
     await hold(page, 'w', 900);
     const s1 = await page.evaluate(SNAP);
-    check('W walks the character', fin(s1.player) && dist(s0.player, s1.player) > 0.8,
-      `moved ${dist(s0.player, s1.player).toFixed(2)} m`);
-    check('camera follows the character', dist(s0.camera, s1.camera) > 0.5,
-      `camera moved ${dist(s0.camera, s1.camera).toFixed(2)} m`);
+    check('W walks the character', fin(s1.player) && dist(sw0.player, s1.player) > 0.8,
+      `moved ${dist(sw0.player, s1.player).toFixed(2)} m`);
+    check('camera follows the character', dist(sw0.camera, s1.camera) > 0.5,
+      `camera moved ${dist(sw0.camera, s1.camera).toFixed(2)} m`);
     check('control hint revealed by input', s1.hudShown);
 
     /* ---- 2. sprint is faster than walk ------------------------------------ */
+    const walked = dist(sw0.player, s1.player);
     const a = await page.evaluate(SNAP);
     await page.keyboard.down('Shift');
     await hold(page, 'w', 900);
     await page.keyboard.up('Shift');
     const b = await page.evaluate(SNAP);
-    check('SHIFT sprints', dist(a.player, b.player) > dist(s0.player, s1.player) * 1.3,
-      `${dist(b.player, a.player).toFixed(2)} m vs ${dist(s1.player, s0.player).toFixed(2)} m`);
+    check('SHIFT sprints', dist(a.player, b.player) > walked * 1.3,
+      `${dist(b.player, a.player).toFixed(2)} m sprinting vs ${walked.toFixed(2)} m walking, same 900 ms`);
 
     /* ---- 3. walk back to the car and get in ------------------------------- */
     // Walking moved us off the hero; drive the state machine directly by walking
@@ -131,9 +155,11 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   let sBefore = await page.evaluate(SNAP);
   if (sBefore.mode === 'foot') {
     const gap = dist(sBefore.player, sBefore.hero);
+    check('walked back within reach of the car under its own steam', gap <= 6,
+      gap <= 6 ? `${gap.toFixed(2)} m` : `${gap.toFixed(2)} m — harness closed the gap, so the next check is about the seat change only`);
     if (gap > 6) {
       // Close the last few metres so the enter test is about the seat change,
-      // not about pathfinding.
+      // not about pathfinding. Reported above, never silent.
       await page.evaluate(([x, z]) => {
         const p = window.__MIRAGE.registry.get('player');
         const a = window.__MIRAGE.registry.get('actors');
