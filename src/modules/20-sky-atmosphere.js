@@ -17,6 +17,7 @@ import {
   EQUIRECT_VERT_GLSL, EQUIRECT_FRAG_GLSL,
 } from '../lib/20-sky-atmosphere/sky-glsl.js';
 import { deriveSkyParams } from '../lib/20-sky-atmosphere/palette.js';
+import { createPost } from '../lib/20-sky-atmosphere/post.js';
 
 const S = {
   params: null,
@@ -27,9 +28,11 @@ const S = {
   hemi: null,
   ambient: null,
   fog: null,
+  post: null,
   envRT: null,
   pmremRT: null,
   sunDirLight: null,       // clamped direction actually used for the light
+  fill: 0.5,
   shadowHalf: 60,
   shadowOn: false,
   focus: null,
@@ -118,7 +121,7 @@ function bakeEnvironment(ctx, uniforms) {
   rt.texture.name = 'sky-equirect';
 
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...uniforms, uEnvSunClamp: { value: 55.0 } },
+    uniforms: { ...uniforms, uEnvSunClamp: { value: 30.0 } },
     vertexShader: EQUIRECT_VERT_GLSL,
     fragmentShader: EQUIRECT_FRAG_GLSL,
     depthTest: false,
@@ -145,7 +148,7 @@ function bakeEnvironment(ctx, uniforms) {
   // Dispose the host's placeholder before replacing it.
   const old = scene.environment;
   scene.environment = env.texture;
-  scene.environmentIntensity = ctx.preset.environmentIntensity ?? 0.8;
+  scene.environmentIntensity = Math.min(ctx.preset.environmentIntensity ?? 0.8, 1.15);
   if (old && old !== env.texture && typeof old.dispose === 'function') old.dispose();
 
   const oldBg = scene.background;
@@ -197,15 +200,23 @@ function buildLights(ctx, p) {
   S.sun = sun;
   S.sunTarget = sun.target;
 
-  // Sky/ground fill. The PMREM environment already carries most of the ambient
-  // energy, so the hemisphere light is a smaller correction than the preset's
-  // raw number (which assumed it was the only fill in the scene).
+  // Sky/ground fill.
+  //
+  // The presets ask for a LOT of ambient (chase 2.1, overcast 3.4) because the
+  // host only had a flat placeholder gradient for an environment — a real
+  // PMREM of a bright sky now supplies most of that energy through IBL, so
+  // honouring those numbers literally blows every surface to white. Compress
+  // the top end and keep the low end (day, dusk) exactly as authored.
+  const raw = preset.ambientIntensity ?? 0.5;
+  const fill = raw <= 0.6 ? raw : 0.6 + (raw - 0.6) * 0.30;
+  S.fill = fill;
+
   const skyTint = new THREE.Color().setRGB(
     Math.min(4, p.zenith[0]), Math.min(4, p.zenith[1]), Math.min(4, p.zenith[2]),
     THREE.LinearSRGBColorSpace,
   );
   const gndTint = new THREE.Color(preset.groundColor);
-  const hemi = new THREE.HemisphereLight(skyTint, gndTint, (preset.ambientIntensity ?? 0.5) * 0.55);
+  const hemi = new THREE.HemisphereLight(skyTint, gndTint, fill * 0.55);
   hemi.name = 'sky-fill';
   scene.add(hemi);
   S.hemi = hemi;
@@ -219,7 +230,7 @@ function buildLights(ctx, p) {
       Math.min(1, p.horizon[2] * 0.6 + 0.03),
       THREE.LinearSRGBColorSpace,
     ),
-    (preset.ambientIntensity ?? 0.5) * 0.18 + 0.05,
+    fill * 0.15 + 0.02,
   );
   amb.name = 'sky-ambient';
   scene.add(amb);
@@ -234,10 +245,58 @@ function buildFog(ctx, p) {
   const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
   const c = mixc(p.horizon, p.hot, 0.35);
   const col = new THREE.Color().setRGB(c[0], c[1], c[2], THREE.LinearSRGBColorSpace);
-  const fog = new THREE.FogExp2(col, (f.density ?? 0.0006));
+  // Deliberately weak. The heavy lifting is the depth-fog post pass, which can
+  // tint each pixel with the sky that is actually behind it; scene.fog is a
+  // single flat colour and is kept only so transparent / additive materials
+  // (which never land in the depth buffer) still recede.
+  const fog = new THREE.FogExp2(col, (f.density ?? 0.0006) * 0.3);
   scene.fog = fog;
   S.fog = fog;
   return fog;
+}
+
+/* ------------------------------------------------------------------- post -- */
+
+/** Grade + fog + bloom settings, derived from the preset. */
+function postConfig(preset) {
+  const f = preset.fog || {};
+  const density = f.density ?? 0.0006;
+  const overcast = preset.overcast ?? 0;
+  const night = preset.sunElevation < 3;
+
+  return {
+    exposure: preset.exposure ?? 1,
+
+    // aerial perspective
+    aerialDensity: density * 0.9,
+    aerialStart: (f.near ?? 40) * 0.5,
+    aerialMax: 0.93,
+
+    // SF marine layer: an exponential height fog whose scale height leaves the
+    // tops of the hills and the taller blocks poking out of the bank.
+    marineDensity: 0.00055 + overcast * 0.0009 + (night ? 0.0007 : 0) + (preset.wetness ?? 0) * 0.0003,
+    marineFalloff: 0.035,
+    marineBase: 14.0,
+    marineNoiseScale: 0.0016,
+    marineMax: 0.72 + overcast * 0.16 + (night ? 0.1 : 0),
+    marineStart: 70,
+    marineFade: 190,
+
+    // bloom
+    bloomThreshold: night ? 0.75 : 1.15,
+    bloomKnee: 0.8,
+    bloomClamp: 30.0,
+    bloomRadius: 1.0,
+    bloomStrength: night ? 0.26 : (preset.sunElevation < 12 ? 0.20 : 0.11),
+
+    // grade
+    saturation: 1.02 + (night ? 0.08 : 0.04) - overcast * 0.06,
+    contrast: 1.05 - overcast * 0.03,
+    gain: 1.0,
+    grain: 0.010,
+    lift: night ? [0.004, 0.006, 0.012] : (overcast > 0.5 ? [0.002, 0.003, 0.004] : [0.002, 0.003, 0.005]),
+    vignette: night ? [0.58, 1.08, 0.80] : [0.64, 1.12, 0.86],
+  };
 }
 
 /* ---------------------------------------------------------------- install -- */
@@ -266,6 +325,19 @@ export function install(ctx) {
     }
   }
 
+  // The composer is claimed LAST and only once it is fully built: a throw while
+  // allocating render targets must not leave registry.set('render') pointing at
+  // a half-assembled chain, and must not cost the rest of the city its sun.
+  if (!ctx.params?.has('nopost')) {
+    try {
+      S.post = createPost(ctx, uniforms, postConfig(preset));
+      registry.set('render', S.post.render);
+    } catch (err) {
+      S.post = null;
+      console.error('[20-sky-atmosphere] post chain unavailable, host renders directly:', err);
+    }
+  }
+
   registry.set('sky', {
     uniforms,
     params: p,
@@ -273,6 +345,7 @@ export function install(ctx) {
     hemi: S.hemi,
     ambient: S.ambient,
     fog: S.fog,
+    post: S.post,
     envMap: S.pmremRT ? S.pmremRT.texture : null,
     equirect: S.envRT ? S.envRT.texture : null,
     sunDirection: sunDir.clone(),
