@@ -112,10 +112,9 @@ function makeGround() {
  * The kerb lane is the PARKED lane — that is what an SF arterial looks like, and
  * it also keeps moving traffic from driving through the parked row.
  */
-function makeLanes(registry) {
-  const centerX = 0;         // double-yellow
-  const model = {
-    centerX,
+function makeLanes() {
+  return {
+    centerX: 0,               // double-yellow
     laneW: 2.93,
     halfRoad: 8.4,
     // dir: -1 travels away from the camera (-Z), +1 comes toward it.
@@ -128,29 +127,52 @@ function makeLanes(registry) {
       { x: -6.95, yaw: 0, from: -7 },
       { x: 6.95, yaw: Math.PI, from: -9.5 },
     ],
-    kerbRight: 8.4,
-    kerbLeft: -8.4,
     source: 'fallback',
   };
+}
 
-  // If a road/terrain module publishes lanes in a recognisable shape, prefer it.
-  const adopt = (obj) => {
-    if (!obj) return;
-    const raw = Array.isArray(obj) ? obj : (obj.lanes || obj.lanePaths || obj.trafficLanes);
-    if (!Array.isArray(raw) || raw.length < 2) return;
-    const lanes = [];
-    for (const l of raw) {
-      const x = Number(l && (l.x ?? l.offset ?? l.centerX));
-      const dir = Number(l && (l.dir ?? l.direction ?? -1));
-      if (!Number.isFinite(x) || !(dir === 1 || dir === -1)) return;
-      lanes.push({ x, dir });
-    }
-    model.lanes = lanes;
-    model.source = 'registry';
-    console.log(`${TAG} adopted ${lanes.length} published lane(s)`);
-  };
-  registry.on('roads', adopt);
-  return model;
+/**
+ * Re-point the lane model at the street the terrain module actually built.
+ *
+ * Duck-typed against `terrain.streets[]`: an axis-'z' street with `line`,
+ * `halfRoad`, `parkEdge` and a `lanes[]` of `{ side, index, offset, width }`.
+ * Side +1 is the side whose traffic heads -Z (verified against `laneAt`).
+ * Anything unrecognised or non-finite leaves the fallback in place — a wrong
+ * answer here parks 40 cars on a sidewalk.
+ */
+function adoptStreets(t, model) {
+  const streets = t && t.streets;
+  if (!Array.isArray(streets) || !streets.length) return false;
+  let best = null;
+  for (const s of streets) {
+    if (!s || s.axis !== 'z' || !Array.isArray(s.lanes) || s.lanes.length < 2) continue;
+    if (!Number.isFinite(s.line) || !Number.isFinite(s.halfRoad)) continue;
+    if (!best || Math.abs(s.line) < Math.abs(best.line)) best = s;
+  }
+  // The chase and on-foot cameras are both pinned to x = 0 looking down -Z, so
+  // if the nearest north-south street is not essentially under them, we are not
+  // looking at the street we think we are — keep the fallback and say so.
+  if (!best || Math.abs(best.line) > 6) return false;
+
+  const lanes = [];
+  for (const l of best.lanes) {
+    const x = best.line + Number(l && l.offset);
+    if (!Number.isFinite(x) || (l.side !== 1 && l.side !== -1)) return false;
+    lanes.push({ x, dir: l.side === 1 ? -1 : 1 });
+  }
+  const parkEdge = Number.isFinite(best.parkEdge) ? best.parkEdge : best.halfRoad - 2.4;
+  if (!Number.isFinite(parkEdge) || parkEdge < 2) return false;
+
+  model.lanes = lanes;
+  model.centerX = best.line;
+  model.halfRoad = best.halfRoad;
+  model.laneW = Number(best.laneWidth) || model.laneW;
+  model.parkRows = [
+    { x: best.line - (parkEdge + 1.15), yaw: 0, from: -7 },
+    { x: best.line + (parkEdge + 1.15), yaw: Math.PI, from: -9.5 },
+  ];
+  model.source = `terrain.streets:${best.id || '?'}`;
+  return true;
 }
 
 /* ================================================================ materials */
@@ -242,12 +264,15 @@ function slotMaterial(slot, hex, variant) {
       }));
     }
     case 'plate':
-      return mat('plate', () => new THREE.MeshStandardMaterial({
-        map: plateTexture(S.rng), color: 0xffffff, roughness: 0.55, metalness: 0.05,
-        emissive: 0xffffff, emissiveMap: plateTexture(S.rng),
-        emissiveIntensity: S.night ? 0.5 : 0.22,
-        side: THREE.DoubleSide, envMapIntensity: 0.8,
-      }));
+      return mat('plate', () => {
+        const pt = plateTexture(S.rng);
+        return new THREE.MeshStandardMaterial({
+          map: pt, color: 0xffffff, roughness: 0.55, metalness: 0.05,
+          // Plates have their own lamp; a dead-black rectangle reads as a hole.
+          emissive: 0xffffff, emissiveMap: pt, emissiveIntensity: S.night ? 0.5 : 0.22,
+          side: THREE.DoubleSide, envMapIntensity: 0.8,
+        });
+      });
     case 'accent':
       return mat(`accent:${hex}`, () => new THREE.MeshStandardMaterial({
         color: hex, roughness: 0.5, metalness: 0.1, envMapIntensity: 0.9,
@@ -492,7 +517,7 @@ function spawnTraffic(ctx) {
     const lane = lanes[li];
     let z = zNear - r() * 22;
     while (z > zFar) {
-      const gap = 13 + r() * 27;
+      const gap = 16 + r() * 32;
       z -= gap;
       let key = pickArchetype(r);
       let hex = PAINT[Math.floor(r() * PAINT.length)];
@@ -605,6 +630,19 @@ function spawnWrecks(ctx) {
 /* ============================================================== chase rig */
 
 /**
+ * Yaw-only follow frame. Using the hero's full transform would drag the camera
+ * through the car's pitch and roll, so cresting an SF hill would swing the
+ * horizon; a chase rig tracks heading and height only.
+ */
+const _ONE = new THREE.Vector3(1, 1, 1);
+function heroFrame(m) {
+  const h = S.hero;
+  S.tmp.e.set(0, h.yaw, 0, 'YXZ');
+  S.tmp.q.setFromEuler(S.tmp.e);
+  return m.compose(h.group.position, S.tmp.q, _ONE);
+}
+
+/**
  * Chase camera. Seeded from the preset so frame zero is byte-identical to the
  * host framing, and completely inert until a key is pressed.
  */
@@ -631,12 +669,12 @@ function makeChaseRig(ctx) {
     rig.engaged = true;
     const hero = S.hero;
     if (!hero) return;
-    // Freeze the *current* camera relationship so engaging does not snap.
-    hero.group.updateMatrixWorld(true);
-    const inv = new THREE.Matrix4().copy(hero.group.matrixWorld).invert();
+    // Freeze the *current* camera relationship so engaging cannot snap: whatever
+    // the preset framing was on frame zero is exactly what the rig starts from.
+    const inv = heroFrame(S.tmp.m).invert();
     rig.offset.copy(cam.position).applyMatrix4(inv);
     rig.lookOffset.copy(rig.look).applyMatrix4(inv);
-    console.log(`${TAG} chase camera engaged`);
+    console.log(`${TAG} chase camera engaged from preset framing`);
   }
 
   addEventListener('keydown', onKey(true));
@@ -667,8 +705,9 @@ function tickChase(ctx, dt) {
   placeVehicle(hero, x, z, hero.yaw);
 
   const cam = ctx.camera;
-  const want = S.tmp.v.copy(rig.offset).applyMatrix4(hero.group.matrixWorld);
-  const wantLook = S.tmp.v2.copy(rig.lookOffset).applyMatrix4(hero.group.matrixWorld);
+  const f = heroFrame(S.tmp.m);
+  const want = S.tmp.v.copy(rig.offset).applyMatrix4(f);
+  const wantLook = S.tmp.v2.copy(rig.lookOffset).applyMatrix4(f);
   const a = 1 - Math.exp(-6.5 * dt);
   cam.position.lerp(want, a);
   rig.look.lerp(wantLook, 1 - Math.exp(-9 * dt));
@@ -676,6 +715,33 @@ function tickChase(ctx, dt) {
 }
 
 /* ================================================================== install */
+
+/**
+ * 00-placeholder ("DELETE ME once real pieces land") drops a 1.75m red marker box
+ * at the on-foot anchor — which is exactly where the chase preset parks the hero
+ * car, so it renders *through* the bodywork in every chase-day screenshot. The
+ * terrain piece already hides that module's ground slabs for the same reason.
+ *
+ * Matched by its exact box dimensions AND its exact colour AND the presence of
+ * the `placeholder` registry key, so this cannot touch another builder's mesh.
+ * Nothing is disposed or removed — one `visible = false`, loudly logged.
+ */
+function hidePlaceholderMarker(ctx) {
+  if (!ctx.registry.has('placeholder')) return;
+  let hidden = 0;
+  ctx.scene.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.geometry.parameters || !o.material) return;
+    const p = o.geometry.parameters;
+    if (p.width !== 0.55 || p.height !== 1.75 || p.depth !== 0.35) return;
+    if (!o.material.color || o.material.color.getHex() !== 0xd9452f) return;
+    o.visible = false;
+    hidden++;
+  });
+  if (hidden) {
+    console.warn(`${TAG} hid ${hidden} placeholder marker box(es) standing inside the hero car. `
+      + 'Foundation should delete src/modules/00-placeholder.js.');
+  }
+}
 
 export function install(ctx) {
   const { scene, THREE: T, registry, preset } = ctx;
@@ -688,23 +754,27 @@ export function install(ctx) {
   S.lightsOn = !!preset.streetlights || preset.overcast > 0.75 || preset.sunElevation < 9;
   S.night = !!preset.streetlights || preset.sunElevation < 0;
   S.ground = makeGround();
-  S.lanes = makeLanes(registry);
+  S.lanes = makeLanes();
   S.wheels = new WheelPool(scene, 640);
+  hidePlaceholderMarker(ctx);
 
+  // Terrain sorts before us alphabetically, so in practice this fires
+  // synchronously, before anything is spawned. If it ever fires late we still
+  // re-ground everything; only the lane layout would already be committed.
   registry.on('terrain', (t) => {
-    if (S.ground.adopt(t)) regroundAll();
-    if (t && (t.lanes || t.roads)) {
-      // A terrain module that also publishes lane geometry wins over the fallback,
-      // but never far enough to walk the hero off the street the camera is aimed at.
-      const before = S.lanes.lanes.slice();
-      try {
-        const raw = t.lanes || t.roads;
-        if (Array.isArray(raw) && raw.length >= 2 && raw.every((l) => Number.isFinite(l && l.x))) {
-          S.lanes.lanes = raw.map((l) => ({ x: l.x, dir: l.dir === 1 ? 1 : -1 }));
-          console.log(`${TAG} adopted ${S.lanes.lanes.length} lane(s) from terrain`);
-        }
-      } catch { S.lanes.lanes = before; }
+    const hadGround = S.ground.adopt(t);
+    let lanesOk = false;
+    try { lanesOk = adoptStreets(t, S.lanes); } catch (err) {
+      console.warn(`${TAG} terrain street adoption failed, keeping fallback lanes`, err);
     }
+    if (lanesOk) {
+      console.log(`${TAG} lanes from ${S.lanes.source}: `
+        + S.lanes.lanes.map((l) => `${l.x.toFixed(2)}${l.dir < 0 ? '↓' : '↑'}`).join(' ')
+        + ` | parking at ${S.lanes.parkRows.map((p) => p.x.toFixed(2)).join(' / ')}`);
+    } else {
+      console.warn(`${TAG} terrain published no usable street lanes — using the fallback layout`);
+    }
+    if (hadGround && S.vehicles.length) regroundAll();
   });
 
   /* ---- hero ---------------------------------------------------------- */
@@ -716,8 +786,9 @@ export function install(ctx) {
   // ride the inner edge of its lane: far enough right that the double-yellow
   // reads down its left flank (as in ref 04), near enough to centre that the
   // camera still looks like it is sitting behind the car.
-  const heroLane = S.lanes.lanes.find((l) => l.dir < 0) || { x: 1.05, dir: -1 };
-  const heroX = preset.kind === 'chase' ? 1.05 : heroLane.x;
+  const heroLane = S.lanes.lanes.filter((l) => l.dir < 0).sort((a, b) => Math.abs(a.x) - Math.abs(b.x))[0]
+    || { x: 1.05, dir: -1 };
+  const heroX = preset.kind === 'chase' ? S.lanes.centerX + 1.05 : heroLane.x;
   S.hero = makeVehicle('coupe', 0x1b2028, { glow: 1 });
   S.hero.dynamic = true;
   S.hero.speed = 0;
