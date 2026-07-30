@@ -24,6 +24,14 @@ function cyl(rt, rb, seg = 10, open = false) {
   if (!g) { g = new THREE.CylinderGeometry(rt, rb, 1, seg, 1, open); _cylCache.set(k, g); }
   return g;
 }
+/** Ring geometry (annulus) in the XY plane — visor rims, lens bezels. */
+const _ringCache = new Map();
+function ring(ri, ro, seg = 20) {
+  const k = `${ri}|${ro}|${seg}`;
+  let g = _ringCache.get(k);
+  if (!g) { g = new THREE.RingGeometry(ri, ro, seg); _ringCache.set(k, g); }
+  return g;
+}
 const _sphCache = new Map();
 function sph(seg = 12, rings = 8) {
   const k = `${seg}|${rings}`;
@@ -154,14 +162,17 @@ export class Props {
         z,
       ]);
     }
-    this.tube(pts, 0.072, 'paint', { color: col, grime: 0, uvRepeat: [1, 3] });
+    // Weathering on the arm has to be gentle: the pole below it reads clean at
+    // this height, so a hard grime step at the joint looks like a seam, not dirt.
+    this.tube(pts, 0.072, 'paint',
+      { color: col, y0: top - 0.5, grime: 0.16, grimeH: 1.6, noise: 0.08, uvRepeat: [1, 3] });
 
     const hx = x + armDir * reach;
     const hy = top + 0.66;
     this.add(sph(12, 8), 'paint', M(hx + armDir * 0.18, hy, z, 0, 0, 0, 0.4, 0.27, 0.9),
-      { color: 0x39443d, grime: 0 });
+      { color: 0x39443d, y0: hy - 0.16, grime: 0.34, grimeH: 0.3, noise: 0.08 });
     this.add(cyl(0.11, 0.165, 8), 'paint', M(hx - armDir * 0.24, hy + 0.02, z, 0, 0, Math.PI / 2, 1, 0.26, 1),
-      { color: 0x39443d, grime: 0 });
+      { color: 0x39443d, y0: hy - 0.14, grime: 0.34, grimeH: 0.3, noise: 0.08 });
 
     const lit = this.mood.lightLevel;
     this.add(DISC, 'emit', M(hx + armDir * 0.16, hy - 0.135, z, -Math.PI / 2, 0, 0, 0.36, 0.8, 1),
@@ -188,7 +199,8 @@ export class Props {
     const yTop = y0 + (opts.y || 5.5);
     const cx = x + out * (w / 2 + 0.24);
     for (const ty of [yTop, yTop - h]) {
-      this.add(BOX, 'steel', M(x + out * (w * 0.5 + 0.2), ty, z, 0, 0, 0, w + 0.42, 0.045, 0.045), { color: 0x40474a, grime: 0 });
+      this.add(BOX, 'steel', M(x + out * (w * 0.5 + 0.2), ty, z, 0, 0, 0, w + 0.42, 0.045, 0.045),
+        { color: 0x40474a, y0: ty - 0.03, grime: 0.34, grimeH: 0.06, noise: 0.09 });
     }
     this.add(PLANE, 'sign', M(cx, yTop - h / 2, z + 0.012, 0, 0, 0, w, h, 1), { uvRect: rect, color: 0xffffff, grime: 0, noise: 0.05 });
     this.add(PLANE, 'sign', M(cx, yTop - h / 2, z - 0.012, 0, Math.PI, 0, w, h, 1), { uvRect: rect, color: 0xdadada, grime: 0, noise: 0.05 });
@@ -196,31 +208,116 @@ export class Props {
 
   /* -------------------------------------------------------- traffic light -- */
 
-  /** One three-lens head with backplate and visors. `face` is +1 (+Z) or -1. */
+  /**
+   * One three-lens head. `face` is +1 (lenses look toward +Z) or -1.
+   *
+   * Three things make a signal head read as a signal head rather than a black
+   * rectangle, and all three have to survive full midday sun:
+   *
+   *  1. The active lens is a *lamp behind glass*, not paint. It has to sit above
+   *     the composer's daylight bloom threshold (postConfig.bloomThreshold =
+   *     1.15 display-linear) or ACES + the shadow-crush grade flattens it into
+   *     the housing. LENS_ON below is calibrated against that, NOT against
+   *     `mood.lightLevel` — the sun does not dim a traffic signal.
+   *  2. Every lens, lit or not, carries a specular sky glint. That highlight is
+   *     the whole difference between "dark glass" and "hole".
+   *  3. The silhouette needs an outline. California hangs a retroreflective
+   *     yellow-green strip around the backplate; against a dark building it is
+   *     often the only thing separating the head from the wall behind it.
+   */
   signalHead(x, y, z, face, active) {
-    const dark = PAL.signalDark;
     const lit = this.mood.lightLevel;
-    this.add(BOX, 'paint', M(x, y, z, 0, 0, 0, 0.74, 1.5, 0.03), { color: 0x1b1e1f, grime: 0, noise: 0.06 });
-    this.add(BOX, 'paint', M(x, y, z, 0, 0, 0, 0.36, 1.12, 0.3), { color: dark, grime: 0, noise: 0.05 });
-    this.add(BOX, 'paint', M(x, y + 0.6, z, 0, 0, 0, 0.36, 0.08, 0.3), { color: dark, grime: 0 });
+    const F = face;
+    const white = new THREE.Color(0xffffff);
+
+    const BW = 0.76, BH = 1.38;      // backplate incl. retroreflective border
+    const BORDER = 0.043;            // CA-standard edge strip width
+    const SEC = 0.345;               // one lens section, 12-inch head
+    const yBot = y - BH / 2;         // grime anchor: dirt climbs from the bottom
+
+    // Photometric scale for a switched-on lens. 1.0 would land right on the
+    // daylight bloom knee; the core disc is pushed past it so the middle of the
+    // lens clips hot the way a real one does through a camera.
+    const LENS_ON = 2.0 * (1 - 0.42 * lit);   // dusk needs less: knee drops to 0.75
+
+    /* -- backplate: yellow-green plate with the black plate inset on top of it.
+     *    The retroreflective strip is only applied to the approach face, so the
+     *    plate needs a dark skin behind it — half the heads at any crossing show
+     *    the camera their backs, and without this they read as solid highlighter
+     *    slabs hanging over the street. */
+    this.add(BOX, 'paint', M(x, y, z - F * 0.034, 0, 0, 0, BW, BH, 0.008),
+      { color: 0x262b26, y0: yBot, grime: 0.42, grimeH: 0.9, noise: 0.12 });
+    this.add(BOX, 'paint', M(x, y, z - F * 0.013, 0, 0, 0, BW, BH, 0.024),
+      { color: 0x7f8a35, y0: yBot, grime: 0.38, grimeH: 1.5, noise: 0.13 });
+    this.add(BOX, 'paint', M(x, y, z + F * 0.005, 0, 0, 0, BW - 2 * BORDER, BH - 2 * BORDER, 0.03),
+      { color: 0x1b1e1f, y0: yBot, grime: 0.42, grimeH: 0.85, noise: 0.11 });
+
+    /* -- housing: three separate sections so the seams read at distance ------ */
     const cols = [0xd8241c, 0xdda022, 0x21bd55];
+    const shell = 0x2c352f;
+    const HW = 0.40, HD = 0.30;
+    const zf = z + F * HD;                        // housing front face
     for (let i = 0; i < 3; i++) {
-      const yy = y + 0.35 - i * 0.35;
-      const pz = z + face * 0.16;
+      const yy = y + SEC - i * SEC;
       const on = i === active;
       const base = new THREE.Color(cols[i]);
-      // An unlit lens is dark glass, not dim paint. The `emit` bucket skips
-      // tone mapping, so anything above ~0.05 here reads as "also switched on".
-      const c = on
-        ? base.clone().lerp(new THREE.Color(0xffffff), 0.3 * lit).multiplyScalar(0.5 + 0.9 * lit)
-        : base.clone().multiplyScalar(0.045).lerp(new THREE.Color(0x0a0c0b), 0.35);
-      this.add(DISC, 'emit', M(x, yy, pz + face * 0.006, 0, face > 0 ? 0 : Math.PI, 0, 0.21, 0.21, 1),
-        { color: c.getHex(), grime: 0, noise: 0 });
-      this.add(cyl(0.135, 0.135, 10, true), 'paint',
-        M(x, yy + 0.035, pz + face * 0.06, face * (Math.PI / 2 + 0.22), 0, 0, 1, 0.18, 1),
-        { color: dark, grime: 0, noise: 0.04 });
-      if (on && lit > 0.4) this.glowQuad(x, yy, pz + face * 0.1, 1.0, cols[i], 0.5);
+
+      // section body — a 0.03 gap between sections leaves the black backplate
+      // showing through, which is what a segment seam actually looks like
+      this.add(BOX, 'paint', M(x, yy, z + F * (HD / 2), 0, 0, 0, HW, SEC - 0.03, HD),
+        { color: shell, y0: yy - SEC / 2, grime: 0.34, grimeH: 0.42, noise: 0.09 });
+      // door lip around the lens opening: catches the sun as a bright edge
+      this.add(BOX, 'paint', M(x, yy, z + F * (HD - 0.012), 0, 0, 0, HW + 0.018, SEC - 0.055, 0.026),
+        { color: 0x333d36, y0: yy - SEC / 2, grime: 0.26, grimeH: 0.5, noise: 0.09 });
+
+      /* lens ------------------------------------------------------------- */
+      const lz = zf + F * 0.006;
+      const ry = F > 0 ? 0 : Math.PI;
+      if (on) {
+        // Ring of saturated colour with a small hot core: read the whole lens
+        // as white and it stops being a *red* light, which is the identity.
+        // Keep white OUT of the ring: ACES already desaturates anything this
+        // bright, and a lens whose whole face reads white has stopped being a
+        // *red* light. Saturated ring, small clipped core.
+        const outer = base.clone().multiplyScalar(LENS_ON * 0.9);
+        this.add(DISC, 'emit', M(x, yy, lz, 0, ry, 0, 0.27, 0.27, 1),
+          { color: outer.getHex(), grime: 0, noise: 0 });
+        const core = base.clone().lerp(white, 0.5).multiplyScalar(LENS_ON * 1.8);
+        this.add(DISC, 'emit', M(x, yy + 0.005, lz + F * 0.004, 0, ry, 0, 0.10, 0.10, 1),
+          { color: core.getHex(), grime: 0, noise: 0 });
+        // additive halo — works at noon too, unlike glowQuad which is dusk-only
+        this.addGlow(x, yy, lz + F * 0.012, ry, 0.52, cols[i], 0.42 + 0.5 * lit);
+        if (lit > 0.4) this.glowQuad(x, yy, lz + F * 0.05, 1.0, cols[i], 0.5);
+      } else {
+        // dark glass, not a black hole: enough body colour to be identifiable
+        const off = base.clone().multiplyScalar(0.17).lerp(new THREE.Color(0x101210), 0.42);
+        this.add(DISC, 'emit', M(x, yy, lz, 0, ry, 0, 0.27, 0.27, 1),
+          { color: off.getHex(), grime: 0, noise: 0 });
+      }
+      // sky glint, up-left toward the sun — on every lens, lit or not
+      this.addGlow(x - 0.042, yy + 0.05, lz + F * 0.016, ry, 0.085, 0xcfe4ff, on ? 0.35 : 0.6);
+      // bezel ring: the metal collar the lens is screwed into
+      this.add(ring(0.135, 0.158, 18), 'paint', M(x, yy, zf + F * 0.003, 0, ry, 0, 1, 1, 1),
+        { color: 0x4a544c, grime: 0.2, grimeH: 0.4, y0: yy - 0.16, noise: 0.06 });
+
+      /* visor — a short flared tunnel, wide mouth so the lens stays open ---- */
+      this.add(cyl(0.186, 0.150, 12, true), 'paint',
+        M(x, yy + 0.028, zf + F * 0.072, F * (Math.PI / 2 + 0.20), 0, 0, 1, 0.145, 1),
+        { color: 0x252d27, y0: yy - 0.18, grime: 0.3, grimeH: 0.42, noise: 0.09 });
     }
+
+    /* -- hardware: hanger bracket and the bolt strip down the back ---------- */
+    this.add(BOX, 'steel', M(x, y + BH / 2 + 0.07, z + F * 0.06, 0, 0, 0, 0.2, 0.14, 0.18),
+      { color: 0x555d55, y0: y + BH / 2, grime: 0.3, grimeH: 0.3, noise: 0.08 });
+    this.add(BOX, 'paint', M(x, y, z - F * 0.03, 0, 0, 0, 0.12, BH - 0.14, 0.05),
+      { color: 0x232a25, y0: yBot, grime: 0.4, grimeH: 1.0, noise: 0.08 });
+  }
+
+  /** Additive quad that works in daylight (glowQuad is gated to lit scenes). */
+  addGlow(x, y, z, ry, size, color, strength) {
+    const c = new THREE.Color(color).multiplyScalar(strength);
+    this.add(PLANE, 'glow', M(x, y, z, 0, ry, 0, size, size, 1),
+      { color: c.getHex(), grime: 0, noise: 0 });
   }
 
   /**
@@ -230,7 +327,7 @@ export class Props {
   trafficSignal(x, z, y0, side, face, opts = {}) {
     const r = this.rng;
     const col = PAL.poleGreen;
-    const H = 6.8;
+    const H = 5.85;
     const armDir = -side;
     const reach = opts.reach || 5.6 + r() * 0.8;
     const active = opts.active === undefined ? 0 : opts.active;
@@ -246,27 +343,42 @@ export class Props {
       const t = i / 5;
       pts.push([x + armDir * reach * t, top - 0.5 + 0.34 * Math.sin(t * Math.PI * 0.55), z]);
     }
-    this.tube(pts, 0.082, 'paint', { color: col, grime: 0, uvRepeat: [1, 4] });
+    this.tube(pts, 0.082, 'paint',
+      { color: col, y0: top - 1.6, grime: 0.16, grimeH: 1.8, noise: 0.08, uvRepeat: [1, 4] });
     const tipY = top - 0.5 + 0.34 * Math.sin(Math.PI * 0.55);
 
-    this.signalHead(x + armDir * reach * 0.94, tipY - 0.88, z, face, active);
+    // Hanger length is head half-height + bracket, so the head sits directly
+    // under the arm. Combined with H above this puts the bottom of the head at
+    // ~4.8 m over the roadway (MUTCD minimum is 4.6 m) and — the reason the
+    // number matters — keeps all three lenses inside the on-foot frustum at the
+    // closest corner. Hang it any higher and the top two lenses crop away, and
+    // no amount of lens brightness can make a one-lens stub read as a signal.
+    this.signalHead(x + armDir * reach * 0.94, tipY - 0.79, z, face, active);
     this.signalHead(x + armDir * 0.36, top - 2.35, z, face, active);
 
-    // pedestrian head
-    this.add(BOX, 'paint', M(x + side * 0.3, y0 + 3.25, z, 0, 0, 0, 0.46, 0.46, 0.3),
-      { color: 0x1c1f20, grime: 0, noise: 0.05 });
+    // pedestrian head — countdown box with a hood, not a flat tile
+    const px = x + side * 0.3;
+    const py = y0 + 3.25;
+    this.add(BOX, 'paint', M(px, py, z, 0, 0, 0, 0.46, 0.5, 0.3),
+      { color: 0x24292a, y0: py - 0.25, grime: 0.4, grimeH: 0.45, noise: 0.09 });
+    this.add(BOX, 'paint', M(px, py + 0.28, z + face * 0.07, 0, 0, 0, 0.5, 0.06, 0.44),
+      { color: 0x1b201f, y0: py, grime: 0.25, grimeH: 0.4, noise: 0.07 });
     const lit = this.mood.lightLevel;
-    this.add(PLANE, 'emit', M(x + side * 0.3, y0 + 3.25, z + face * 0.16, 0, face > 0 ? 0 : Math.PI, 0, 0.3, 0.3, 1),
-      { color: lit > 0.4 ? 0xe8801e : 0x241c12, grime: 0, noise: 0 });
+    this.add(PLANE, 'emit', M(px, py, z + face * 0.16, 0, face > 0 ? 0 : Math.PI, 0, 0.3, 0.34, 1),
+      { color: lit > 0.4 ? 0xe8801e : 0x2a1a10, grime: 0, noise: 0 });
+    // the raised hand is on in daylight too — a dead ped head reads as broken
+    this.addGlow(px - side * 0.05, py + 0.03, z + face * 0.18, face > 0 ? 0 : Math.PI, 0.26,
+      0xff8c1e, 0.7 + 0.5 * lit);
 
     // street-name blade at the arm tip, readable from the roadway
     const nm = this.art.streetNames[(r() * this.art.streetNames.length) | 0];
     const bx = x + armDir * reach * 0.6;
     this.add(PLANE, 'sign', M(bx, tipY + 0.28, z + 0.03, 0, 0, 0, 1.7, 0.37, 1),
-      { uvRect: nm, color: 0xffffff, grime: 0, noise: 0.03 });
+      { uvRect: nm, color: 0xf0efe8, grime: 0.28, grimeH: 0.42, y0: tipY + 0.09, noise: 0.07 });
     this.add(PLANE, 'sign', M(bx, tipY + 0.28, z - 0.03, 0, Math.PI, 0, 1.7, 0.37, 1),
-      { uvRect: nm, color: 0xffffff, grime: 0, noise: 0.03 });
-    this.add(BOX, 'paint', M(bx, tipY + 0.28, z, 0, 0, 0, 1.7, 0.37, 0.03), { color: 0x1c4a30, grime: 0, noise: 0.04 });
+      { uvRect: nm, color: 0xf0efe8, grime: 0.28, grimeH: 0.42, y0: tipY + 0.09, noise: 0.07 });
+    this.add(BOX, 'paint', M(bx, tipY + 0.28, z, 0, 0, 0, 1.7, 0.37, 0.03),
+      { color: 0x1c4a30, grime: 0.35, grimeH: 0.4, y0: tipY + 0.09, noise: 0.08 });
 
     this.contact(x, z, y0, 0.6, 0.6);
   }
@@ -287,13 +399,17 @@ export class Props {
       const ay = y0 + H - 0.55 - a * 1.15;
       const len = 2.5 - a * 0.3;
       this.add(BOX, 'wood', M(x, ay, z, 0, 0, 0, len, 0.11, 0.10),
-        { color: 0x5f4c3d, grime: 0, noise: 0.11, uvRepeat: [3, 0.4] });
-      this.add(BOX, 'steel', M(x - len * 0.23, ay - 0.3, z, 0, 0, 0.7, 0.7, 0.03, 0.05), { color: 0x54595b, grime: 0 });
-      this.add(BOX, 'steel', M(x + len * 0.23, ay - 0.3, z, 0, 0, -0.7, 0.7, 0.03, 0.05), { color: 0x54595b, grime: 0 });
+        { color: 0x5f4c3d, y0: ay - 0.06, grime: 0.34, grimeH: 0.13, noise: 0.13, uvRepeat: [3, 0.4] });
+      this.add(BOX, 'steel', M(x - len * 0.23, ay - 0.3, z, 0, 0, 0.7, 0.7, 0.03, 0.05),
+        { color: 0x54595b, y0: ay - 0.55, grime: 0.4, grimeH: 0.5, noise: 0.10 });
+      this.add(BOX, 'steel', M(x + len * 0.23, ay - 0.3, z, 0, 0, -0.7, 0.7, 0.03, 0.05),
+        { color: 0x54595b, y0: ay - 0.55, grime: 0.4, grimeH: 0.5, noise: 0.10 });
       for (let i = 0; i < 4; i++) {
         const ox = (i / 3 - 0.5) * len * 0.9;
-        this.add(cyl(0.032, 0.042, 6), 'steel', M(x + ox, ay + 0.11, z, 0, 0, 0, 1, 0.11, 1), { color: 0x62676a, grime: 0 });
-        this.add(cyl(0.052, 0.068, 8), 'paint', M(x + ox, ay + 0.21, z, 0, 0, 0, 1, 0.12, 1), { color: 0x6f8a76, grime: 0 });
+        this.add(cyl(0.032, 0.042, 6), 'steel', M(x + ox, ay + 0.11, z, 0, 0, 0, 1, 0.11, 1),
+          { color: 0x62676a, y0: ay + 0.05, grime: 0.38, grimeH: 0.14, noise: 0.10 });
+        this.add(cyl(0.052, 0.068, 8), 'paint', M(x + ox, ay + 0.21, z, 0, 0, 0, 1, 0.12, 1),
+          { color: 0x6f8a76, y0: ay + 0.15, grime: 0.30, grimeH: 0.14, noise: 0.12 });
         anchors.push([x + ox, ay + 0.27, z]);
       }
     }
@@ -304,8 +420,10 @@ export class Props {
     if (opts.transformer) {
       this.add(cyl(0.33, 0.33, 10), 'paint', M(x + side * 0.44, y0 + H - 3.5, z, 0, 0, 0, 1, 1.05, 1),
         { color: 0x8b8e8a, grime: 0.2, grimeH: 6, noise: 0.07, uvRepeat: [2, 1] });
-      this.add(cyl(0.35, 0.3, 10), 'paint', M(x + side * 0.44, y0 + H - 2.93, z, 0, 0, 0, 1, 0.12, 1), { color: 0x7c7f7c, grime: 0 });
-      this.add(BOX, 'steel', M(x + side * 0.2, y0 + H - 3.5, z, 0, 0, 0, 0.4, 0.95, 0.06), { color: 0x6a6f70, grime: 0 });
+      this.add(cyl(0.35, 0.3, 10), 'paint', M(x + side * 0.44, y0 + H - 2.93, z, 0, 0, 0, 1, 0.12, 1),
+        { color: 0x7c7f7c, y0: y0 + H - 2.99, grime: 0.28, grimeH: 0.14, noise: 0.09 });
+      this.add(BOX, 'steel', M(x + side * 0.2, y0 + H - 3.5, z, 0, 0, 0, 0.4, 0.95, 0.06),
+        { color: 0x6a6f70, y0: y0 + H - 3.98, grime: 0.4, grimeH: 1.0, noise: 0.10 });
     }
     if (r() < 0.55) {
       const rect = this.art.blades[(r() * this.art.blades.length) | 0];
@@ -386,8 +504,10 @@ export class Props {
           { color: col, y0, grime: 0.4, grimeH: 1.3, uvRepeat: [1, 2] });
       }
     }
-    this.add(BOX, 'paint', M(x, y0 + h + 0.06, z, 0, 0, 0, d + 0.6, 0.09, w + 0.3), { color: 0x2b332f, grime: 0, noise: 0.06 });
-    this.add(BOX, 'paint', M(x + inward * (d / 2 + 0.26), y0 + h - 0.03, z, 0, 0, 0, 0.09, 0.18, w + 0.3), { color: 0x2b332f, grime: 0 });
+    this.add(BOX, 'paint', M(x, y0 + h + 0.06, z, 0, 0, 0, d + 0.6, 0.09, w + 0.3),
+      { color: 0x2b332f, y0: y0 + h + 0.02, grime: 0.34, grimeH: 0.1, noise: 0.10 });
+    this.add(BOX, 'paint', M(x + inward * (d / 2 + 0.26), y0 + h - 0.03, z, 0, 0, 0, 0.09, 0.18, w + 0.3),
+      { color: 0x2b332f, y0: y0 + h - 0.12, grime: 0.38, grimeH: 0.2, noise: 0.09 });
     this.add(PLANE, 'glass', M(x - inward * d / 2, y0 + 1.55, z, 0, Math.PI / 2, 0, w - 0.35, 1.9, 1), { color: 0xc6d6dc, grime: 0, noise: 0.03 });
     this.add(PLANE, 'glass', M(x, y0 + 1.55, z - w / 2 + 0.12, 0, 0, 0, d - 0.2, 1.9, 1), { color: 0xc6d6dc, grime: 0, noise: 0.03 });
 
@@ -409,7 +529,8 @@ export class Props {
     }
     this.add(cyl(0.035, 0.042, 6), 'paint', M(x + inward * (d / 2 + 0.55), y0 + 1.6, z - w / 2 - 0.5, 0, 0, 0, 1, 3.2, 1),
       { color: col, y0, grime: 0.45, grimeH: 1.1 });
-    this.add(BOX, 'paint', M(x + inward * (d / 2 + 0.55), y0 + 3.15, z - w / 2 - 0.5, 0, 0, 0, 0.05, 0.5, 0.36), { color: 0xa8241f, grime: 0 });
+    this.add(BOX, 'paint', M(x + inward * (d / 2 + 0.55), y0 + 3.15, z - w / 2 - 0.5, 0, 0, 0, 0.05, 0.5, 0.36),
+      { color: 0xa8241f, y0: y0 + 2.9, grime: 0.3, grimeH: 0.5, noise: 0.09 });
     this.contact(x, z, y0, d * 0.75, w * 0.55, 0.85);
   }
 
@@ -477,12 +598,16 @@ export class Props {
     const rect = this.art.blades[(r() * this.art.blades.length) | 0];
     const cx = fx + out * (w / 2 + 0.3);
 
-    this.add(BOX, 'steel', M(fx + out * (w * 0.5 + 0.3), y + hh / 2 + 0.2, z, 0, 0, 0, w + 0.55, 0.055, 0.055), { color: 0x2d3134, grime: 0 });
-    this.add(cyl(0.02, 0.02, 5), 'steel', M(fx + out * 0.36, y + hh * 0.75, z, 0, 0, 0, 1, 0.5, 1), { color: 0x2d3134, grime: 0 });
-    this.add(cyl(0.02, 0.02, 5), 'steel', M(cx + out * (w * 0.42), y + hh * 0.75, z, 0, 0, 0, 1, 0.5, 1), { color: 0x2d3134, grime: 0 });
+    this.add(BOX, 'steel', M(fx + out * (w * 0.5 + 0.3), y + hh / 2 + 0.2, z, 0, 0, 0, w + 0.55, 0.055, 0.055),
+      { color: 0x2d3134, y0: y + hh / 2 + 0.17, grime: 0.36, grimeH: 0.07, noise: 0.10 });
+    this.add(cyl(0.02, 0.02, 5), 'steel', M(fx + out * 0.36, y + hh * 0.75, z, 0, 0, 0, 1, 0.5, 1),
+      { color: 0x2d3134, y0: y + hh * 0.5, grime: 0.36, grimeH: 0.5, noise: 0.10 });
+    this.add(cyl(0.02, 0.02, 5), 'steel', M(cx + out * (w * 0.42), y + hh * 0.75, z, 0, 0, 0, 1, 0.5, 1),
+      { color: 0x2d3134, y0: y + hh * 0.5, grime: 0.36, grimeH: 0.5, noise: 0.10 });
     this.add(PLANE, 'sign', M(cx, y, z + 0.031, 0, 0, 0, w, hh, 1), { uvRect: rect, color: 0xffffff, grime: 0, noise: 0.04 });
     this.add(PLANE, 'sign', M(cx, y, z - 0.031, 0, Math.PI, 0, w, hh, 1), { uvRect: rect, color: 0xffffff, grime: 0, noise: 0.04 });
-    this.add(BOX, 'paint', M(cx, y, z, 0, 0, 0, w + 0.04, hh + 0.04, 0.06), { color: 0x2b2b2c, grime: 0, noise: 0.05 });
+    this.add(BOX, 'paint', M(cx, y, z, 0, 0, 0, w + 0.04, hh + 0.04, 0.06),
+      { color: 0x2b2b2c, y0: y - hh / 2, grime: 0.34, grimeH: hh * 0.6, noise: 0.09 });
     if (this.mood.lightLevel > 0.4 && r() < 0.7) this.glowQuad(cx, y, z, w * 1.6, 0xffc98a, 0.4);
   }
 
@@ -502,8 +627,9 @@ export class Props {
         [fx + out * 0.06, y + h * 0.5, lz],
         [fx + out * 0.22, y + h * 0.95, lz],
         [fx + out * 0.66, y + h * 0.84, lz],
-      ], 0.028, 'paint', { color: 0x2c302f, grime: 0 });
-      this.add(cyl(0.12, 0.05, 10), 'paint', M(fx + out * 0.72, y + h * 0.78, lz, Math.PI, 0, 0, 1, 0.16, 1), { color: 0x2c302f, grime: 0 });
+      ], 0.028, 'paint', { color: 0x2c302f, y0: y + h * 0.4, grime: 0.34, grimeH: 0.6, noise: 0.09 });
+      this.add(cyl(0.12, 0.05, 10), 'paint', M(fx + out * 0.72, y + h * 0.78, lz, Math.PI, 0, 0, 1, 0.16, 1),
+        { color: 0x2c302f, y0: y + h * 0.7, grime: 0.34, grimeH: 0.18, noise: 0.09 });
       if (this.mood.lightLevel > 0.4) {
         this.add(DISC, 'emit', M(fx + out * 0.72, y + h * 0.70, lz, -Math.PI / 2, 0, 0, 0.2, 0.2, 1), { color: 0xffe6b6, grime: 0, noise: 0 });
         this.glowQuad(fx + out * 0.72, y + h * 0.70, lz, 1.6, 0xffca82, 0.45);
@@ -522,9 +648,11 @@ export class Props {
     const cx = fx + out * (w / 2 + 0.45);
     this.add(PLANE, 'sign', M(cx, yb + h / 2, z + 0.05, 0, 0, 0, w, h, 1), { uvRect: rect, color: 0xffffff, grime: 0, noise: 0.03 });
     this.add(PLANE, 'sign', M(cx, yb + h / 2, z - 0.05, 0, Math.PI, 0, w, h, 1), { uvRect: rect, color: 0xffffff, grime: 0, noise: 0.03 });
-    this.add(BOX, 'paint', M(cx, yb + h / 2, z, 0, 0, 0, w + 0.05, h + 0.05, 0.1), { color: 0x27272b, grime: 0, noise: 0.05 });
+    this.add(BOX, 'paint', M(cx, yb + h / 2, z, 0, 0, 0, w + 0.05, h + 0.05, 0.1),
+      { color: 0x27272b, y0: yb, grime: 0.36, grimeH: h * 0.5, noise: 0.09 });
     for (const ty of [yb + h * 0.1, yb + h * 0.88]) {
-      this.add(BOX, 'steel', M(fx + out * (w * 0.5 + 0.24), ty, z, 0, 0, 0, w + 0.55, 0.07, 0.07), { color: 0x2b2f31, grime: 0 });
+      this.add(BOX, 'steel', M(fx + out * (w * 0.5 + 0.24), ty, z, 0, 0, 0, w + 0.55, 0.07, 0.07),
+        { color: 0x2b2f31, y0: ty - 0.05, grime: 0.36, grimeH: 0.1, noise: 0.10 });
     }
     if (this.mood.lightLevel > 0.4) this.glowQuad(cx, yb + h / 2, z, h * 0.85, 0xffb867, 0.4);
   }
@@ -551,10 +679,13 @@ export class Props {
     // frame
     for (const s of [-1, 1]) {
       const lz = z + s * w * 0.5;
-      this.add(BOX, 'steel', M(midX, midY - 0.04, lz, 0, 0, rz, len, 0.045, 0.045), { color: 0x33383a, grime: 0 });
-      this.add(BOX, 'steel', M(fx + out * proj, yHigh - drop - 0.02, lz, 0, 0, 0, 0.05, 0.36, 0.05), { color: 0x33383a, grime: 0 });
+      this.add(BOX, 'steel', M(midX, midY - 0.04, lz, 0, 0, rz, len, 0.045, 0.045),
+        { color: 0x33383a, y0: yHigh - drop - 0.1, grime: 0.34, grimeH: drop + 0.2, noise: 0.09 });
+      this.add(BOX, 'steel', M(fx + out * proj, yHigh - drop - 0.02, lz, 0, 0, 0, 0.05, 0.36, 0.05),
+        { color: 0x33383a, y0: yHigh - drop - 0.2, grime: 0.38, grimeH: 0.4, noise: 0.09 });
     }
-    this.add(BOX, 'steel', M(fx + out * proj, yHigh - drop + 0.02, z, 0, 0, 0, 0.06, 0.06, w), { color: 0x33383a, grime: 0 });
+    this.add(BOX, 'steel', M(fx + out * proj, yHigh - drop + 0.02, z, 0, 0, 0, 0.06, 0.06, w),
+      { color: 0x33383a, y0: yHigh - drop - 0.02, grime: 0.34, grimeH: 0.08, noise: 0.09 });
   }
 
   /* ------------------------------------------------------ small furniture -- */
@@ -566,7 +697,8 @@ export class Props {
     const rect = this.art.parking[kind % this.art.parking.length];
     this.add(PLANE, 'sign', M(x + Math.sin(ry) * 0.014, y0 + h - 0.44, z + Math.cos(ry) * 0.014, 0, ry, 0, 0.44, 0.64, 1),
       { uvRect: rect, color: 0xffffff, grime: 0.06, grimeH: 8, noise: 0.04 });
-    this.add(BOX, 'paint', M(x, y0 + h - 0.44, z, 0, ry, 0, 0.44, 0.64, 0.022), { color: 0xb2b2ab, grime: 0, noise: 0.04 });
+    this.add(BOX, 'paint', M(x, y0 + h - 0.44, z, 0, ry, 0, 0.44, 0.64, 0.022),
+      { color: 0xb2b2ab, y0: y0 + h - 0.76, grime: 0.3, grimeH: 0.42, noise: 0.09 });
     this.contact(x, z, y0, 0.13, 0.13, 0.6);
   }
 
@@ -580,7 +712,8 @@ export class Props {
     const nx = Math.sin(ry), nz = Math.cos(ry);
     this.add(BOX, 'paint', M(x, y0 + 0.72, z, 0, ry, 0, 0.62, 0.98, 0.54), { color: 0x1f4a86, y0, grime: 0.35, grimeH: 1.0, uvRepeat: [2, 2] });
     this.add(sph(12, 6), 'paint', M(x, y0 + 1.21, z, 0, ry, 0, 0.62, 0.42, 0.54), { color: 0x1f4a86, y0, grime: 0.2, grimeH: 1.5 });
-    this.add(BOX, 'dark', M(x + nx * 0.28, y0 + 1.12, z + nz * 0.28, 0, ry, 0, 0.42, 0.22, 0.06), { color: 0x141b26, grime: 0 });
+    this.add(BOX, 'dark', M(x + nx * 0.28, y0 + 1.12, z + nz * 0.28, 0, ry, 0, 0.42, 0.22, 0.06),
+      { color: 0x141b26, y0, grime: 0.35, grimeH: 1.2, noise: 0.08 });
     for (const a of [-0.2, 0.2]) {
       this.add(BOX, 'steel', M(x + Math.cos(ry) * a, y0 + 0.12, z - Math.sin(ry) * a, 0, ry, 0, 0.08, 0.24, 0.32), { color: 0x394046, y0, grime: 0.6, grimeH: 0.3 });
     }

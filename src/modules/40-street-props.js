@@ -295,6 +295,47 @@ class Slots {
   }
 }
 
+/**
+ * Contiguous walkable spans of one curb line, [lo, hi] in z, with the cross
+ * street ROADWAYS punched out. A blanket "keep 2.2 m clear of any crossing"
+ * rule looks reasonable and is catastrophic: the corner returns either side of
+ * an intersection are the densest square metres on a real SF block, and on this
+ * camera they are also the only sidewalk close enough to resolve. Punching out
+ * exactly the carriageway — nothing more — keeps them.
+ */
+function walkRuns(zNear, zFar, crossings, pad) {
+  const blocked = crossings
+    .map((c) => [c.z - c.half - pad, c.z + c.half + pad])
+    .sort((a, b) => a[0] - b[0]);
+  const runs = [];
+  let lo = zFar;
+  for (const [b0, b1] of blocked) {
+    if (b1 <= zFar || b0 >= zNear) continue;
+    if (b0 > lo) runs.push([lo, Math.min(b0, zNear)]);
+    lo = Math.max(lo, b1);
+  }
+  if (lo < zNear) runs.push([lo, zNear]);
+  return runs.filter(([a, b]) => b - a > 1.2);
+}
+
+/**
+ * Positions along one run, marching from the end the camera is nearest.
+ * Anchoring at the corner rather than at a global stride phase is the whole
+ * point: it guarantees a prop lands a metre past every corner return, which is
+ * where the frame actually has resolution, instead of wherever `z -= 6.4`
+ * happens to fall after three blocks of drift.
+ */
+function anchoredZs(lo, hi, stride, phase, camZ) {
+  const out = [];
+  if (hi - lo < phase * 0.5) return out;
+  if (Math.abs(hi - camZ) <= Math.abs(lo - camZ)) {
+    for (let z = hi - phase; z > lo + 0.2; z -= stride) out.push(z);
+  } else {
+    for (let z = lo + phase; z < hi - 0.2; z += stride) out.push(z);
+  }
+  return out;
+}
+
 function buildAll(ctx, terrain, noMask = false) {
   const { THREE: T, scene, preset } = ctx;
   const t0 = performance.now();
@@ -345,6 +386,20 @@ function buildAll(ctx, terrain, noMask = false) {
     return false;
   };
 
+  // Per-loop attempted/placed bookkeeping. Curbside furniture is the layer that
+  // sells the ground plane, and when it silently fails to land there is nothing
+  // in the frame to tell you so — hence explicit counters rather than a vibe.
+  const tally = {};
+  const bucketOf = (name) => (tally[name] || (tally[name] = { tried: 0, walk: 0, slot: 0, placed: 0, near: 0, zs: [] }));
+  const tally1 = (name, k) => { bucketOf(name)[k]++; };
+  // NEAR is the stretch the on-foot camera actually resolves: anything outside
+  // it can be perfect and the sidewalk will still read as an empty band.
+  const NEAR = [-46, 2];
+  const recordZ = (name, z) => {
+    const b = bucketOf(name);
+    if (z >= NEAR[0] && z <= NEAR[1]) { b.near++; b.zs.push(+z.toFixed(1)); }
+  };
+
   const slots = new Slots();
   const SIDES = [-1, 1];
   const { zNear, zFar } = L;
@@ -362,6 +417,18 @@ function buildAll(ctx, terrain, noMask = false) {
     .filter((c) => c.z < zNear + 6 && c.z > zFar - 20)
     .sort((a, b) => b.z - a.z);
   const nearCross = (z, pad = 3.5) => crossings.some((c) => Math.abs(z - c.z) < c.half + pad);
+
+  // Walkable spans with only the carriageway punched out — see walkRuns().
+  const runs = walkRuns(zNear, zFar, crossings, 0.45);
+  // Curb-lip line for verticals. Outboard of the general furniture line so a
+  // meter or a sign post silhouettes against asphalt and sky instead of
+  // vanishing into a 1.5 m slot behind the parked cars.
+  const lipX = (side) => side * Math.min(outer - 0.3, (L.trueRoadHalf ?? L.roadHalf) + 0.32);
+  // Ground furniture is gated on the terrain's own sidewalk test wherever one
+  // exists: it is roadway-wins, so it already excludes the intersection AND it
+  // keeps the corner returns, which a blanket z-pad throws away. `nearCross`
+  // survives only as the no-terrain fallback.
+  const walkOK = (x, z) => (insideWalk ? onWalk(x, z) : !nearCross(z, 2.2));
 
   // ---- utility poles FIRST: the wire net depends on an unbroken run, so poles
   //      get priority over every other sidewalk claim. Matched z on both sides
@@ -388,9 +455,8 @@ function buildAll(ctx, terrain, noMask = false) {
   for (const side of SIDES) {
     const phase = side < 0 ? 0 : lampSpacing * 0.5;
     for (let z = zNear - 5 - phase; z > zFar; z -= lampSpacing) {
-      if (nearCross(z, 2.5)) continue;
       const x = furnX(side);
-      if (!onWalk(x, z)) continue;
+      if (!walkOK(x, z)) continue;
       if (!slots.claim(side, z, 1.2)) continue;
       const y0 = gy(x, z);
       P.streetlight(x, z, y0, side, { reach: lampReach + rng() * 0.5 });
@@ -456,38 +522,76 @@ function buildAll(ctx, terrain, noMask = false) {
 
   // ---- intersection corners ------------------------------------------------
   // Signals sit right on the corner return, one on each side of every crossing.
-  // The corner is also where SF piles its news racks, its bin and its meter
-  // post, so the near corner gets a deliberate cluster: without it the frame
-  // the camera actually stands in is the one bare stretch of the whole street.
+  // The corner return is ALSO the SF sidewalk's densest square metre — news
+  // racks, a bin, a hydrant, a regulation post, a mailbox, all inside three
+  // metres of kerb — and on this camera it is the only sidewalk near enough to
+  // resolve. So the ground pack is deliberately packed ACROSS x rather than
+  // strung along z, and it is placed independent of the signal: the signal is
+  // suppressed when it is too close to the camera (its mast arm would leave the
+  // frame), but the things standing on the pavement must never be.
+  const cornerPacks = [];
   for (let ci = 0; ci < Math.min(3, crossings.length); ci++) {
     const c = crossings[ci];
     for (const side of SIDES) {
       for (const end of [1, -1]) {                       // both corners of the crossing
         const z = c.z + end * (c.half + 1.1);
-        if (z > zNear || z < zFar) continue;
-        // A signal closer than this puts its mast arm above the frame and
-        // leaves the head reading as a black rectangle floating in the sky.
-        if (Math.abs(z - camZ) < 10) continue;
-        const x = furnX(side) + side * 0.3;
-        const y0 = gy(x, z);
-        P.trafficSignal(x, z, y0, side, end, {
-          active: ci === 0 ? (end > 0 ? 0 : 2) : 2,
-          reach: Math.max(4.2, Math.min(9.5, L.trueRoadHalf * 0.86)),
-        });
-        slots.take(side, z, 2.2);
-
-        const cz2 = z + end * 2.9;
-        if (cz2 < zNear && cz2 > zFar && slots.claim(side, cz2, 1.4)) {
-          if (ci === 0) P.newsboxRow(furnX(side), cz2, gy(furnX(side), cz2), side < 0 ? Math.PI / 2 : -Math.PI / 2, 3 + ((rng() * 2) | 0));
-          else P.trashCan(furnX(side), cz2, gy(furnX(side), cz2));
+        if (z <= zNear && z >= zFar) {
+          // A signal closer than this puts its mast arm above the frame and
+          // leaves the head reading as a black rectangle floating in the sky.
+          if (Math.abs(z - camZ) >= 10) {
+            const x = furnX(side) + side * 0.3;
+            P.trafficSignal(x, z, gy(x, z), side, end, {
+              active: ci === 0 ? (end > 0 ? 0 : 2) : 2,
+              reach: Math.max(4.2, Math.min(9.5, L.trueRoadHalf * 0.86)),
+            });
+            slots.take(side, z, 2.2);
+          }
         }
-        const cz3 = z + end * 5.4;
-        if (cz3 < zNear && cz3 > zFar && slots.claim(side, cz3, 1.2)) {
-          if (rng() < 0.55) P.trashCan(furnX(side) + side * 0.2, cz3, gy(furnX(side), cz3));
-          else P.hydrant(furnX(side) + side * 0.2, cz3, gy(furnX(side), cz3));
-        }
+        cornerPacks.push({ c, ci, side, end });
       }
     }
+  }
+
+  // The pack itself. Offsets are (along-kerb, across-walk) from the corner
+  // return, so the whole cluster follows the crossing wherever terrain put it.
+  // `d` runs AWAY from the crossing along the kerb and is deliberately short:
+  // on the corner nearest the camera only the first ~2 m stays inside the
+  // frustum, so the pack has to hug the return rather than trail off toward
+  // the lens. `lane` is the fraction of the walk depth, kerb -> wall.
+  const packLayout = [
+    { d: 0.15, lane: 0.22, kind: 'sign' },
+    { d: 0.90, lane: 0.62, kind: 'news' },
+    { d: 1.70, lane: 0.24, kind: 'bin' },
+    { d: 2.35, lane: 0.88, kind: 'box' },
+    { d: 2.95, lane: 0.20, kind: 'hydrant' },
+  ];
+  for (const { c, ci, side, end } of cornerPacks) {
+    const z0 = c.z + end * (c.half + 0.32);
+    const lipAbs = Math.abs(lipX(side));
+    const walkSpan = Math.max(0.55, Math.abs(outer) - lipAbs - 0.35);
+    let packed = 0;
+    for (const item of packLayout) {
+      tally1('cornerPack', 'tried');
+      const z = z0 + end * item.d;
+      if (z > zNear || z < zFar) continue;
+      const x = side * (lipAbs + walkSpan * item.lane);
+      if (!walkOK(x, z)) continue;
+      tally1('cornerPack', 'walk');
+      // No Slots gate across the pack — it is intentionally shoulder-to-shoulder
+      // — but it does reserve its footprint against everything placed later.
+      tally1('cornerPack', 'slot');
+      const y0 = gy(x, z);
+      const ry = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      if (item.kind === 'sign') P.regulationSign(x, z, y0, ry, (ci + (end > 0 ? 1 : 2)) % 3);
+      else if (item.kind === 'news') P.newsboxRow(x, z, y0, ry, 3 + ((rng() * 2) | 0));
+      else if (item.kind === 'bin') P.trashCan(x, z, y0);
+      else if (item.kind === 'box') P.trashBags(x, z, y0, 2 + ((rng() * 2) | 0));
+      else P.hydrant(x, z, y0);
+      tally1('cornerPack', 'placed');
+      packed++;
+      recordZ('cornerPack', z);
+    }
+    if (packed) slots.take(side, z0 + end * 1.9, 2.4);
   }
 
   // ---- street trees --------------------------------------------------------
@@ -503,10 +607,17 @@ function buildAll(ctx, terrain, noMask = false) {
         runSpecies = speciesRun[(rng() * speciesRun.length) | 0];
         runLeft = 3 + ((rng() * 4) | 0);
       }
-      if (nearCross(z, 3)) continue;
+      tally1('tree', 'tried');
       const x = treeX(side) + (rng() - 0.5) * 0.25;
-      if (!onWalk(x, z)) continue;
-      if (!slots.claim(side, z, 1.9)) continue;
+      if (!walkOK(x, z)) continue;
+      tally1('tree', 'walk');
+      // 1.4 m, not 1.9: a tree well and the meter next to it share a kerb on
+      // every commercial block in the city, and a 1.9 m exclusion silently ate
+      // a third of the meter rhythm.
+      if (!slots.claim(side, z, 1.4)) continue;
+      tally1('tree', 'slot');
+      tally1('tree', 'placed');
+      recordZ('tree', z);
       const y0 = gy(x, z);
       P.treeWell(x, z, y0, rng() < 0.4);
       tree(B, rng, {
@@ -540,57 +651,62 @@ function buildAll(ctx, terrain, noMask = false) {
   }
 
   // ---- curbside furniture --------------------------------------------------
-  for (const side of SIDES) {
-    // parking meters
-    for (let z = zNear - 3; z > zFar; z -= 6.4) {
-      if (nearCross(z, 2.2)) continue;
-      const x = furnX(side) - side * 0.12;
-      if (!onWalk(x, z)) continue;
-      if (!slots.free(side, z, 0.7)) continue;
-      slots.take(side, z, 0.7);
-      P.parkingMeter(x, z, gy(x, z), side < 0 ? Math.PI / 2 : -Math.PI / 2);
+  // Every loop below walks the sidewalk RUNS, anchored at the end nearest the
+  // camera, and is gated on the terrain sidewalk test rather than on a z-pad
+  // around the crossing. Before that change the meter stride and the crossing
+  // pad conspired to put the first in-frame meter 33 m out and the near field
+  // was a bare concrete band; this is the fix for that.
+  const runFurniture = (name, stride, phase, radius, place, xOf) => {
+    for (const side of SIDES) {
+      for (const [lo, hi] of runs) {
+        for (const z of anchoredZs(lo, hi, stride, phase, camZ)) {
+          tally1(name, 'tried');
+          const x = xOf(side, z);
+          if (!walkOK(x, z)) continue;
+          tally1(name, 'walk');
+          if (!slots.claim(side, z, radius)) continue;
+          tally1(name, 'slot');
+          place(x, z, gy(x, z), side);
+          tally1(name, 'placed');
+          recordZ(name, z);
+        }
+      }
     }
-    // hydrants
-    for (let z = zNear - (side < 0 ? 18 : 40); z > zFar; z -= 43) {
-      const x = furnX(side) + side * 0.25;
-      if (nearCross(z, 2.2) || !onWalk(x, z)) continue;
-      if (!slots.claim(side, z, 1.1)) continue;
-      P.hydrant(x, z, gy(x, z));
-    }
-    // regulation signs
-    for (let z = zNear - (side < 0 ? 11 : 25); z > zFar; z -= 26) {
-      const x = furnX(side) - side * 0.05;
-      if (nearCross(z, 2.2) || !onWalk(x, z)) continue;
-      if (!slots.claim(side, z, 0.9)) continue;
-      P.regulationSign(x, z, gy(x, z), side < 0 ? Math.PI / 2 : -Math.PI / 2, (z | 0) % 3 < 0 ? 0 : Math.abs(z | 0) % 3);
-    }
-    // trash cans near corners and mid-block
-    for (let z = zNear - (side < 0 ? 26 : 8); z > zFar; z -= 39) {
-      const x = furnX(side) + side * 0.3;
-      if (nearCross(z, 2.2) || !onWalk(x, z)) continue;
-      if (!slots.claim(side, z, 1.2)) continue;
-      P.trashCan(x, z, gy(x, z));
-    }
-    // utility cabinets and mailboxes against the back of walk
-    for (let z = zNear - (side < 0 ? 34 : 52); z > zFar; z -= 76) {
-      const x = backX(side) - side * 0.3;
-      if (nearCross(z, 3) || !onWalk(x, z)) continue;
-      if (!slots.claim(side, z, 1.4)) continue;
-      if (rng() < 0.5) P.utilityBox(x, z, gy(x, z), side < 0 ? Math.PI / 2 : -Math.PI / 2);
-      else P.mailbox(x, z, gy(x, z), side < 0 ? Math.PI / 2 : -Math.PI / 2);
-    }
-  }
+  };
 
-  // newspaper-box clusters near the near corners (the SF sidewalk signature)
-  for (const side of SIDES) {
-    for (const c of crossings.slice(0, 2)) {
-      const z = c.z + (side < 0 ? c.half + 5.2 : -(c.half + 5.2));
-      if (z > zNear || z < zFar) continue;
-      const x = furnX(side) + side * 0.1;
-      if (!slots.claim(side, z, 1.5)) continue;
-      P.newsboxRow(x, z, gy(x, z), side < 0 ? Math.PI / 2 : -Math.PI / 2, 3 + ((rng() * 2) | 0));
-    }
-  }
+  const ry90 = (side) => (side < 0 ? Math.PI / 2 : -Math.PI / 2);
+
+  // Coarse, bulky items claim first — a bin or a news rack that loses its slot
+  // to a parking meter is a bad trade, and the meters are dense enough to
+  // absorb the gaps.
+  runFurniture('newsboxRow', 44, 20.0, 1.5,
+    (x, z, y, side) => P.newsboxRow(x, z, y, ry90(side), 3 + ((rng() * 2) | 0)),
+    (side) => lipX(side) + side * 0.55);
+
+  runFurniture('utilityBox', 38, 26.0, 1.4,
+    (x, z, y, side) => (rng() < 0.5 ? P.utilityBox(x, z, y, ry90(side)) : P.mailbox(x, z, y, ry90(side))),
+    (side) => backX(side) - side * 0.3);
+
+  runFurniture('hydrant', 31, 13.0, 0.95,
+    (x, z, y) => P.hydrant(x, z, y),
+    (side) => lipX(side) + side * 0.18);
+
+  runFurniture('trashCan', 24, 8.5, 1.1,
+    (x, z, y) => P.trashCan(x, z, y),
+    (side) => lipX(side) + side * 0.34);
+
+  // Regulation posts — tow-away, street-cleaning, one-way. Tall, thin, and the
+  // cheapest possible rhythm marker between the meters.
+  runFurniture('regulationSign', 17.5, 4.2, 0.8,
+    (x, z, y, side) => P.regulationSign(x, z, y, ry90(side), Math.abs(z | 0) % 3),
+    (side) => lipX(side) + side * 0.06);
+
+  // Parking meters last and densest: the metronome of an SF commercial block.
+  // One per stall, at the kerb lip so the head clears the roofline of whatever
+  // is parked at it rather than hiding behind the car.
+  runFurniture('parkingMeter', 5.8, 1.5, 0.55,
+    (x, z, y, side) => P.parkingMeter(x, z, y, ry90(side)),
+    (side) => lipX(side) + side * (rng() - 0.5) * 0.06);
 
   // one Muni shelter, right side, close enough to read
   {
@@ -681,8 +797,20 @@ function buildAll(ctx, terrain, noMask = false) {
 
   const ms = (performance.now() - t0).toFixed(0);
   console.log(`[40-street-props] built from ${source}${polyCount ? ` (${polyCount} sidewalk polys)` : ''} — ` +
-    `layout roadHalf=${L.roadHalf} sidewalkW=${L.sidewalkW} facadeX=${L.facadeX} · ` +
+    `layout roadHalf=${L.roadHalf} trueRoadHalf=${L.trueRoadHalf} walkOuter=${L.walkOuter} sidewalkW=${L.sidewalkW} ` +
+    `facadeX=${L.facadeX} clamped=${L.clamped} mask=${insideWalk ? 'on' : 'off'} (${rejected}/${tested} rejected) · ` +
+    `furnX=${furnX(1).toFixed(2)} treeX=${treeX(1).toFixed(2)} backX=${backX(1).toFixed(2)} · ` +
     `${meshes.length} merged meshes, ${treeIdx} trees, ${state.lights.length} lamps lit · ${ms}ms`);
+  // placed/attempted per loop, plus how many landed in the stretch the camera
+  // actually resolves. A loop reading `0 near` is the failure this piece kept
+  // shipping silently: coded, counted, invisible.
+  console.log('[40-street-props] placement ' + Object.entries(tally)
+    .map(([k, v]) => `${k} ${v.placed}/${v.tried} (near ${v.near})`).join(' · '));
+  if (ctx.params.has('spdebug')) {
+    console.log('[40-street-props] runs', JSON.stringify(runs.map((r) => r.map((v) => +v.toFixed(1)))));
+    console.log('[40-street-props] near z ' + Object.entries(tally)
+      .filter(([, v]) => v.zs.length).map(([k, v]) => `${k}:[${v.zs.join(',')}]`).join(' '));
+  }
 
   ctx.registry.set('street-props', {
     root, layout: L, lamps: state.lamps, lightLevel,
