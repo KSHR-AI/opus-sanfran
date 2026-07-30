@@ -1,0 +1,545 @@
+/**
+ * 30-buildings — the built edge of the street.
+ *
+ * San Francisco vocabulary: Italianate/Queen Anne Victorians with slanted bay
+ * windows and bracketed cornices, stucco three-flats with squared Edwardian
+ * bays and garages cut in at grade, neighbourhood storefronts with awnings and
+ * blade signs, low brick commercial blocks with roll-up doors, corrugated
+ * sheds, and a downtown cluster receding into the haze.
+ *
+ * Placement rules:
+ *   - EVERYTHING is placed inside `registry.on('terrain', ...)`, so this module
+ *     does not care whether the terrain piece installs before or after it. If
+ *     no terrain ever arrives (or the object it publishes has a shape this
+ *     module cannot read), a synthetic San Francisco grade is used instead and
+ *     the city still builds — an empty street is a worse failure than a guess.
+ *   - Every building's finished floor sits on the HIGHEST of its four sampled
+ *     ground corners and its foundation is extended six metres BELOW the
+ *     lowest, so a facade can never float over a hill no matter who owns the
+ *     ground or what they do to it later.
+ *   - Because the floor tracks the grade, rooflines step down the hill instead
+ *     of running level, which is the thing that makes a row read as SF.
+ *
+ * Everything is generated: facades are canvas-drawn tileable greys tinted per
+ * building through vertex colours, so one stucco tile paints forty differently
+ * coloured houses and the whole built edge is roughly a dozen draw calls.
+ */
+
+import { Builder } from '../lib/30-buildings/batch.js';
+import {
+  stuccoCanvas, sidingCanvas, brickCanvas, concreteCanvas, corrugatedCanvas,
+  slatCanvas, awningCanvas, roofCanvas, curtainCanvas, signAtlasCanvas, paintCanvas,
+  verticalSignCanvas, glassRoughCanvas, SIGN_COUNT, VSIGN_COUNT,
+} from '../lib/30-buildings/textures.js';
+import { TILE, wall, mul } from '../lib/30-buildings/parts.js';
+import {
+  victorian, flats, storefront, brickShop, warehouse, tower, fabric,
+} from '../lib/30-buildings/types.js';
+
+/* ---------------------------------------------------------------- layout -- */
+
+/** Curb-to-centreline. Published so the road / props pieces can reconcile. */
+const ROAD_HALF = 6.4;
+/** Front building line. Chosen so the facade bites the frame edge ~9 m ahead. */
+const FACADE_X = 8.9;
+
+/** Main-street blocks (z ranges); the gaps between them are cross streets. */
+const BLOCKS = [
+  { z0: -2, z1: -74, kind: 'commercial' },
+  { z0: -92, z1: -164, kind: 'residential' },
+  { z0: -182, z1: -254, kind: 'industrial' },
+  { z0: -272, z1: -344, kind: 'mixed' },
+];
+const CROSS_Z = [-83, -173, -263];
+
+/* --------------------------------------------------------------- palette -- */
+
+/**
+ * Correlated San Francisco paint schemes: [body, trim, accent]. Real painted
+ * ladies pair one saturated body with near-white trim and a dark accent for
+ * doors, sashes and sign bands. A pastel-only palette is the thing that makes
+ * a procedural street read as washed out.
+ */
+const SCHEMES = [
+  [0xf2ead6, 0xfffdf6, 0x37536b],   // cream / white / navy
+  [0xe6d5ae, 0xfaf4e6, 0x8a4a24],   // wheat / ochre trim
+  [0x8b9c76, 0xf2eee0, 0x35422b],   // sage
+  [0x4a808f, 0xf6f1e4, 0x1a343e],   // teal
+  [0xb2653e, 0xf4ecdc, 0x3c221a],   // terracotta
+  [0xd8a544, 0xfffaf0, 0x653618],   // ochre
+  [0x9a86a3, 0xf6f2ea, 0x362840],   // mauve
+  [0xdde3e6, 0xfdfbf5, 0x272d35],   // pale grey / charcoal
+  [0x6b8ca6, 0xf4f0e6, 0x1e2f3a],   // slate blue
+  [0xe6c2ae, 0xfdf7ec, 0x743428],   // blush
+  [0x3d6350, 0xeef0e6, 0xd6c186],   // deep green / cream
+  [0xc7bfab, 0xfaf6ea, 0x543921],   // stone
+  [0xe9d5aa, 0xfffcf2, 0x28455a],   // straw / navy
+  [0xa2b2b6, 0xf8f4ea, 0x303b45],   // grey green
+  [0x8a3d32, 0xf2e6cc, 0x241612],   // oxblood
+  [0xd2dae0, 0xfefcf6, 0x455060],   // ice
+  [0xefdcc0, 0xfffbf0, 0x5c2f2a],   // apricot
+  [0x6f7f8c, 0xf1ede2, 0x22282e],   // gunmetal
+];
+const ROLLUP = [0x2f6068, 0x2c5076, 0x4c5452, 0x6c6457, 0x406c54, 0x7c5040, 0x546068];
+const BRICK_TINT = [0xffffff, 0xf6ece2, 0xece2da, 0xfff4e8, 0xdccec6, 0xf2decc, 0xe8cdb4];
+const TOWER_TINT = [0xdfe6ea, 0xd2dce2, 0xe6e2d8, 0xc9d6de, 0xe8e6e0, 0xd8dde0];
+const FABRIC_TINT = [
+  0xe8e2d6, 0xdde2e0, 0xe4d8c8, 0xd6dcdd, 0xeee6d8, 0xd0d8d2,
+  0xb8b2a4, 0xa8b0b2, 0xc6b49a, 0x9aa4a8, 0xcabfae, 0xb0bab4,
+];
+
+/* ----------------------------------------------------------- module state -- */
+
+let group = null;
+let built = false;
+let ctxRef = null;
+
+export function install(ctx) {
+  ctxRef = ctx;
+  const { scene, THREE, registry } = ctx;
+
+  group = new THREE.Group();
+  group.name = 'buildings';
+  scene.add(group);
+
+  // ALL placement happens in here, so install order never matters.
+  registry.on('terrain', (terrain) => {
+    try {
+      buildCity(ctx, adaptTerrain(terrain));
+    } catch (err) {
+      console.error('[30-buildings] terrain-driven build failed, retrying synthetic', err);
+      try { buildCity(ctx, adaptTerrain(null)); } catch (e2) { console.error('[30-buildings]', e2); }
+    }
+  });
+}
+
+export function update(ctx) {
+  // main.js finishes installing every module before the first frame, so if
+  // `terrain` is still absent here it is never coming.
+  if (built) return;
+  try {
+    buildCity(ctx, adaptTerrain(null));
+  } catch (err) {
+    built = true;
+    console.error('[30-buildings] synthetic build failed', err);
+  }
+}
+
+/* -------------------------------------------------------- terrain adapter -- */
+
+/**
+ * The terrain piece is being written in parallel, so read it defensively:
+ * probe for a height function under any of the usual names, sanity-check what
+ * it returns, and fall back to a synthetic San Francisco grade otherwise.
+ */
+function adaptTerrain(t) {
+  const HEIGHT_KEYS = ['heightAt', 'getHeight', 'sampleHeight', 'heightAtWorld',
+    'groundHeight', 'elevationAt', 'sample', 'height'];
+  let fn = null;
+  let source = 'synthetic';
+
+  if (t && typeof t === 'object') {
+    for (const k of HEIGHT_KEYS) {
+      const f = t[k];
+      if (typeof f !== 'function') continue;
+      let ok = true;
+      for (const [x, z] of [[0, 0], [12, -40], [-30, -160], [90, -300]]) {
+        const v = f.call(t, x, z);
+        if (!Number.isFinite(v) || Math.abs(v) > 5000) { ok = false; break; }
+      }
+      if (ok) { fn = (x, z) => f.call(t, x, z); source = `terrain.${k}`; break; }
+    }
+  }
+
+  if (!fn) fn = synthHeight;
+
+  // Setback may be published by the terrain / road piece; only trust a sane one.
+  let facadeX = FACADE_X;
+  if (t && typeof t === 'object') {
+    const cand = t.facadeX ?? t.buildingLine ?? t.setback ??
+      (Number.isFinite(t.roadHalfWidth) ? t.roadHalfWidth + 2.5 : undefined) ??
+      (Number.isFinite(t.streetHalfWidth) ? t.streetHalfWidth + 2.5 : undefined);
+    if (Number.isFinite(cand) && cand > 5 && cand < 18) facadeX = cand;
+  }
+
+  console.log(`[30-buildings] ground = ${source}, facade line x = ${facadeX.toFixed(2)}`);
+  return { heightAt: fn, facadeX, source };
+}
+
+/** Synthetic grade: the street climbs away from camera at a real SF pitch. */
+function synthHeight(x, z) {
+  const s = Math.min(Math.max(0, -z - 24), 372);
+  const climb = 0.076 * s - 0.000102 * s * s;
+  const cross = x * 0.013;
+  const ripple = Math.sin(z * 0.011) * 0.35 + Math.cos(x * 0.017) * 0.25;
+  return Math.max(0, climb) + cross + ripple * 0.4;
+}
+
+/* ------------------------------------------------------------- materials -- */
+
+function makeMaterials(THREE, renderer, nightMode) {
+  const maxAniso = renderer.capabilities.getMaxAnisotropy
+    ? renderer.capabilities.getMaxAnisotropy() : 1;
+
+  const tex = (canvas, srgb = true) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = Math.min(8, maxAniso);
+    t.needsUpdate = true;
+    return t;
+  };
+
+  const cStucco = stuccoCanvas(256, 3);
+  const cSiding = sidingCanvas(256, 5, 11);
+  const cBrick = brickCanvas(512, 9);
+  const cConcrete = concreteCanvas(256, 13);
+  const cCorr = corrugatedCanvas(256, 19, 10);
+  const cSlat = slatCanvas(256, 23, 18);
+  const cAwn = awningCanvas(128, 27, 6);
+  const cRoof = roofCanvas(128, 31);
+  const cCurtain = curtainCanvas(256, 37, 4, 3, nightMode
+    ? { glass: '#2a3340', spandrel: '#6d7378' }
+    : { glass: '#41607a', spandrel: '#a3abae' });
+  const cTrim = paintCanvas(128, 71);
+  const cSign = signAtlasCanvas(512, 256);
+  const cVSign = verticalSignCanvas(256, 1024);
+  const cGlassR = glassRoughCanvas(128, 83);
+
+  const std = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
+
+  const m = {
+    stucco: std({ map: tex(cStucco), bumpMap: tex(cStucco, false), bumpScale: 0.30, roughness: 0.95, metalness: 0 }),
+    siding: std({ map: tex(cSiding), bumpMap: tex(cSiding, false), bumpScale: 0.36, roughness: 0.74, metalness: 0 }),
+    brick: std({ map: tex(cBrick), bumpMap: tex(cBrick, false), bumpScale: 0.55, roughness: 0.97, metalness: 0 }),
+    concrete: std({ map: tex(cConcrete), bumpMap: tex(cConcrete, false), bumpScale: 0.16, roughness: 0.93, metalness: 0 }),
+    corrugated: std({ map: tex(cCorr), bumpMap: tex(cCorr, false), bumpScale: 0.30, roughness: 0.52, metalness: 0.32 }),
+    slat: std({ map: tex(cSlat), bumpMap: tex(cSlat, false), bumpScale: 0.22, roughness: 0.50, metalness: 0.34 }),
+    trim: std({ map: tex(cTrim), bumpMap: tex(cTrim, false), bumpScale: 0.05, roughness: 0.42, metalness: 0.0 }),
+    awning: std({ map: tex(cAwn), roughness: 0.86, metalness: 0 }),
+    roof: std({ map: tex(cRoof), bumpMap: tex(cRoof, false), bumpScale: 0.22, roughness: 1.0, metalness: 0 }),
+    metal: std({ roughness: 0.52, metalness: 0.60 }),
+    // Real glass: dielectric, near-mirror, so the sky gradient in
+    // scene.environment shows up with a proper Fresnel falloff instead of the
+    // flat black a metallic window would give.
+    // Real glass: dielectric and smooth, but with the environment dialled well
+    // back. At full strength every pane mirrors the horizon band and the whole
+    // row turns into flat pale-blue rectangles.
+    glass: std({
+      roughnessMap: tex(cGlassR, false), roughness: 1.0,
+      metalness: 0.0, envMapIntensity: 0.85,
+    }),
+    curtain: std({ map: tex(cCurtain), roughness: 0.36, metalness: 0.14, envMapIntensity: 1.2 }),
+    sign: std({ map: tex(cSign), roughness: 0.58, metalness: 0.0 }),
+    vsign: std({ map: tex(cVSign), roughness: 0.52, metalness: 0.0 }),
+    lit: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: true }),
+  };
+  m.sign.map.wrapS = m.sign.map.wrapT = THREE.ClampToEdgeWrapping;
+  m.vsign.map.wrapS = m.vsign.map.wrapT = THREE.ClampToEdgeWrapping;
+  return m;
+}
+
+/* ------------------------------------------------------------------ build -- */
+
+function buildCity(ctx, terra) {
+  if (built) return;
+  built = true;
+  const { THREE, renderer, preset, rng } = ctx;
+  const t0 = performance.now();
+  const r = rng.fork('30-buildings');
+  const nightMode = (preset?.sunElevation ?? 45) < 6;
+  const facadeX = terra.facadeX;
+
+  const B = new Builder(THREE);
+  const C = (hex, k = 1) => {
+    const c = new THREE.Color(hex);
+    return [c.r * k, c.g * k, c.b * k];
+  };
+
+  const glassFn = (rr) => {
+    if (nightMode && rr.bool(0.42)) return C(0xffd9a2, 0.85);
+    const v = rr.range(0.55, 1.5);
+    if (rr.bool(0.12)) return C(0x2a2016, v * 1.2);     // warm curtained interior
+    if (rr.bool(0.14)) return C(0x1c2a30, v * 1.5);     // paler / dusty pane
+    return [0.022 * v, 0.031 * v, 0.044 * v];
+  };
+  const litFn = (rr) => nightMode && rr.bool(0.38);
+
+  const groundAt = (x, z) => {
+    const v = terra.heightAt(x, z);
+    return Number.isFinite(v) ? v : 0;
+  };
+
+  /* --- place one building ------------------------------------------------ */
+  function place(spec) {
+    const { side, zc, w, depth, type } = spec;
+    const yaw = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+    const fx = side > 0 ? facadeX : -facadeX;
+
+    // sample the four base corners in world space
+    const cx = [];
+    for (const lx of [-w / 2, w / 2]) {
+      for (const lz of [0, -depth]) {
+        const wx = side > 0 ? fx - lz : fx + lz;
+        const wz = side > 0 ? zc + lx : zc - lx;
+        cx.push(groundAt(wx, wz));
+      }
+    }
+    const baseY = Math.max(...cx);
+    const minY = Math.min(...cx);
+    const frontY = (cx[0] + cx[2]) * 0.5;
+
+    const m = new THREE.Matrix4().makeRotationY(yaw);
+    m.setPosition(fx, baseY, zc);
+
+    const sc = pickScheme(r, spec.side);
+    const o = {
+      w, depth,
+      body: C(sc[0], r.range(0.92, 1.08)),
+      trim: C(sc[1], r.range(0.95, 1.04)),
+      accent: C(sc[2]),
+      brick: C(r.pick(BRICK_TINT)),
+      garage: C(r.pick(ROLLUP), r.range(0.85, 1.1)),
+      rollup: (rr) => C(rr.pick(ROLLUP), rr.range(0.8, 1.12)),
+      awning: C(sc[2], 0.95),
+      metalCol: C(0xd8dcda, r.range(0.85, 1.0)),
+      glassFn: (rr) => glassFn(rr),
+      lit: litFn,
+      lod: spec.lod ?? 0,
+      floors: spec.floors,
+      skirt: Math.min(minY, baseY) - baseY - 6,
+      stoopBase: Math.max(-1.6, Math.min(0, frontY - baseY)),
+      sign: spec.sign,
+      blade: spec.blade,
+      bodyKey: spec.bodyKey,
+    };
+
+    B.with(m, () => {
+      switch (type) {
+        case 'victorian': victorian(B, THREE, r, o); break;
+        case 'flats': flats(B, THREE, r, o); break;
+        case 'storefront': storefront(B, THREE, r, o); break;
+        case 'brick': brickShop(B, THREE, r, o); break;
+        case 'warehouse': warehouse(B, THREE, r, o); break;
+        default: flats(B, THREE, r, o); break;
+      }
+      if (spec.exposedSide) sideWall(B, THREE, r, {
+        ...o, sideSign: spec.exposedSign, dir: spec.exposedSide,
+      });
+    });
+
+    boxes.push({
+      min: [Math.min(fx, side > 0 ? fx + depth : fx - depth), baseY - 6, zc - w / 2],
+      max: [Math.max(fx, side > 0 ? fx + depth : fx - depth), baseY + 12, zc + w / 2],
+    });
+  }
+
+  const boxes = [];
+  const lastScheme = { 1: -1, '-1': -1 };
+  function pickScheme(rr, side) {
+    let i = rr.int(0, SCHEMES.length - 1);
+    // never two neighbours from the same scheme, and rarely two pale ones
+    for (let k = 0; k < 4 && i === lastScheme[side]; k++) i = rr.int(0, SCHEMES.length - 1);
+    lastScheme[side] = i;
+    return SCHEMES[i];
+  }
+
+  /* --- the four main-street blocks --------------------------------------- */
+  for (let bi = 0; bi < BLOCKS.length; bi++) {
+    const blk = BLOCKS[bi];
+    for (const side of [1, -1]) {
+      let z = blk.z0;
+      let first = true;
+      while (z > blk.z1 + 4) {
+        const pick = pickType(r, blk.kind, bi);
+        const w = Math.min(pick.w(r), Math.abs(z - blk.z1));
+        if (w < 5.2) break;
+        const zc = z - w / 2;
+        const isFirst = first;
+        const isLast = z - w <= blk.z1 + 8;
+        place({
+          side, zc, w, depth: pick.depth(r), type: pick.type,
+          floors: pick.floors ? pick.floors(r) : undefined,
+          sign: pick.sign ? r.int(0, SIGN_COUNT - 1) : undefined,
+          blade: pick.type === 'storefront' && r.bool(0.28),
+          bladeCell: r.int(0, VSIGN_COUNT - 1),
+          bodyKey: pick.bodyKey,
+          lod: 0,
+          exposedSide: isFirst ? (side > 0 ? 1 : -1) : (isLast ? (side > 0 ? -1 : 1) : 0),
+        });
+        z -= w + r.range(0.05, 0.14);
+        first = false;
+      }
+    }
+  }
+
+  /* --- corner rows down the cross streets, seen through the gaps ---------- */
+  for (const cz of CROSS_Z) {
+    for (const side of [1, -1]) {
+      let x = 22 * side;
+      for (let i = 0; i < 4; i++) {
+        const w = r.range(7.5, 12.5);
+        const depth = r.range(12, 17);
+        const zFace = cz - 9.2;                       // far side of the cross street
+        const wx = x + (side > 0 ? w / 2 : -w / 2);
+        const cy = [
+          groundAt(wx - w / 2, zFace), groundAt(wx + w / 2, zFace),
+          groundAt(wx - w / 2, zFace - depth), groundAt(wx + w / 2, zFace - depth),
+        ];
+        const baseY = Math.max(...cy), minY = Math.min(...cy);
+        const m = new THREE.Matrix4().makeRotationY(0);
+        m.setPosition(wx, baseY, zFace);
+        const o = {
+          w, depth,
+          ...(() => { const q = r.pick(SCHEMES); return { body: C(q[0]), trim: C(q[1]), accent: C(q[2]) }; })(),
+          brick: C(r.pick(BRICK_TINT)), garage: C(r.pick(ROLLUP)),
+          rollup: (rr) => C(rr.pick(ROLLUP)),
+          awning: C(r.pick(SCHEMES)[2], 0.95),
+          glassFn, lit: litFn, lod: 1, skirt: minY - baseY - 6,
+          floors: r.int(2, 3),
+        };
+        B.with(m, () => {
+          if (r.bool(0.55)) victorian(B, THREE, r, o); else flats(B, THREE, r, o);
+        });
+        x += side * (w + r.range(0.2, 0.5));
+      }
+    }
+  }
+
+  /* --- the street continuing into the haze -------------------------------- */
+  for (const side of [1, -1]) {
+    let z = -352;
+    while (z > -640) {
+      const w = r.range(10, 22);
+      const h = r.range(9, 26);
+      const depth = r.range(16, 30);
+      const zc = z - w / 2;
+      const fx = side > 0 ? facadeX + r.range(0, 4) : -(facadeX + r.range(0, 4));
+      const baseY = groundAt(fx, zc);
+      const m = new THREE.Matrix4().makeRotationY(side > 0 ? -Math.PI / 2 : Math.PI / 2);
+      m.setPosition(fx, baseY, zc);
+      B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
+      z -= w + r.range(1, 6);
+    }
+  }
+
+  /* --- residential carpet on the hills behind -----------------------------*/
+  for (let i = 0; i < 210; i++) {
+    const side = r.sign();
+    const x = side * r.range(38, 430);
+    const z = -r.range(300, 900);
+    const w = r.range(9, 24);
+    const depth = r.range(10, 22);
+    const h = r.range(7, 24);
+    const baseY = groundAt(x, z);
+    const m = new THREE.Matrix4().makeRotationY(r.bool(0.5) ? 0 : Math.PI / 2);
+    m.setPosition(x, baseY, z);
+    B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
+  }
+
+  /* --- downtown, receding into the haze ---------------------------------- */
+  const towers = [];
+  for (let i = 0; i < 26; i++) {
+    const x = r.gauss(-15, 145);
+    const z = -r.range(430, 1080);
+    if (Math.abs(x) < 26 && z > -620) continue;      // keep the near corridor open
+    const w = r.range(22, 48);
+    const d = r.range(22, 46);
+    const h = r.range(42, 158) * (1 - Math.min(0.45, Math.abs(x) / 520));
+    towers.push({ x, z, w, d, h });
+  }
+  // the pyramid — one silhouette that says San Francisco and nothing else
+  towers.push({ x: -36, z: -700, w: 52, d: 52, h: 178, taper: 0.80 });
+  for (const tw of towers) {
+    const baseY = groundAt(tw.x, tw.z);
+    const m = new THREE.Matrix4().makeRotationY(r.range(-0.25, 0.25));
+    m.setPosition(tw.x, baseY, tw.z);
+    B.with(m, () => tower(B, THREE, r, {
+      w: tw.w, depth: tw.d, h: tw.h, taper: tw.taper ?? 0,
+      setback: tw.taper ? 0 : (r.bool(0.4) ? 1 : 0),
+      col: C(r.pick(TOWER_TINT)),
+    }));
+  }
+
+  /* --- flush ------------------------------------------------------------- */
+  const mats = makeMaterials(THREE, renderer, nightMode);
+  let meshes = 0;
+  for (const key of B.keys()) {
+    const geo = B.build(key);
+    if (!geo) continue;
+    const mat = mats[key] || mats.stucco;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = `buildings:${key}`;
+    mesh.castShadow = key !== 'lit' && key !== 'curtain';
+    mesh.receiveShadow = key !== 'lit';
+    group.add(mesh);
+    meshes++;
+  }
+
+  ctx.registry.set('buildings', {
+    group, boxes,
+    facadeX, roadHalfWidth: ROAD_HALF,
+    blocks: BLOCKS, crossStreets: CROSS_Z,
+    groundSource: terra.source,
+  });
+
+  console.log(`[30-buildings] ${meshes} meshes, ${B.triangles() | 0} tris, ` +
+    `${(performance.now() - t0).toFixed(0)} ms, ground=${terra.source}`);
+}
+
+/* ------------------------------------------------------- type selection -- */
+
+function pickType(r, kind, bi) {
+  const V = { type: 'victorian', w: (q) => q.range(6.6, 8.6), depth: (q) => q.range(13, 17) };
+  const F = { type: 'flats', w: (q) => q.range(8.5, 13.5), depth: (q) => q.range(14, 19) };
+  const S = { type: 'storefront', w: (q) => q.range(7.5, 13.5), depth: (q) => q.range(16, 24), sign: true };
+  const K = { type: 'brick', w: (q) => q.range(13, 24), depth: (q) => q.range(20, 30), sign: true };
+  const W = { type: 'warehouse', w: (q) => q.range(16, 28), depth: (q) => q.range(22, 34), sign: true };
+
+  if (kind === 'commercial') return r.pick([S, S, S, V, F, S, V]);
+  if (kind === 'residential') return r.pick([V, V, V, F, V, F, S]);
+  if (kind === 'industrial') return r.pick([K, K, W, K, S, K]);
+  return r.pick([F, S, F, V, S, F]);
+}
+
+/* ------------------------------------------------------------- side wall -- */
+
+/**
+ * Corner buildings show a flank to the cross street; give it real windows so
+ * the intersection gaps do not read as blank slabs.
+ * dir = +1 for the local +X flank, -1 for the -X flank.
+ */
+function sideWall(B, THREE, r, o) {
+  const dir = o.dir;
+  if (!dir) return;
+  const w = o.w, depth = o.depth;
+  const yaw = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+  const m = new THREE.Matrix4().makeRotationY(yaw);
+  m.setPosition(dir * (w / 2 + 0.015), 0, -depth / 2);
+  const key = o.bodyKey === 'brick' ? 'brick' : 'stucco';
+  const col = key === 'brick' ? o.brick : mul(o.body, 0.95);
+  const s = TILE[key];
+  const nUp = o.floors ?? 3;
+  const gh = 3.3, fh = 3.3;
+  const rows = [];
+  const n = Math.max(2, Math.floor(depth / 4.2));
+  for (let f = 0; f < nUp; f++) {
+    const y0 = gh + f * fh + 0.8, y1 = gh + (f + 1) * fh - 0.55;
+    const cols = [];
+    for (let i = 0; i < n; i++) {
+      const cxw = -depth / 2 + depth * ((i + 0.5) / n);
+      cols.push({
+        x0: cxw - 0.48, x1: cxw + 0.48, kind: 'sash', depth: 0.20,
+        glass: o.glassFn(r), trim: o.trim, casingW: 0.10, sillOut: 0.07,
+        blind: r.bool(0.3) ? r.range(0.4, 0.8) : 0,
+      });
+    }
+    rows.push({ y0, y1, cols });
+  }
+  B.with(m, () => {
+    wall(B, {
+      key, x0: -depth / 2, x1: depth / 2, y0: 0, y1: gh + nUp * fh, z: 0,
+      col, s, rows,
+    });
+  });
+}
