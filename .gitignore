@@ -5,5 +5,8 @@ node_modules/
 
 # Screenshots are scratch by default — only the reviewed set in shots/final/ is
 # committed, so a critic always has the current four to compare against the bar.
+# shots/current/ is the per-piece set that progress.html renders beside the bar,
+# so it is tracked too — otherwise the progress page ships with broken images.
 shots/**/*.png
 !shots/final/*.png
+!shots/current/*.png
