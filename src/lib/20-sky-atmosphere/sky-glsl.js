@@ -24,7 +24,7 @@ uniform vec3  uDiscCol;       // sun disc radiance (HDR, drives bloom)
 uniform vec3  uHazeCol;       // marine-layer / cloud radiance
 uniform vec4  uGradient;      // x zenith->horizon exp, y band ceiling (sin el), z tight-glow exp, w azimuth exp
 uniform vec4  uGlow;          // x tight strength, y mie strength, z mie g, w hot-band floor
-uniform vec4  uSunShape;      // x cos(outer), y cos(inner), z disc visibility, w unused
+uniform vec4  uSunShape;      // x cos(outer), y cos(inner), z disc visibility, w below-horizon fade depth (sin el)
 uniform vec4  uHaze;          // x band strength, y band height, z cloud cover, w cloud scale
 uniform float uStars;
 uniform float uSkyTime;
@@ -138,9 +138,21 @@ vec3 skyRadiance(vec3 rawDir, float sunScale) {
   float disc = smoothstep(uSunShape.x, uSunShape.y, cg);
   col += uDiscCol * disc * uSunShape.z * sunScale;
 
-  // Below the horizon the dome becomes ground haze; this is what hides the disc
-  // once the sun has set and keeps the dusk skyline from glowing from beneath.
-  float below = smoothstep(0.0, -0.05, y);
+  // Below the horizon the dome becomes ground haze: this hides the disc once the
+  // sun has set and keeps the skyline from glowing from beneath.
+  //
+  // At twilight the falloff has to be SLOW. This function is also what the
+  // aerial-perspective pass converges distant geometry onto, and a street's
+  // vanishing point sits a few degrees BELOW eye level — with the old 3-degree
+  // cliff, every distant surface down the road resolved to flat ground colour
+  // and the sunset band died two degrees under the horizontal. That is what
+  // turned a twilight into grey milk at the one place in frame where it should
+  // be brightest. uSunShape.w fades it over ~11 degrees once the sun is down,
+  // which lets the warm band survive along the road while still extinguishing
+  // the dome long before anything renders under it. With the sun UP the fade
+  // stays tight (the band there is a bright sky, and letting it leak below the
+  // horizontal would wash out the far end of a daylight street).
+  float below = smoothstep(-0.075 * uSunShape.w, -uSunShape.w, y);
   col = mix(col, uGroundCol, below);
 
   return max(col, vec3(0.0));

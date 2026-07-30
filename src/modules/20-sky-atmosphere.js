@@ -71,7 +71,7 @@ function makeUniforms(THREE, p, sunDir) {
     uGlow: { value: new THREE.Vector4(p.tightStr, p.mieStr, p.mieG, p.bandFloor) },
     uSunShape: {
       value: new THREE.Vector4(
-        Math.cos(outerDeg * DEG), Math.cos(innerDeg * DEG), p.discVisible, 0,
+        Math.cos(outerDeg * DEG), Math.cos(innerDeg * DEG), p.discVisible, p.belowFade,
       ),
     },
     uHaze: { value: new THREE.Vector4(p.hazeStr, p.hazeH, p.cloudCover, p.cloudScale) },
@@ -124,7 +124,12 @@ function bakeEnvironment(ctx, uniforms) {
     uniforms: {
       ...uniforms,
       uEnvSunClamp: { value: 30.0 },
-      uEnvSaturation: { value: ctx.preset.sunElevation > 3 ? 0.74 : 0.88 },
+      // Daylight gets desaturated (see the note in EQUIRECT_FRAG: a pure blue sky
+      // IBL paints every shadow navy). Twilight gets the opposite treatment and
+      // keeps ALL of its chroma: at dusk the sky is the only thing lighting the
+      // upper storeys, and pulling the amber out of the environment is what
+      // leaves a street full of warm lamps standing under a colourless sky.
+      uEnvSaturation: { value: ctx.preset.sunElevation > 3 ? 0.74 : 1.06 },
     },
     vertexShader: EQUIRECT_VERT_GLSL,
     fragmentShader: EQUIRECT_FRAG_GLSL,
@@ -221,8 +226,11 @@ function buildLights(ctx, p) {
   S.fill = fill;
 
   // Average sky radiance over the dome, roughly: the zenith is a poor stand-in
-  // for skylight when a sunset band is doing most of the illuminating.
-  const avg = p.zenith.map((v, i) => 0.36 * v + 0.40 * p.horizon[i] + 0.24 * p.hot[i]);
+  // for skylight when a sunset band is doing most of the illuminating. Solid
+  // angle is concentrated near the horizon, and the twilight band now wraps most
+  // of the compass rather than sitting in a lobe around the sun, so `hot` earns
+  // close to the same weight as the zenith.
+  const avg = p.zenith.map((v, i) => 0.32 * v + 0.38 * p.horizon[i] + 0.30 * p.hot[i]);
   const peak = Math.max(avg[0], avg[1], avg[2], 1e-4);
 
   // A light's COLOUR must be a hue, not a radiance. Feeding raw dusk radiance
@@ -266,7 +274,9 @@ function buildFog(ctx, p) {
   const { THREE, scene, preset } = ctx;
   const f = preset.fog || {};
   const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
-  const c = mixc(p.horizon, p.hot, 0.35);
+  // Weighted toward `hot`: a flat fog colour stands in for the sky along mostly
+  // horizontal sightlines, and that is exactly where the warm band lives.
+  const c = mixc(p.horizon, p.hot, 0.45);
   const col = new THREE.Color().setRGB(c[0], c[1], c[2], THREE.LinearSRGBColorSpace);
   // Deliberately weak. The heavy lifting is the depth-fog post pass, which can
   // tint each pixel with the sky that is actually behind it; scene.fog is a

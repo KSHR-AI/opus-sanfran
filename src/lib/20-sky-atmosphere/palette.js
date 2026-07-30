@@ -85,19 +85,19 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const LOOKS = [
   {
     el: -9,
-    zenith: '#0d1730', horizon: '#232838', hot: '#48281a', ground: '#090b11',
-    glow: '#ff6420', haze: '#2e2c34',
+    zenith: '#0d1730', horizon: '#262834', hot: '#4b2614', ground: '#100c0d',
+    glow: '#ff6420', haze: '#3d2e2c',
     gradExp: 2.6, bandExp: 0.34, tightExp: 90, azExp: 1.0,
-    tightStr: 0.10, mieStr: 0.020, mieG: 0.86, bandFloor: 0.30,
+    tightStr: 0.10, mieStr: 0.020, mieG: 0.86, bandFloor: 0.68,
     disc: 0.0, hazeStr: 0.40, hazeH: 0.105, cloudCover: 0.10, cloudScale: 0.34,
     stars: 1.0,
   },
   {
     el: -1,
-    zenith: '#1a2848', horizon: '#4f4a54', hot: '#82502c', ground: '#101219',
-    glow: '#ff7c28', haze: '#6e563f',
+    zenith: '#1a2848', horizon: '#57484d', hot: '#8b5124', ground: '#1a1411',
+    glow: '#ff7c28', haze: '#7a5a3e',
     gradExp: 2.6, bandExp: 0.38, tightExp: 110, azExp: 1.0,
-    tightStr: 0.55, mieStr: 0.075, mieG: 0.86, bandFloor: 0.42,
+    tightStr: 0.55, mieStr: 0.075, mieG: 0.86, bandFloor: 0.78,
     disc: 2.0, hazeStr: 0.34, hazeH: 0.095, cloudCover: 0.12, cloudScale: 0.34,
     stars: 0.35,
   },
@@ -204,6 +204,13 @@ export function deriveSkyParams(preset) {
   const discHue = mixArr([1.0, 0.97, 0.92], [1.0, 0.52, 0.22], discWarm * 0.95);
   const discVisible = clamp((el + 1.2) / 3.0, 0, 1);
 
+  // How deep below the horizontal the dome fades to ground colour, in sin(el).
+  // Twilight needs a wide fade so the aerial-perspective pass can still find the
+  // sunset band along slightly-downhill sightlines (a street's vanishing point);
+  // with the sun up it stays tight so a bright horizon cannot leak under the
+  // horizontal and wash out the far end of the road. See sky-glsl `below`.
+  const belowFade = 0.05 + 0.15 * clamp((6 - el) / 9, 0, 1);
+
   return {
     exposure,
     elevation: el,
@@ -215,6 +222,7 @@ export function deriveSkyParams(preset) {
     glowHue,
     discCol: discHue.map((v) => v * look.disc),
     discVisible,
+    belowFade,
     gradExp: look.gradExp,
     bandExp: look.bandExp,
     tightExp: look.tightExp,
