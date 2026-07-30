@@ -148,7 +148,12 @@ function bakeEnvironment(ctx, uniforms) {
   // Dispose the host's placeholder before replacing it.
   const old = scene.environment;
   scene.environment = env.texture;
-  scene.environmentIntensity = Math.min(ctx.preset.environmentIntensity ?? 0.8, 1.15);
+  // Twilight presets were authored against a flat placeholder env; a real dusk
+  // sky is dim but strongly directional, and it is what puts the sunset back
+  // into a wet road. Give the low-sun cases more of it, cap the bright ones.
+  const pre = ctx.preset;
+  const nightBoost = pre.sunElevation < 3 ? 1.7 : 1.0;
+  scene.environmentIntensity = Math.min((pre.environmentIntensity ?? 0.8) * nightBoost, 1.15);
   if (old && old !== env.texture && typeof old.dispose === 'function') old.dispose();
 
   const oldBg = scene.background;
@@ -211,26 +216,34 @@ function buildLights(ctx, p) {
   const fill = raw <= 0.6 ? raw : 0.6 + (raw - 0.6) * 0.30;
   S.fill = fill;
 
-  const skyTint = new THREE.Color().setRGB(
-    Math.min(4, p.zenith[0]), Math.min(4, p.zenith[1]), Math.min(4, p.zenith[2]),
-    THREE.LinearSRGBColorSpace,
-  );
+  // Average sky radiance over the dome, roughly: the zenith is a poor stand-in
+  // for skylight when a sunset band is doing most of the illuminating.
+  const avg = p.zenith.map((v, i) => 0.36 * v + 0.40 * p.horizon[i] + 0.24 * p.hot[i]);
+  const peak = Math.max(avg[0], avg[1], avg[2], 1e-4);
+
+  // A light's COLOUR must be a hue, not a radiance. Feeding raw dusk radiance
+  // (~0.05) in as the colour silently multiplied the whole fill down by 20x and
+  // left the night street black; the magnitude belongs in the intensity, scaled
+  // by how bright the sky actually is (clamped so twilight still gets a floor).
+  const norm = avg.map((v) => v / peak);
+  const skyScale = Math.min(1.0, Math.max(0.30, peak));
+  const skyTint = new THREE.Color().setRGB(norm[0], norm[1], norm[2], THREE.LinearSRGBColorSpace);
+
   const gndTint = new THREE.Color(preset.groundColor);
-  const hemi = new THREE.HemisphereLight(skyTint, gndTint, fill * 0.55);
+  const hemi = new THREE.HemisphereLight(skyTint, gndTint, fill * 0.62 * skyScale);
   hemi.name = 'sky-fill';
   scene.add(hemi);
   S.hemi = hemi;
 
   // A whisper of flat ambient so the deepest shadows keep detail instead of
   // clipping to black — see reference 06's shadowed kerbs.
+  const hPeak = Math.max(p.horizon[0], p.horizon[1], p.horizon[2], 1e-4);
   const amb = new THREE.AmbientLight(
     new THREE.Color().setRGB(
-      Math.min(1, p.horizon[0] * 0.6 + 0.02),
-      Math.min(1, p.horizon[1] * 0.6 + 0.02),
-      Math.min(1, p.horizon[2] * 0.6 + 0.03),
+      p.horizon[0] / hPeak, p.horizon[1] / hPeak, p.horizon[2] / hPeak,
       THREE.LinearSRGBColorSpace,
     ),
-    fill * 0.15 + 0.02,
+    (fill * 0.16 + 0.03) * skyScale,
   );
   amb.name = 'sky-ambient';
   scene.add(amb);
@@ -258,7 +271,11 @@ function buildFog(ctx, p) {
 /* ------------------------------------------------------------------- post -- */
 
 /** Grade + fog + bloom settings, derived from the preset. */
-function postConfig(preset) {
+function postConfig(preset, params) {
+  const num = (key, fallback) => {
+    const v = params && params.get(key);
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback;
+  };
   const f = preset.fog || {};
   const density = f.density ?? 0.0006;
   const overcast = preset.overcast ?? 0;
@@ -282,6 +299,13 @@ function postConfig(preset) {
     marineStart: 70,
     marineFade: 190,
 
+    // Screen-space AO. Small radius, modest strength: this is contact grounding
+    // under cars, kerbs and awnings, not a decorative grey wash.
+    aoStrength: num('ao', 0.45 - (night ? 0.18 : 0) + overcast * 0.10),
+    aoRadius: 0.8,
+    aoBias: 0.05,
+    aoPower: 1.25,
+
     // bloom
     bloomThreshold: night ? 0.75 : 1.15,
     bloomKnee: 0.8,
@@ -290,11 +314,15 @@ function postConfig(preset) {
     bloomStrength: night ? 0.26 : (preset.sunElevation < 12 ? 0.20 : 0.11),
 
     // grade
-    saturation: 1.02 + (night ? 0.08 : 0.04) - overcast * 0.06,
+    // Knee is display-linear luminance, not sRGB: 0.022 is roughly sRGB #26, so
+    // this reaches the unlit asphalt and stops well short of the sky gradient.
+    shadowGain: night ? 1.20 : (overcast > 0.5 ? 0.22 : 0.30),
+    shadowKnee: night ? 0.022 : 0.020,
+    saturation: 1.02 + (night ? 0.02 : 0.04) - overcast * 0.06,
     contrast: 1.05 - overcast * 0.03,
     gain: 1.0,
     grain: 0.010,
-    lift: night ? [0.004, 0.006, 0.012] : (overcast > 0.5 ? [0.002, 0.003, 0.004] : [0.002, 0.003, 0.005]),
+    lift: night ? [0.0040, 0.0048, 0.0092] : (overcast > 0.5 ? [0.0022, 0.0026, 0.0032] : [0.0020, 0.0026, 0.0042]),
     vignette: night ? [0.58, 1.08, 0.80] : [0.64, 1.12, 0.86],
   };
 }
@@ -330,7 +358,7 @@ export function install(ctx) {
   // a half-assembled chain, and must not cost the rest of the city its sun.
   if (!ctx.params?.has('nopost')) {
     try {
-      S.post = createPost(ctx, uniforms, postConfig(preset));
+      S.post = createPost(ctx, uniforms, postConfig(preset, ctx.params));
       registry.set('render', S.post.render);
     } catch (err) {
       S.post = null;

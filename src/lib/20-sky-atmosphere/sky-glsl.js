@@ -22,7 +22,7 @@ uniform vec3  uGroundCol;     // below-horizon fill
 uniform vec3  uGlowCol;       // colour of the scattering glow around the sun
 uniform vec3  uDiscCol;       // sun disc radiance (HDR, drives bloom)
 uniform vec3  uHazeCol;       // marine-layer / cloud radiance
-uniform vec4  uGradient;      // x zenith->horizon exp, y hot-band exp, z tight-glow exp, w azimuth exp
+uniform vec4  uGradient;      // x zenith->horizon exp, y band ceiling (sin el), z tight-glow exp, w azimuth exp
 uniform vec4  uGlow;          // x tight strength, y mie strength, z mie g, w hot-band floor
 uniform vec4  uSunShape;      // x cos(outer), y cos(inner), z disc visibility, w unused
 uniform vec4  uHaze;          // x band strength, y band height, z cloud cover, w cloud scale
@@ -85,8 +85,12 @@ vec3 skyRadiance(vec3 rawDir, float sunScale) {
   float g = pow(1.0 - up, uGradient.x);
   vec3 col = mix(uZenith, uHorizon, g);
 
-  // The tight hot band that hugs the horizon on the sun's side.
-  float band = pow(1.0 - up, uGradient.y);
+  // The warm band along the horizon. A smoothstep with an explicit ceiling, not
+  // a power of (1-up): the reference dusk sky is unambiguously blue above about
+  // 18 degrees and unambiguously brown below 8, and a power curve cannot do
+  // both — it either leaks warmth into the zenith or never fully commits to
+  // brown at the bottom.
+  float band = pow(smoothstep(uGradient.y, 0.0, up), 1.35);
   col = mix(col, uHorizonHot, band * mix(uGlow.w, 1.0, azW));
 
   // Scattering around the sun: a tight core, a Mie halo, and a medium lobe.

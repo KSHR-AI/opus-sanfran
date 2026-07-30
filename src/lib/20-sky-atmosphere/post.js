@@ -39,9 +39,59 @@ uniform vec3 uCamPos;
 uniform vec4 uFogA;      // x aerial density, y aerial start, z marine density, w marine falloff
 uniform vec4 uFogB;      // x max aerial, y marine base height, z noise scale, w max marine
 uniform vec4 uFogC;      // x marine start distance, y marine fade length
+uniform vec4 uAO;        // x strength, y world radius, z bias, w falloff power
+uniform mat4 uProj;
+uniform vec2 uResolution;
 uniform float uFogTime;
 ${SKY_UNIFORMS_GLSL}
 ${SKY_FUNCS_GLSL}
+
+vec3 viewFromDepth(vec2 uv, float depth) {
+  vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 v = uProjInv * ndc;
+  return v.xyz / v.w;
+}
+
+// 12 points on a spiral, pushed into the hemisphere with increasing radius so
+// the near field is sampled densely and the far field still reaches.
+const vec3 AO_KERNEL[12] = vec3[12](
+  vec3( 0.5381, 0.1856, 0.4319), vec3(-0.1379, 0.2486, 0.4430),
+  vec3(-0.3371, 0.5679, 0.0057), vec3(-0.6999,-0.0451, 0.0019),
+  vec3( 0.0689,-0.1598, 0.8547), vec3( 0.0560, 0.0069, 0.1843),
+  vec3(-0.0146, 0.1402, 0.0762), vec3( 0.0100,-0.1924, 0.0344),
+  vec3(-0.3577,-0.5301, 0.4358), vec3(-0.3169, 0.1063, 0.0158),
+  vec3( 0.0103,-0.5869, 0.0046), vec3(-0.0897,-0.4940, 0.3287)
+);
+
+float ambientOcclusion(vec2 uv, float depth, vec3 P) {
+  // Normal from the depth gradient. Faceted at silhouettes, but the range check
+  // below throws away exactly the samples where that would show.
+  vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+  if (N.z < 0.0) N = -N;
+
+  float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.545) * 6.2831853;
+  float ca = cos(ang), sa = sin(ang);
+  vec3 rv = normalize(vec3(ca, sa, 0.35));
+  vec3 T = normalize(rv - N * dot(rv, N));
+  vec3 B = cross(N, T);
+  float radius = uAO.y;
+
+  float occ = 0.0;
+  for (int i = 0; i < 12; i++) {
+    vec3 k = AO_KERNEL[i];
+    vec3 sp = P + (T * k.x + B * k.y + N * k.z) * radius;
+    vec4 cl = uProj * vec4(sp, 1.0);
+    if (cl.w <= 0.0) continue;
+    vec2 suv = (cl.xy / cl.w) * 0.5 + 0.5;
+    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+    float sd = texture2D(tDepth, suv).x;
+    if (sd >= 0.9999995) continue;
+    float sz = viewFromDepth(suv, sd).z;
+    float range = smoothstep(0.0, 1.0, radius / max(abs(P.z - sz), 1e-3));
+    occ += step(sp.z + uAO.z, sz) * range;
+  }
+  return 1.0 - pow(occ / 12.0, uAO.w) * uAO.x;
+}
 
 void main() {
   vec4 src = texture2D(tDiffuse, vUv);
@@ -51,6 +101,7 @@ void main() {
   vec4 ndc = vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
   vec4 vpos = uProjInv * ndc;
   vpos /= vpos.w;
+  if (uAO.x > 0.001) src.rgb *= ambientOcclusion(vUv, d, vpos.xyz);
   vec3 world = (uCamToWorld * vec4(vpos.xyz, 1.0)).xyz;
   vec3 delta = world - uCamPos;
   float dist = length(delta);
@@ -163,6 +214,7 @@ uniform float uTime;
 uniform vec3 uLift;
 uniform vec4 uGrade;   // x saturation, y contrast, z grain, w gain
 uniform vec3 uVignette; // x inner, y outer, z darkness
+uniform vec2 uShadow;   // x shadow gain, y knee luminance
 
 vec3 acesFilm(vec3 color) {
   const mat3 IN = mat3(
@@ -197,10 +249,18 @@ void main() {
 
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, uGrade.x);
-  c = (c - 0.5) * uGrade.y + 0.5;
-  // Lift the toe so night shadows stay readable instead of clipping to zero,
-  // and tint what is left cool — reference 06's black is never neutral.
-  c += uLift * (1.0 - smoothstep(0.0, 0.32, l));
+
+  // Shadow gain. Raising exposure to open up a night street would take the sky
+  // with it, and the sky is already matched to the reference to within a few
+  // code values — so lift only what is below the knee and leave the gradient
+  // and the light sources exactly where they are.
+  c *= 1.0 + uShadow.x * (1.0 - smoothstep(0.0, uShadow.y, l));
+  // Contrast pivots about mid grey, which drives true black BELOW zero. Clamp
+  // before the toe lift or the lift is spent climbing back out of the negative
+  // and the frame clips to pure #000000 — reference 06's shadows are near-black
+  // but never empty.
+  c = max((c - 0.5) * uGrade.y + 0.5, vec3(0.0));
+  c += uLift * (1.0 - smoothstep(0.0, 0.30, l));
   c *= uGrade.w;
 
   float r = length((vUv - 0.5) * vec2(uAspect, 1.0));
@@ -267,6 +327,9 @@ export function createPost(ctx, skyUniforms, cfg) {
       uFogA: { value: new THREE.Vector4(cfg.aerialDensity, cfg.aerialStart, cfg.marineDensity, cfg.marineFalloff) },
       uFogB: { value: new THREE.Vector4(cfg.aerialMax, cfg.marineBase, cfg.marineNoiseScale, cfg.marineMax) },
       uFogC: { value: new THREE.Vector4(cfg.marineStart, cfg.marineFade, 0, 0) },
+      uAO: { value: new THREE.Vector4(cfg.aoStrength, cfg.aoRadius, cfg.aoBias, cfg.aoPower) },
+      uProj: { value: new THREE.Matrix4() },
+      uResolution: { value: new THREE.Vector2() },
       uFogTime: { value: 0 },
     },
     vertexShader: QUAD_VERT,
@@ -311,6 +374,7 @@ export function createPost(ctx, skyUniforms, cfg) {
       uLift: { value: new THREE.Vector3().fromArray(cfg.lift) },
       uGrade: { value: new THREE.Vector4(cfg.saturation, cfg.contrast, cfg.grain, cfg.gain) },
       uVignette: { value: new THREE.Vector3().fromArray(cfg.vignette) },
+      uShadow: { value: new THREE.Vector2(cfg.shadowGain, cfg.shadowKnee) },
     },
     vertexShader: QUAD_VERT, fragmentShader: COMPOSITE_FRAG, depthTest: false, depthWrite: false,
   });
@@ -396,6 +460,8 @@ export function createPost(ctx, skyUniforms, cfg) {
       const fu = fogMat.uniforms;
       fu.tDiffuse.value = state.sceneRT.texture;
       fu.uProjInv.value.copy(camera.projectionMatrixInverse);
+      fu.uProj.value.copy(camera.projectionMatrix);
+      fu.uResolution.value.set(state.w, state.h);
       fu.uCamToWorld.value.copy(camera.matrixWorld);
       fu.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
       fu.uFogTime.value = state.time;
