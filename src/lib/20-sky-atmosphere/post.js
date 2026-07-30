@@ -224,7 +224,7 @@ void main() {
 const BLOOM_MIPS = 5;
 
 export function createPost(ctx, skyUniforms, cfg) {
-  const { THREE, renderer, scene, camera } = ctx;
+  const { THREE, renderer } = ctx;
 
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   const state = {
@@ -364,7 +364,13 @@ export function createPost(ctx, skyUniforms, cfg) {
 
   const _size = new THREE.Vector2();
 
-  function render(_ctx, dt) {
+  function render(hostCtx, dt) {
+    // Read the live ctx rather than the one captured at install: a camera piece
+    // is entitled to swap ctx.camera, and the fog pass reconstructs world
+    // position from that camera's matrices — using a stale one would fog every
+    // pixel at the wrong distance.
+    const scene = (hostCtx && hostCtx.scene) || ctx.scene;
+    const camera = (hostCtx && hostCtx.camera) || ctx.camera;
     if (state.failed) {
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
