@@ -87,10 +87,12 @@ export class Props {
   /** Baked soft contact shadow: props read as *sitting on* the pavement even
    *  outside the sun's shadow cascade, which is where GTA gets its weight. */
   contact(x, z, y0, rx, rz, strength = 1) {
-    this.add(PLANE, 'decal', M(x, y0 + 0.014, z, -Math.PI / 2, 0, this.rng() * TAU, rx * 2, rz * 2, 1), {
+    // A lighter prop throws a tighter, weaker patch — the falloff texture does
+    // the rest, so scaling the quad is enough to vary the read.
+    const k = 2 * (0.72 + 0.28 * Math.max(0.1, Math.min(1, strength)));
+    this.add(PLANE, 'decal', M(x, y0 + 0.014, z, -Math.PI / 2, 0, this.rng() * TAU, rx * k, rz * k, 1), {
       color: 0xffffff, grime: 0, noise: 0,
     });
-    void strength;
   }
 
   /** Catenary-ish wire between two points. */
@@ -255,7 +257,7 @@ export class Props {
       { color: 0x1c1f20, grime: 0, noise: 0.05 });
     const lit = this.mood.lightLevel;
     this.add(PLANE, 'emit', M(x + side * 0.3, y0 + 3.25, z + face * 0.16, 0, face > 0 ? 0 : Math.PI, 0, 0.3, 0.3, 1),
-      { color: lit > 0.4 ? 0xe8801e : 0x4a3418, grime: 0, noise: 0 });
+      { color: lit > 0.4 ? 0xe8801e : 0x241c12, grime: 0, noise: 0 });
 
     // street-name blade at the arm tip, readable from the roadway
     const nm = this.art.streetNames[(r() * this.art.streetNames.length) | 0];
@@ -662,7 +664,7 @@ export class Props {
     for (let i = 0; i < n; i++) {
       const px = x + (r() - 0.5) * spreadX;
       const pz = z + (r() - 0.5) * spreadZ;
-      const s = 0.13 + r() * 0.22;
+      const s = 0.21 + r() * 0.32;      // a spread newspaper page is ~0.4 m
       const rect = cells[(r() * cells.length) | 0];
       this.add(PLANE, 'litter',
         M(px, y0 + 0.018 + r() * 0.006, pz, -Math.PI / 2 + (r() - 0.5) * 0.2, 0, r() * TAU, s, s * (0.7 + r() * 0.6), 1),
@@ -678,7 +680,7 @@ export class Props {
       const pz = z0 + (z1 - z0) * r();
       const px = x + (r() - 0.5) * 0.45;
       const y0 = yAt(px, pz);
-      const s = 0.1 + r() * 0.2;
+      const s = 0.14 + r() * 0.24;
       this.add(PLANE, 'litter',
         M(px, y0 + 0.017, pz, -Math.PI / 2, 0, r() * TAU, s, s, 1),
         { uvRect: cells[2], color: 0x6b6350, grime: 0.35, grimeH: 0.4, y0, noise: 0.22 });

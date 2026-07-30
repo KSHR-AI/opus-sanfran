@@ -325,6 +325,9 @@ function buildAll(ctx, terrain, noMask = false) {
   const P = new Props(B, rng, state.art, { lightLevel });
 
   const camZ = ctx.camera.position.z;
+  // heightAt/surfaceAt deliberately exclude the road crown, so anything lying
+  // ON the carriageway has to drop back onto it or it floats a few centimetres.
+  const crown = pick(terrain && terrain.crown, terrain && terrain.roadCrown) ?? 0;
   const gy = (x, z) => {
     const h = heightAt(x, z);
     return Number.isFinite(h) ? h : 0;
@@ -620,8 +623,24 @@ function buildAll(ctx, terrain, noMask = false) {
   }
 
   // ---- litter + gutter debris ---------------------------------------------
+  const hr = state.layout.trueRoadHalf || state.layout.roadHalf || 1;
+  const gyRoad = (x, z) => gy(x, z) - crown * Math.pow(Math.min(1, Math.abs(x) / hr), 2);
+
+  // Sparse scrap on the carriageway itself. Refs 01 and 02 both put a handful
+  // of wind-blown pieces on the asphalt in the near field, and on this camera
+  // that is the only ground-level detail that lands in the lower-centre frame.
+  for (let z = zNear; z > zFar; z -= 6.5) {
+    const near = z > -46;
+    if (!near && rng() < 0.7) continue;
+    for (let i = 0; i < (near ? 2 : 1); i++) {
+      const px = (rng() - 0.5) * 2 * Math.min(4.0, hr * 0.42);
+      const pz = z + (rng() - 0.5) * 7;
+      P.litter(px, pz, gyRoad(px, pz), 0.02, 0.02, 1);
+    }
+  }
+
   for (const side of SIDES) {
-    P.gutterDebris(curbX(side) - side * 0.35, zNear, zFar, gy, 220);
+    P.gutterDebris(curbX(side) - side * 0.35, zNear, zFar, gyRoad, 220);
     for (let z = zNear; z > zFar; z -= 13) {
       const x = side * (L.roadHalf + L.sidewalkW * 0.5);
       P.litter(x, z, gy(x, z), L.sidewalkW * 0.8, 9, 4);
@@ -655,6 +674,9 @@ function buildAll(ctx, terrain, noMask = false) {
     }
   }
 
+  if (ctx.params.has('spdebug')) {
+    console.log('[40-street-props] buckets', JSON.stringify(Object.fromEntries([...B.buckets].map(([k, v]) => [k, v.length]))));
+  }
   const meshes = B.build(state.mats, root, FLAGS);
 
   const ms = (performance.now() - t0).toFixed(0);
