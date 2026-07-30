@@ -157,16 +157,16 @@ export function asphaltCanvases(size, seed, wetness) {
   //  - asphalt is warm. Reference 07's wet road samples ~(138,113,100) and
   //    reference 04's ~(106,82,61). A neutral grey renders blue under a sky
   //    dome and instantly looks like untextured engine placeholder.
-  const base = 88 - wetness * 20;
+  const base = 76 - wetness * 15;
   const rough = new Float32Array(size * size);
   const height = new Float32Array(size * size);
 
   for (let k = 0; k < size * size; k++) {
     const f = fine[k], g = grain[k], b = blotch[k], m = meso[k];
-    let v = base + (b - 0.5) * 10 + (m - 0.5) * 9 + (g - 0.5) * 17 + (f - 0.5) * 40;
-    if (f > 0.79) v += (f - 0.79) * 210;             // exposed stone chips
+    let v = base + (b - 0.5) * 10 + (m - 0.5) * 9 + (g - 0.5) * 19 + (f - 0.5) * 54;
+    if (f > 0.77) v += (f - 0.77) * 250;             // exposed stone chips
     const o = k * 4;
-    d[o] = v * 1.07 + 4; d[o + 1] = v; d[o + 2] = v * 0.88 - 2;
+    d[o] = v * 1.045 + 2; d[o + 1] = v; d[o + 2] = v * 0.945 - 1;
     d[o + 3] = 255;
     rough[k] = 0.84 + (f - 0.5) * 0.20 + (b - 0.5) * 0.08;
     height[k] = f * 0.82 + g * 0.18;
@@ -201,13 +201,13 @@ export function asphaltCanvases(size, seed, wetness) {
   // --- crack sealant: the black tar snakes that make a road read as *used* ---
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (let i = 0; i < 26; i++) {
-    const w = 2 + rnd() * 5;
+  for (let i = 0; i < 34; i++) {
+    const w = 3 + rnd() * 7;
     const x = rnd() * size, y = rnd() * size;
     const ang = rnd() * Math.PI * 2;
     const len = size * (0.15 + rnd() * 0.7);
     for (const [ox, oy] of [[0, 0], [size, 0], [-size, 0], [0, size], [0, -size]]) {
-      ctx.strokeStyle = rgb(46, 44, 43, 0.8);
+      ctx.strokeStyle = rgb(24, 22, 22, 0.92);
       ctx.lineWidth = w;
       squiggle(ctx, mulberry(seed + i * 131), x + ox, y + oy, len, ang, 0.55);
     }

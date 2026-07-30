@@ -120,10 +120,10 @@ function buildMaterials(ctx, wet) {
     map: tex(asph.albedo, ASPHALT_M, true),
     roughnessMap: tex(asph.roughness, ASPHALT_M, false),
     normalMap: tex(asph.normal, ASPHALT_M, false),
-    normalScale: new THREE.Vector2(0.5 - wet * 0.33, 0.5 - wet * 0.33),
+    normalScale: new THREE.Vector2(0.30 - wet * 0.21, 0.30 - wet * 0.21),
     // A neutral road under a sky dome renders blue. Reference 07's wet asphalt
     // samples warm — (138,113,100) — so bias the whole material warm.
-    color: new THREE.Color(0xffe2cd),
+    color: new THREE.Color(0xfff4ea),
     roughness: 1, metalness: 0,
     envMapIntensity: 1,
   });
@@ -134,7 +134,7 @@ function buildMaterials(ctx, wet) {
     map: tex(conc.albedo, CONCRETE_M, true),
     roughnessMap: tex(conc.roughness, CONCRETE_M, false),
     normalMap: tex(conc.normal, CONCRETE_M, false),
-    normalScale: new THREE.Vector2(0.45 - wet * 0.2, 0.45 - wet * 0.2),
+    normalScale: new THREE.Vector2(0.34 - wet * 0.16, 0.34 - wet * 0.16),
     roughness: 1, metalness: 0,
     envMapIntensity: 1,
   });
@@ -181,7 +181,7 @@ function buildMaterials(ctx, wet) {
     map: tex(conc.albedo, CONCRETE_M * 0.5, true),
     roughnessMap: tex(conc.roughness, CONCRETE_M * 0.5, false),
     normalMap: tex(conc.normal, CONCRETE_M * 0.5, false),
-    normalScale: new THREE.Vector2(0.5, 0.5),
+    normalScale: new THREE.Vector2(0.28, 0.28),
     color: new THREE.Color(0x8d857a),
     roughness: 1, metalness: 0,
   });
@@ -271,9 +271,6 @@ function buildCurbsAndWalks(B, rng) {
       const sList = samples(span.s0, span.s1, Math.min(span.sStep, 6));
       for (const side of [-1, 1]) {
         const oCurb = side * hr;
-        // curb top face (a narrow lip) + sidewalk proper, overlapping slightly
-        strip(B.concrete, street, sList, [oCurb, oCurb + side * 0.30],
-          walkY, uvC, flat);
         strip(B.concrete, street, sList,
           side > 0 ? [hr + 0.24, hc] : [-hc, -(hr + 0.24)],
           walkY, uvC, nrm);
@@ -305,9 +302,10 @@ function buildCurbsAndWalks(B, rng) {
             (x, z) => F.heightAt(x, z) - 0.35,
             -side,
             (s, hi) => [s / CONCRETE_M, hi * 0.35]);
-          if (red) {
-            strip(B.curbRed, street, sub, [oCurb, oCurb + side * 0.30], walkY, uvC, flat);
-          }
+          // The kerb TOP goes in the same builder as its face. Emitting a grey
+          // top over the whole span and a red one over the painted sub-spans
+          // makes two coplanar surfaces, and the red loses the z-fight.
+          strip(target, street, sub, [oCurb, oCurb + side * 0.30], walkY, uvC, flat);
         }
       }
     }
@@ -420,18 +418,17 @@ function buildMarkings(B, rng) {
           paintStrip(B.paintWhite, street, a, b2, o + 0.28, 0.56, 2.4, 1.6);
           o += 1.35;
         }
-        // stop bar behind the crossing
+        // Stop bar, across the APPROACHING half only. On a north-south street
+        // the +x lanes head north and so approach from +z; on an east-west
+        // street the +z lanes head east and approach from -x. The side the bar
+        // belongs on therefore flips with the street's axis.
         const sb = at + dirSign * (c.halfRoad + 4.6);
         const half = hr - 0.4;
-        const oStart = dirSign > 0
-          ? (street.axis === 'z' ? -half : 0.2)
-          : 0.2;
-        // paint only across the approaching lanes (the half facing the stop bar)
-        const lo = dirSign > 0 ? 0.25 : -half;
-        const hi = dirSign > 0 ? half : -0.25;
+        const positiveHalf = street.axis === 'z' ? dirSign > 0 : dirSign < 0;
+        const lo = positiveHalf ? 0.25 : -half;
+        const hi = positiveHalf ? half : -0.25;
         paintStrip(B.paintWhite, street, sb - 0.22, sb + 0.22,
           (lo + hi) / 2, Math.abs(hi - lo), 2.4, 0.5);
-        void oStart;
       }
     }
   }
@@ -577,6 +574,27 @@ export function install(ctx) {
   group.name = 'terrain-streets';
   scene.add(group);
 
+  // 00-placeholder ships a flat 1200x1200 slab at y=0 plus a centre stripe. The
+  // real grid descends below y=0 one block north of the origin, so that slab
+  // OCCLUDES the whole receding street in every unskipped screenshot. This piece
+  // is the real ground, so it takes the ground over — via the registry handle
+  // the placeholder publishes, never by touching another module's file. The
+  // placeholder itself says to delete it once real pieces land; this only makes
+  // the screenshots honest until an integrator does.
+  ctx.registry.on('placeholder', (ph) => {
+    let hidden = 0;
+    if (ph && ph.ground) { ph.ground.visible = false; hidden++; }
+    for (const o of scene.children) {
+      if (!o.isMesh || o.geometry?.type !== 'PlaneGeometry') continue;
+      const q = o.geometry.parameters;
+      if (q && q.width < 1 && q.height > 100 && Math.abs(o.position.y) < 0.3) { o.visible = false; hidden++; }
+    }
+    if (hidden) {
+      console.warn(`[10-terrain-streets] hid ${hidden} placeholder ground mesh(es) — a flat y=0 slab `
+        + 'occludes the real street. Foundation should delete src/modules/00-placeholder.js.');
+    }
+  });
+
   const B = {
     asphalt: new Builder(true),
     concrete: new Builder(),
@@ -634,7 +652,7 @@ export function install(ctx) {
   refl.setPlane(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
 
   const wetOpts = { macroMap: mats.macroTex, macroScale: 1 / MACRO_M, wetness: wet };
-  makeWetSurface(mats.asphaltMat, refl.uniforms, { ...wetOpts, puddleDepth: 0.44, toneAmount: 0.17, polish: 0.16, blur: 0.012 });
+  makeWetSurface(mats.asphaltMat, refl.uniforms, { ...wetOpts, puddleDepth: 0.44, toneAmount: 0.22, polish: 0.16, blur: 0.012 });
   makeWetSurface(mats.concreteMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.62, puddleDepth: 0.18, toneAmount: 0.11, polish: 0.05, blur: 0.011, fresnelFloor: 0.025 });
   makeWetSurface(mats.lotMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.55, puddleDepth: 0.20, toneAmount: 0.13, polish: 0.05, blur: 0.012 });
   makeWetSurface(mats.trackBedMat, refl.uniforms, { ...wetOpts, wetness: wet * 0.75, puddleDepth: 0.22, toneAmount: 0.10, polish: 0.06, blur: 0.011 });

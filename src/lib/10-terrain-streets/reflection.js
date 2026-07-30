@@ -259,7 +259,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         {
           vec3 flatN = normalize( vNormal );
           float ndvG = saturate( dot( normal, normalize( vViewPosition ) ) );
-          normal = normalize( mix( flatN, normal, smoothstep( 0.03, 0.42, ndvG ) ) );
+          normal = normalize( mix( flatN, normal, smoothstep( 0.12, 0.82, ndvG ) ) );
         }
         #endif`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -286,7 +286,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
           float onScreen = step( -0.02, ruv.x ) * step( ruv.x, 1.02 )
                          * step( -0.02, ruv.y ) * step( ruv.y, 1.02 );
           float k = uReflStrength * valid * onScreen * fres
-                  * uWetness * ( 0.48 + 3.8 * wetPuddle );
+                  * uWetness * ( 0.56 + 3.8 * wetPuddle );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, refl, clamp( k, 0.0, 0.86 ) );
         }`);
   };
