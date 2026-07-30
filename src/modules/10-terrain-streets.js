@@ -147,7 +147,7 @@ function buildMaterials(ctx, wet) {
   const curbRedMat = new THREE.MeshStandardMaterial({
     map: tex(conc.albedo, CONCRETE_M, true),
     normalMap: tex(conc.normal, CONCRETE_M, false),
-    color: new THREE.Color(0x9c3529),
+    color: new THREE.Color(0xbf4a33),
     roughness: 0.72 - wet * 0.25, metalness: 0,
   });
   curbRedMat.name = 'curb-red';

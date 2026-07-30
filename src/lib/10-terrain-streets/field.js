@@ -44,17 +44,24 @@ export const SIDEWALK_W = 4.2;   // constant everywhere — the corner-arc geome
 export const CURB_H = 0.155;
 export const CROWN = 0.10;       // road crown, mesh-side only, NOT in heightAt
 
-/** Half-width of the roadway for the north-south street with index i. */
+/**
+ * Half-width of the roadway.
+ *
+ * 7.4 m is not arbitrary: it is the kerb line the rest of the city converged on
+ * (30-buildings puts its facade line at x = 8.9, 40-street-props reports the
+ * same layout), so a wider roadway would bury this piece's own kerbs and
+ * sidewalk behind the shopfronts. A 14.8 m roadway carrying cable-car track is
+ * also simply what Powell and Hyde actually measure.
+ */
 function halfRoadNS(i) {
-  if (i === 0) return 10.0;                 // the hero arterial (cable-car street)
-  if (i === -2 || i === 2) return 8.4;      // secondary arterials
-  return 6.6;                               // ordinary residential streets
+  if (i === 0) return 7.4;                  // the hero arterial (cable-car street)
+  if (i === -2 || i === 2) return 7.4;      // secondary arterials
+  return 6.2;                               // ordinary residential streets
 }
 /** Half-width of the roadway for the east-west street with index j. */
 function halfRoadEW(j) {
-  if (j === 0 || j === -4) return 8.4;
-  if (j === -7) return 8.4;
-  return 6.6;
+  if (j === 0 || j === -4 || j === -7) return 7.4;
+  return 6.2;
 }
 
 export const streetX = (i) => GX0 + i * SX;
