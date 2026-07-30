@@ -94,10 +94,10 @@ export function bayWindow(B, THREE, r, o) {
           if (front && gx1 - gx0 > 1.15) {
             const midGap = 0.20;
             const half = (gx1 - gx0 - midGap) / 2;
-            cols.push({ x0: gx0, x1: gx0 + half, kind: 'sash', depth: 0.17, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, muntin: r.bool(0.4) });
-            cols.push({ x0: gx0 + half + midGap, x1: gx1, kind: 'sash', depth: 0.17, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, muntin: r.bool(0.4) });
+            cols.push({ x0: gx0, x1: gx0 + half, kind: 'sash', depth: 0.30, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, muntin: r.bool(0.4) });
+            cols.push({ x0: gx0 + half + midGap, x1: gx1, kind: 'sash', depth: 0.30, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, muntin: r.bool(0.4) });
           } else {
-            cols.push({ x0: gx0, x1: gx1, kind: 'sash', depth: 0.17, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, blind: r.bool(0.16) ? r.range(0.45, 0.75) : 0 });
+            cols.push({ x0: gx0, x1: gx1, kind: 'sash', depth: 0.30, glass: glass(r), trim, casingW: 0.07, casingD: 0.035, sillOut: 0.06, split: 0.5, blind: r.bool(0.16) ? r.range(0.45, 0.75) : 0 });
           }
           rows.push({ y0: wy0, y1: wy1, cols });
         }
@@ -197,7 +197,7 @@ export function victorian(B, THREE, r, o) {
       rows.push({
         y0: wy0, y1: wy1,
         cols: [{
-          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.21,
+          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.30,
           glass: glass(r), trim, hood: lod === 0 && r.bool(0.6), muntin: r.bool(0.35),
           blind: r.bool(0.22) ? r.range(0.4, 0.8) : 0, blindCol: [0.36, 0.34, 0.30],
         }],
@@ -212,6 +212,7 @@ export function victorian(B, THREE, r, o) {
   // ---- roofline ----------------------------------------------------------
   cornice(B, {
     x0, x1, y: eave, col: trim, proj: 0.46, h: CORN, parapet: 0.44, depth: depth,
+    wallKey: bodyKey, wallCol: body, wallS: bodyS, wallY0: gh,
     parapetKey: bodyKey, parapetCol: body, parapetS: bodyS,
     bracketStep: 0.86, bracketH: 0.50,
   });
@@ -284,7 +285,7 @@ export function flats(B, THREE, r, o) {
         const ww = Math.min(0.98, (sx1 - sx0) / n - 0.62);
         if (ww < 0.5) continue;
         cols.push({
-          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.22,
+          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.31,
           glass: glass(r), trim, muntin: r.bool(0.25),
           blind: r.bool(0.24) ? r.range(0.4, 0.8) : 0,
         });
@@ -297,6 +298,7 @@ export function flats(B, THREE, r, o) {
   belt(B, { x0, x1, y: gh - 0.14, h: 0.18, proj: 0.11, col: mul(trim, 0.96) });
   cornice(B, {
     x0, x1, y: eave, col: trim, proj: 0.36, h: CORN, parapet: 0.55, depth,
+    wallKey: bodyKey, wallCol: body, wallS: bodyS, wallY0: gh,
     parapetKey: bodyKey, parapetCol: body, parapetS: bodyS,
     brackets: r.bool(0.5), dentils: false, bracketStep: 1.15, frieze: 0.4,
   });
@@ -391,7 +393,7 @@ export function storefront(B, THREE, r, o) {
         const ww = Math.min(1.00, (sx1 - sx0) / n - 0.68);
         if (ww < 0.5) continue;
         cols.push({
-          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.23,
+          x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'sash', depth: 0.32,
           glass: glass(r), trim, muntin: r.bool(0.3), hood: lod === 0 && r.bool(0.35),
           blind: r.bool(0.25) ? r.range(0.4, 0.85) : 0,
         });
@@ -403,6 +405,7 @@ export function storefront(B, THREE, r, o) {
 
   cornice(B, {
     x0, x1, y: eave, col: trim, proj: 0.42, h: CORN, parapet: 0.52, depth,
+    wallKey: bodyKey, wallCol: body, wallS: bodyS, wallY0: gh,
     parapetKey: bodyKey, parapetCol: body, parapetS: bodyS, bracketStep: 0.95,
   });
 
@@ -458,7 +461,7 @@ export function brickShop(B, THREE, r, o) {
     const ww = Math.min(1.5, w / nWin - 0.75);
     if (ww < 0.5) continue;
     wc.push({
-      x0: cxw - ww / 2, x1: cxw + ww / 2, kind: r.bool(0.2) ? 'grille' : 'store', depth: 0.22,
+      x0: cxw - ww / 2, x1: cxw + ww / 2, kind: r.bool(0.2) ? 'grille' : 'store', depth: 0.28,
       glass: glass(r), trim, bulkhead: 0, casingW: 0.10, sill: false,
     });
   }
@@ -517,7 +520,7 @@ export function warehouse(B, THREE, r, o) {
             const cxw = x0 + w * ((i + 0.5) / n);
             const ww = Math.min(2.0, w / n - 0.9);
             if (ww < 0.5) continue;
-            out.push({ x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'grille', depth: 0.20, trim, casingW: 0.08, sill: false });
+            out.push({ x0: cxw - ww / 2, x1: cxw + ww / 2, kind: 'grille', depth: 0.26, trim, casingW: 0.08, sill: false });
           }
           return out;
         })(),

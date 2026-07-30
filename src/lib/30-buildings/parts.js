@@ -43,6 +43,88 @@ const SPLASH_H = 2.0;
 /** Vertex-colour multiplier at the very bottom of that band. */
 const SPLASH_K = 0.78;
 
+/** Wall darkening from road splash at height y, for a wall whose base is wy0. */
+function splashK(y, wy0) {
+  return y >= wy0 + SPLASH_H
+    ? 1
+    : SPLASH_K + (1 - SPLASH_K) * Math.max(0, (y - wy0) / SPLASH_H);
+}
+
+/* -------------------------------------------------------- reveal shading -- */
+
+/**
+ * Baked occlusion for a punched opening. A 0.2-0.3 m recess is far below what
+ * a city-scale shadow map can resolve, and a strong sky/IBL fill would wash it
+ * out even if it could — so the light/dark rhythm that makes a facade read as
+ * holes cut into a wall rather than decals pasted on one has to be baked into
+ * vertex colour. These are the preset-independent ambient-occlusion terms and
+ * they are safe under any lighting.
+ */
+const AO = {
+  head: 0.30,        // soffit over the pane: sees almost no sky
+  jamb: 0.55,        // both sides, before any sun modifier
+  sillTop: 1.02,     // up-facing, sees the whole sky
+  sillUnder: 0.34,   // underside of the projecting sill
+  hoodUnder: 0.38,   // underside of a pediment / hood
+  glassHead: 0.30,   // head shadow falling across the top of the pane
+  contact: 0.44,     // wall directly under a sill, at its darkest
+};
+/**
+ * How far the head shadow reaches down a pane. This is a DISTANCE, not a
+ * fraction: a 0.30 m reveal under a 57-degree sun throws its soffit shadow
+ * 0.30*tan(57) = 0.46 m down the glass, and that drop is the same whether the
+ * pane below it is a 1.8 m sash or a 2.6 m shopfront. Expressing it as one
+ * fraction for every opening is what would be arbitrary — it would put a
+ * two-thirds-of-a-metre shadow on the storefronts.
+ *
+ * The fractional cap only bites on unusually short openings (clerestory strips,
+ * transom lights), where a full 0.46 m would swallow the whole pane.
+ */
+const HEAD_DROP = 0.46;
+const HEAD_MAX_F = 0.34;
+
+/** Height at which the head shadow ends, for a pane spanning py0..py1. */
+function headSplit(py0, py1) {
+  return py1 - Math.min((py1 - py0) * HEAD_MAX_F, HEAD_DROP);
+}
+
+/**
+ * Directional-sun modifier state, set once per build from the resolved preset.
+ * `d` is the world unit vector TOWARD the sun, `k` is 0..1 confidence that a
+ * hard sun-side highlight belongs in this frame at all — it collapses to 0 for
+ * a low sun or an overcast sky, so dusk and overcast never get a baked
+ * highlight pointing at a sun that is not there.
+ */
+let SUN = null;
+
+export function setSunBake(s) {
+  SUN = s && s.k > 0.01 && s.d ? { d: s.d, k: Math.min(1, s.k) } : null;
+}
+
+/**
+ * Per-jamb multipliers for the opening currently being emitted. Reads the
+ * builder's live transform, so a building on either side of the street gets the
+ * right answer with no plumbing. Returns the flat AO pair whenever the facade
+ * itself is turned away from the sun — a bright return on a shaded wall is a
+ * worse artefact than no return at all.
+ */
+function jambShade(B) {
+  if (!SUN) return [AO.jamb, AO.jamb];
+  const zx = B.localAxis(2);
+  const face = zx[0] * SUN.d[0] + zx[1] * SUN.d[1] + zx[2] * SUN.d[2];
+  if (face <= 0.06) return [AO.jamb, AO.jamb];
+  const xa = B.localAxis(0);
+  const sx = xa[0] * SUN.d[0] + xa[1] * SUN.d[1] + xa[2] * SUN.d[2];
+  // Fade in with how far off-normal the sun is: a sun square-on to the facade
+  // lights both jambs equally and neither should be picked out.
+  const t = SUN.k * Math.min(1, Math.abs(sx) / 0.22) * Math.min(1, face / 0.20);
+  if (t < 0.02) return [AO.jamb, AO.jamb];
+  const lit = AO.jamb + (1.25 - AO.jamb) * t;
+  const shade = AO.jamb + (0.25 - AO.jamb) * t;
+  // The jamb at x0 faces local +X, the one at x1 faces local -X.
+  return sx > 0 ? [lit, shade] : [shade, lit];
+}
+
 export function wall(B, o) {
   const { key, x0, x1, y0, y1 } = o;
   const z = o.z ?? 0, col = o.col, s = o.s ?? 1, uo = o.uo ?? 0, vo = o.vo ?? 0;
@@ -55,7 +137,7 @@ export function wall(B, o) {
   // things the eye uses to decide a facade is a real object rather than a
   // painted box. Graded through vertex colour so it costs no texture and no
   // extra draw call — only the quads that reach into the band are split.
-  const splash = (y) => (y >= yb ? 1 : SPLASH_K + (1 - SPLASH_K) * Math.max(0, (y - y0) / SPLASH_H));
+  const splash = (y) => splashK(y, y0);
 
   function strip(px0, py0, px1, py1) {
     if (py0 < yb - 1e-4 && py1 > yb + 1e-4) {     // straddles — split so the
@@ -87,7 +169,7 @@ export function wall(B, o) {
       const cx0 = Math.max(x0, c.x0), cx1 = Math.min(x1, c.x1);
       if (cx1 <= cx0) continue;
       if (cx0 > xc + 1e-4) strip(xc, ry0, cx0, ry1);
-      opening(B, { ...c, x0: cx0, x1: cx1, y0: ry0, y1: ry1, z, wallKey: key, wallCol: col, wallS: s, uo, vo });
+      opening(B, { ...c, x0: cx0, x1: cx1, y0: ry0, y1: ry1, z, wallKey: key, wallCol: col, wallS: s, uo, vo, wallY0: y0 });
       xc = cx1;
     }
     if (x1 > xc + 1e-4) strip(xc, ry0, x1, ry1);
@@ -114,20 +196,47 @@ export function opening(B, o) {
   const rc = o.revealCol || mul(o.wallCol, 0.94);
   const rs = o.wallS ?? 1;
 
-  // reveal: head, sill, two jambs, all facing into the hole
-  B.quad(rk, [x0, y1, z, x1, y1, z, x1, y1, zb, x0, y1, zb],
-    uvStrip(x0, x1, d, rs), mul(rc, 0.80));                      // head (down-facing)
-  B.quad(rk, [x1, y0, z, x0, y0, z, x0, y0, zb, x1, y0, zb],
-    uvStrip(x0, x1, d, rs), mul(rc, 1.10));                      // sill (up-facing)
-  B.quad(rk, [x0, y0, zb, x0, y0, z, x0, y1, z, x0, y1, zb],
-    uvStrip(y0, y1, d, rs), mul(rc, 0.90));                      // left jamb
-  B.quad(rk, [x1, y0, z, x1, y0, zb, x1, y1, zb, x1, y1, z],
-    uvStrip(y0, y1, d, rs), mul(rc, 1.02));                      // right jamb
+  // Reveal: head, sill, two jambs, all facing INTO the hole. Wound with
+  // quadBack because in this vertex order the front face points out of the
+  // recess — i.e. straight into the wall, where a FrontSide material culls it
+  // and the recess renders as nothing at all.
+  const [jL, jR] = jambShade(B);
+  B.quadBack(rk, [x0, y1, z, x1, y1, z, x1, y1, zb, x0, y1, zb],
+    uvStrip(x0, x1, d, rs), mul(rc, AO.head));                   // head (down-facing)
+  B.quadBack(rk, [x1, y0, z, x0, y0, z, x0, y0, zb, x1, y0, zb],
+    uvStrip(x0, x1, d, rs), mul(rc, AO.sillTop));                // sill (up-facing)
+  B.quadBack(rk, [x0, y0, zb, x0, y0, z, x0, y1, z, x0, y1, zb],
+    uvStrip(y0, y1, d, rs), mul(rc, jL));                        // left jamb (faces +X)
+  B.quadBack(rk, [x1, y0, z, x1, y0, zb, x1, y1, zb, x1, y1, z],
+    uvStrip(y0, y1, d, rs), mul(rc, jR));                        // right jamb (faces -X)
 
   const gc = o.glass || [0.055, 0.075, 0.098];
   // A window whose "glass" tint is bright is a lit interior at dusk — route it
   // to the unlit basic material so it actually glows instead of going black.
   const gk = (gc[0] + gc[1] + gc[2]) > 0.9 ? 'lit' : 'glass';
+
+  /**
+   * The pane, with the head soffit's shadow across its top. This is the loudest
+   * of the three depth cues on a real facade and it cannot be done with vertex
+   * colour alone: a dark pane's on-screen value is almost entirely reflection,
+   * which `color` does not touch. The shaded band therefore goes to a sibling
+   * material whose reflection is stripped out in the shader — an occluded pane
+   * can mirror neither the sky nor the sun. Measured against a black-surface
+   * reference, this lands within a couple of levels of the darkest value the
+   * renderer can produce at this scale, so there is nothing left to win here.
+   */
+  function pane(px0, py0, px1, py1, pz, col, tile) {
+    const hy = headSplit(py0, py1);
+    if (gk === 'lit') {
+      // Emissive interior: no reflection to kill, so plain darkening is right,
+      // and a shallower one — a lit room still spills light onto its own head.
+      B.rect(gk, px0, py0, px1, hy, pz, col, tile);
+      B.rect(gk, px0, hy, px1, py1, pz, mul(col, 0.62), tile);
+      return;
+    }
+    B.rect('glass', px0, py0, px1, hy, pz, col, tile);
+    B.rect('glassShade', px0, hy, px1, py1, pz, mul(col, AO.glassHead), tile);
+  }
 
   if (kind === 'garage') {
     // vo = -y0 pins texture v = 0 to the sill, so the rust-through band the
@@ -149,7 +258,9 @@ export function opening(B, o) {
   } else if (kind === 'blank') {
     B.rect(rk, x0, y0, x1, y1, zb, mul(rc, 0.55), rs, o.uo, o.vo);
   } else if (kind === 'grille') {
-    B.rect('glass', x0, y0, x1, y1, zb, [0.02, 0.022, 0.026], TILE.glass);
+    const ghy = headSplit(y0, y1);
+    B.rect('glass', x0, y0, x1, ghy, zb, [0.02, 0.022, 0.026], TILE.glass);
+    B.rect('glassShade', x0, ghy, x1, y1, zb, [0.012, 0.013, 0.016], TILE.glass);
     const n = Math.max(3, Math.round((x1 - x0) / 0.16));
     for (let i = 0; i <= n; i++) {
       const gx = x0 + (x1 - x0) * (i / n);
@@ -161,7 +272,17 @@ export function opening(B, o) {
     const tr = o.trim || [0.72, 0.70, 0.66];
     B.rect('trim', x0, y0, x1, y0 + bulk, zb + 0.045, mul(tr, 0.55), TILE.trim);
     B.box('trim', x0, y0 + bulk - 0.05, zb, x1, y0 + bulk + 0.02, zb + 0.09, mul(tr, 0.75), TILE.trim, 1 | 16);
-    B.rect(gk, x0, y0 + bulk, x1, y1, zb, gc, TILE.glass);
+    // Plate glass gets the head shadow plus a sky-to-street vertical grade:
+    // the top of a shopfront window mirrors bright sky, the bottom mirrors the
+    // dark road and the shop interior, and a single flat fill across two-plus
+    // metres of pane is one of the loudest procedural tells there is.
+    const gh0 = y0 + bulk, gh1 = headSplit(gh0, y1);
+    B.quad('glass',
+      [x0, gh0, zb, x1, gh0, zb, x1, gh1, zb, x0, gh1, zb],
+      [x0 / TILE.glass, gh0 / TILE.glass, x1 / TILE.glass, gh0 / TILE.glass,
+       x1 / TILE.glass, gh1 / TILE.glass, x0 / TILE.glass, gh1 / TILE.glass],
+      [...mul(gc, 0.62), ...mul(gc, 0.62), ...mul(gc, 1.30), ...mul(gc, 1.30)]);
+    B.rect('glassShade', x0, gh1, x1, y1, zb, mul(gc, AO.glassHead), TILE.glass);
     const bays = Math.max(1, Math.round((x1 - x0) / 1.35));
     for (let i = 1; i < bays; i++) {
       const mx = x0 + (x1 - x0) * (i / bays);
@@ -176,7 +297,7 @@ export function opening(B, o) {
     const tr = o.trim || [0.80, 0.78, 0.73];
     const inset = 0.045;
     // sash frame + meeting rail, sitting just in front of the glass
-    B.rect(gk, x0, y0, x1, y1, zb, gc, TILE.glass);
+    pane(x0, y0, x1, y1, zb, gc, TILE.glass);
     const midY = y0 + (y1 - y0) * (o.split ?? 0.52);
     B.box('trim', x0, midY - 0.045, zb + inset - 0.03, x1, midY + 0.045, zb + inset + 0.02, tr, TILE.trim, 1 | 16 | 32);
     B.box('trim', x0, y0, zb + inset - 0.03, x1, y0 + 0.055, zb + inset + 0.02, tr, TILE.trim, 1 | 16);
@@ -188,8 +309,16 @@ export function opening(B, o) {
       B.box('trim', mx - 0.022, midY, zb + inset - 0.02, mx + 0.022, y1, zb + inset + 0.01, tr, TILE.trim, 1 | 4 | 8);
     }
     if (o.blind) {
+      // A blind hangs from the head, which is exactly where the head shadow
+      // falls — so it gets the same two-band split as the glass behind it.
+      // Left whole it becomes a pale patch in the one place the facade most
+      // needs to be dark, and it cancels the cue this whole file is built on.
       const bh = y0 + (y1 - y0) * (o.blind);
-      B.rect('trim', x0 + 0.05, bh, x1 - 0.05, y1 - 0.02, zb + 0.012, o.blindCol || [0.30, 0.29, 0.26], TILE.trim);
+      const bc = o.blindCol || [0.30, 0.29, 0.26];
+      const hy = headSplit(y0, y1);
+      const bz = zb + 0.012;
+      if (bh < hy - 0.01) B.rect('trim', x0 + 0.05, bh, x1 - 0.05, hy, bz, bc, TILE.trim);
+      B.rect('trim', x0 + 0.05, Math.max(bh, hy), x1 - 0.05, y1 - 0.02, bz, mul(bc, AO.head), TILE.trim);
     }
   }
 
@@ -203,18 +332,53 @@ export function opening(B, o) {
     B.box('trim', x0 - t, y1, z, x1 + t, y1 + t, z + p, tc, TILE.trim, 1 | 16 | 32);
     if (o.sill !== false) {
       const sw = o.sillOut ?? 0.075;
-      B.box('trim', x0 - t - 0.04, y0 - 0.085, z, x1 + t + 0.04, y0, z + p + sw, mul(tc, 1.04), TILE.trim, 63);
+      const sx0 = x0 - t - 0.04, sx1 = x1 + t + 0.04, sy = y0 - 0.085;
+      // Everything but the -Y face at the lit value, then the underside on its
+      // own and much darker. A projecting sill that is the same value top and
+      // bottom is a plank floating on a wall, not a ledge attached to one.
+      B.box('trim', sx0, sy, z, sx1, y0, z + p + sw, mul(tc, 1.04), TILE.trim, 63 & ~32);
+      B.box('trim', sx0, sy, z, sx1, y0, z + p + sw, mul(tc, AO.sillUnder), TILE.trim, 32);
+      contactBand(B, o, sx0 - 0.05, sx1 + 0.05, sy, o.contactH ?? 0.15);
     } else {
       B.box('trim', x0 - t, y0 - t, z, x1 + t, y0, z + p, tc, TILE.trim, 1 | 16 | 32);
     }
     // pediment / hood over the head — Italianate signature
     if (o.hood) {
       const hw = o.hoodOut ?? 0.17;
-      B.box('trim', x0 - t - 0.07, y1 + t, z, x1 + t + 0.07, y1 + t + 0.13, z + p + hw, mul(tc, 1.02), TILE.trim, 63);
+      B.box('trim', x0 - t - 0.07, y1 + t, z, x1 + t + 0.07, y1 + t + 0.13, z + p + hw, mul(tc, 1.02), TILE.trim, 63 & ~32);
+      B.box('trim', x0 - t - 0.07, y1 + t, z, x1 + t + 0.07, y1 + t + 0.13, z + p + hw, mul(tc, AO.hoodUnder), TILE.trim, 32);
       B.box('trim', x0 - t - 0.02, y1 + t - 0.02, z + p, x0 + 0.02, y1 + t + 0.02, z + p + hw, mul(tc, 0.9), TILE.trim, 63);
       B.box('trim', x1 - 0.02, y1 + t - 0.02, z + p, x1 + t + 0.02, y1 + t + 0.02, z + p + hw, mul(tc, 0.9), TILE.trim, 63);
     }
   }
+}
+
+/**
+ * The shadow a ledge drops onto the wall directly beneath it. Emitted as a
+ * graded strip in the wall's own material and UV frame, a centimetre proud of
+ * the wall plane, so it reads as shading on the stucco rather than as a decal
+ * pasted over it — and it stays put under every light in the game, which a
+ * shadow map at this scale never would.
+ */
+function contactBand(B, o, bx0, bx1, byTop, h, k = AO.contact) {
+  const key = o.wallKey;
+  if (!key || !o.wallCol) return;
+  const wy0 = o.wallY0 ?? 0;
+  const byBot = byTop - h;
+  if (byBot < wy0 + 0.02) return;              // no wall left below the ledge
+  const s = o.wallS ?? 1;
+  const sx = Array.isArray(s) ? s[0] : s, sy = Array.isArray(s) ? s[1] : s;
+  const uo = o.uo ?? 0, vo = o.vo ?? 0;
+  const zc = (o.z ?? 0) + 0.012;
+  const c = o.wallCol;
+  const kb = splashK(byBot, wy0);
+  const kt = splashK(byTop, wy0) * k;
+  B.quad(key,
+    [bx0, byBot, zc, bx1, byBot, zc, bx1, byTop, zc, bx0, byTop, zc],
+    [(bx0 + uo) / sx, (byBot + vo) / sy, (bx1 + uo) / sx, (byBot + vo) / sy,
+     (bx1 + uo) / sx, (byTop + vo) / sy, (bx0 + uo) / sx, (byTop + vo) / sy],
+    [c[0] * kb, c[1] * kb, c[2] * kb, c[0] * kb, c[1] * kb, c[2] * kb,
+     c[0] * kt, c[1] * kt, c[2] * kt, c[0] * kt, c[1] * kt, c[2] * kt]);
 }
 
 function uvStrip(a0, a1, d, s) {
@@ -237,7 +401,17 @@ export function cornice(B, o) {
   const key = 'trim';
 
   // frieze band the brackets sit against
-  B.box(key, x0, y - (o.frieze ?? 0.55), z, x1, y, z + 0.07, mul(col, 0.96), TILE.trim, 1 | 16 | 32);
+  const fr = o.frieze ?? 0.55;
+  B.box(key, x0, y - fr, z, x1, y, z + 0.07, mul(col, 0.96), TILE.trim, 1 | 16 | 32);
+
+  // The cornice is the deepest ledge on the building and drops the largest
+  // shadow of anything on the facade. Softer and taller than a sill's, because
+  // it projects nearly half a metre.
+  if (o.wallKey && o.wallCol) {
+    contactBand(B, {
+      wallKey: o.wallKey, wallCol: o.wallCol, wallS: o.wallS, wallY0: o.wallY0 ?? 0, z,
+    }, x0, x1, y - fr, 0.38, 0.56);
+  }
 
   // brackets
   if (o.brackets !== false) {

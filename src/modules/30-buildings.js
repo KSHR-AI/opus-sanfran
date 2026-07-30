@@ -31,7 +31,7 @@ import {
   slatCanvas, awningCanvas, roofCanvas, curtainCanvas, signAtlasCanvas, paintCanvas,
   verticalSignCanvas, glassRoughCanvas, mottleCanvas, SIGN_COUNT, VSIGN_COUNT,
 } from '../lib/30-buildings/textures.js';
-import { TILE, wall, mul } from '../lib/30-buildings/parts.js';
+import { TILE, wall, mul, setSunBake } from '../lib/30-buildings/parts.js';
 import {
   victorian, flats, storefront, brickShop, warehouse, tower, fabric,
 } from '../lib/30-buildings/types.js';
@@ -256,6 +256,18 @@ function makeMaterials(THREE, renderer, nightMode) {
       roughnessMap: tex(cGlassR, false), roughness: 1.0,
       metalness: 0.0, envMapIntensity: 0.85,
     }),
+    // The band of pane under the head soffit. A dark window's on-screen value is
+    // almost entirely REFLECTION — sky in the indirect term, sun in the direct
+    // one — so darkening the albedo through vertex colour moves it barely at
+    // all. What is physically true of a pane the soffit occludes is that it can
+    // no longer mirror either of them, so this sibling material keeps the same
+    // shading model and deletes the specular. Being a real material rather than
+    // a painted-on constant, it stays correctly dark at dusk and correctly flat
+    // under overcast without a per-preset table.
+    glassShade: std({
+      roughnessMap: tex(cGlassR, false), roughness: 1.0,
+      metalness: 0.0, envMapIntensity: 0.85,
+    }),
     curtain: std({ map: tex(cCurtain), roughness: 0.36, metalness: 0.14, envMapIntensity: 1.2 }),
     sign: std({ map: tex(cSign), roughness: 0.58, metalness: 0.0 }),
     vsign: std({ map: tex(cVSign), roughness: 0.52, metalness: 0.0 }),
@@ -263,6 +275,22 @@ function makeMaterials(THREE, renderer, nightMode) {
   };
   m.sign.map.wrapS = m.sign.map.wrapT = THREE.ClampToEdgeWrapping;
   m.vsign.map.wrapS = m.vsign.map.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Strip the reflection off the occluded band of pane. Both terms have to go:
+  // the indirect one is the sky the soffit hides, and the direct one is the sun
+  // it hides — leave either in and the "shadow" reads as a slightly duller
+  // version of the same bright rectangle.
+  m.glassShade.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+reflectedLight.directSpecular *= 0.05;
+reflectedLight.indirectSpecular *= 0.05;`);
+  };
+  // three.js keys compiled programs on material *parameters*, and glassShade's
+  // are identical to glass's — without a distinct key the two could share one
+  // program and the shadow band would silently lose its shader edit.
+  m.glassShade.customProgramCacheKey = () => 'bld-glass-shade';
 
   // ---- world-scale grime -------------------------------------------------
   // Every albedo above tiles at 1.2-3.1 m, so any wear baked into it repeats at
@@ -361,6 +389,18 @@ function buildCity(ctx, terra) {
   const r = rng.fork('30-buildings');
   const nightMode = (preset?.sunElevation ?? 45) < 6;
   const facadeX = terra.facadeX;
+
+  // ---- directional term of the baked window-reveal shading -----------------
+  // The flat ambient-occlusion bake is safe everywhere, but the extra kick that
+  // blows out the sun-facing jamb and crushes the other only belongs in a frame
+  // that HAS a hard sun. Fade it out below ~25 degrees of elevation and kill it
+  // under overcast, so dusk and the overcast preset never get a baked highlight
+  // aimed at a sun that is not in the sky.
+  const elev = preset?.sunElevation ?? 45;
+  const hard = Math.min(1, Math.max(0, (elev - 8) / 17));
+  const k = hard * hard * (3 - 2 * hard) * (1 - (preset?.overcast ?? 0));
+  const sd = preset?.sunDirection;
+  setSunBake(k > 0.01 && sd ? { d: [sd.x, sd.y, sd.z], k } : null);
 
   const B = new Builder(THREE);
   const C = (hex, k = 1) => {
@@ -654,7 +694,7 @@ function sideWall(B, THREE, r, o) {
     for (let i = 0; i < n; i++) {
       const cxw = -depth / 2 + depth * ((i + 0.5) / n);
       cols.push({
-        x0: cxw - 0.48, x1: cxw + 0.48, kind: 'sash', depth: 0.20,
+        x0: cxw - 0.48, x1: cxw + 0.48, kind: 'sash', depth: 0.30,
         glass: o.glassFn(r), trim: o.trim, casingW: 0.10, sillOut: 0.07,
         blind: r.bool(0.3) ? r.range(0.4, 0.8) : 0,
       });

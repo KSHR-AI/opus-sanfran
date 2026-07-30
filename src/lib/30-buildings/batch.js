@@ -41,6 +41,19 @@ export class Builder {
     return b;
   }
 
+  /**
+   * World-space direction of a local basis axis under the current transform.
+   * i = 0 -> local +X, 1 -> +Y, 2 -> +Z. Used by the facade grammar to work out
+   * which side of an opening the sun is on without every caller having to plumb
+   * its own orientation down through six layers of options objects.
+   */
+  localAxis(i) {
+    const e = this._m.elements, o = i * 4;
+    const x = e[o], y = e[o + 1], z = e[o + 2];
+    const l = Math.hypot(x, y, z) || 1;
+    return [x / l, y / l, z / l];
+  }
+
   push(mat4) {
     this._stack.push(this._m.clone());
     this._m.multiply(mat4);
@@ -91,6 +104,20 @@ export class Builder {
     B.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     B.n += 4;
     return this;
+  }
+
+  /**
+   * Same quad, wound the other way round. Reverses points, UVs *and* per-corner
+   * colours together — reversing only the points mirrors the texture and, on a
+   * graded quad, puts the dark end at the wrong corner.
+   */
+  quadBack(key, p, uv, col) {
+    const rp = [p[9], p[10], p[11], p[6], p[7], p[8], p[3], p[4], p[5], p[0], p[1], p[2]];
+    const ruv = [uv[6], uv[7], uv[4], uv[5], uv[2], uv[3], uv[0], uv[1]];
+    const rc = col.length >= 12
+      ? [col[9], col[10], col[11], col[6], col[7], col[8], col[3], col[4], col[5], col[0], col[1], col[2]]
+      : col;
+    return this.quad(key, rp, ruv, rc);
   }
 
   /**
