@@ -1,0 +1,296 @@
+/**
+ * 10-terrain-streets / reflection.js
+ *
+ * A planar reflection pass that feeds a texture INTO the road's own PBR
+ * material, instead of being a mirror mesh of its own.
+ *
+ * Why it has to work this way: reference 07 is a wet road that mirrors the
+ * buildings and the burning wrecks, not just the sky. An environment map alone
+ * can never show you the car next to you. And it cannot be a screen-space pass
+ * either, because the composer belongs to 20-sky-atmosphere — so the reflection
+ * has to be mesh-side: render the world once from a mirrored camera into a
+ * render target, then let the asphalt shader mix that in behind a Fresnel term
+ * and the puddle mask.
+ *
+ * The plane is re-fitted to the road under the camera every frame (see
+ * `setPlane`), because San Francisco streets are not level — a fixed y=0 mirror
+ * would be wrong the moment you crest a hill. Fragments whose height strays too
+ * far from the fitted plane fade back to plain environment reflection.
+ *
+ * Maths for the mirrored camera and the oblique near-plane clip follows
+ * three's own Reflector.js (vendor/jsm/objects/Reflector.js).
+ */
+
+export class PlanarReflection {
+  constructor(THREE, renderer, scene, camera, opts = {}) {
+    this.THREE = THREE;
+    this.renderer = renderer;
+    this.scene = scene;
+    this.camera = camera;
+    this.clipBias = opts.clipBias ?? 0.008;
+    this.enabled = true;
+    /** Objects to hide while rendering the mirror (the road itself, water). */
+    this.hidden = opts.hidden || [];
+
+    const w = opts.width || 640;
+    const h = opts.height || 360;
+    this.target = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      samples: opts.samples ?? 0,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.target.texture.wrapS = THREE.ClampToEdgeWrapping;
+    this.target.texture.wrapT = THREE.ClampToEdgeWrapping;
+    this.target.texture.minFilter = THREE.LinearFilter;
+    this.target.texture.magFilter = THREE.LinearFilter;
+    this.target.texture.generateMipmaps = false;
+
+    this.virtualCamera = new THREE.PerspectiveCamera();
+
+    // These uniform objects are created ONCE and handed to every material that
+    // wants them. MeshStandardMaterial has no `.uniforms`, so anything created
+    // inside onBeforeCompile is unreachable afterwards — sharing the object is
+    // the only way the per-frame values actually reach the shader.
+    this.uniforms = {
+      tReflect: { value: this.target.texture },
+      uReflMatrix: { value: new THREE.Matrix4() },
+      uReflStrength: { value: 0 },
+      uPlaneOrigin: { value: new THREE.Vector3() },
+      uPlaneNormal: { value: new THREE.Vector3(0, 1, 0) },
+      uReflFade: { value: new THREE.Vector2(opts.fadeStart ?? 3.0, opts.fadeEnd ?? 11.0) },
+    };
+
+    // scratch
+    this._plane = new THREE.Plane();
+    this._normal = new THREE.Vector3(0, 1, 0);
+    this._origin = new THREE.Vector3();
+    this._rot = new THREE.Matrix4();
+    this._lookAt = new THREE.Vector3();
+    this._view = new THREE.Vector3();
+    this._target = new THREE.Vector3();
+    this._camPos = new THREE.Vector3();
+    this._clipPlane = new THREE.Vector4();
+    this._q = new THREE.Vector4();
+  }
+
+  /** Point + unit normal of the mirror plane, in world space. */
+  setPlane(origin, normal) {
+    this._origin.copy(origin);
+    this._normal.copy(normal).normalize();
+    this.uniforms.uPlaneOrigin.value.copy(this._origin);
+    this.uniforms.uPlaneNormal.value.copy(this._normal);
+  }
+
+  setSize(w, h) {
+    if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h);
+  }
+
+  render(strength = 1) {
+    const { renderer, scene, camera } = this;
+    if (!this.enabled || strength <= 0.001) {
+      this.uniforms.uReflStrength.value = 0;
+      return;
+    }
+    const normal = this._normal;
+    const origin = this._origin;
+
+    this._camPos.setFromMatrixPosition(camera.matrixWorld);
+    this._view.subVectors(origin, this._camPos);
+    if (this._view.dot(normal) > 0) {          // camera is under the road
+      this.uniforms.uReflStrength.value = 0;
+      return;
+    }
+    this._view.reflect(normal).negate().add(origin);
+
+    this._rot.extractRotation(camera.matrixWorld);
+    this._lookAt.set(0, 0, -1).applyMatrix4(this._rot).add(this._camPos);
+    this._target.subVectors(origin, this._lookAt).reflect(normal).negate().add(origin);
+
+    const vc = this.virtualCamera;
+    vc.position.copy(this._view);
+    vc.up.set(0, 1, 0).applyMatrix4(this._rot).reflect(normal);
+    vc.lookAt(this._target);
+    vc.near = camera.near;
+    vc.far = camera.far;
+    vc.updateMatrixWorld();
+    vc.projectionMatrix.copy(camera.projectionMatrix);
+
+    // world -> reflection-image uv. Built before the oblique hack below, which
+    // only rewrites the depth row and so leaves x/y projection untouched.
+    const m = this.uniforms.uReflMatrix.value;
+    m.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    m.multiply(vc.projectionMatrix);
+    m.multiply(vc.matrixWorldInverse);
+
+    // Oblique near plane, so nothing under the road leaks into its reflection.
+    this._plane.setFromNormalAndCoplanarPoint(normal, origin);
+    this._plane.applyMatrix4(vc.matrixWorldInverse);
+    const cp = this._clipPlane.set(this._plane.normal.x, this._plane.normal.y, this._plane.normal.z, this._plane.constant);
+    const pm = vc.projectionMatrix;
+    const q = this._q;
+    q.x = (Math.sign(cp.x) + pm.elements[8]) / pm.elements[0];
+    q.y = (Math.sign(cp.y) + pm.elements[9]) / pm.elements[5];
+    q.z = -1.0;
+    q.w = (1.0 + pm.elements[10]) / pm.elements[14];
+    cp.multiplyScalar(2.0 / cp.dot(q));
+    pm.elements[2] = cp.x;
+    pm.elements[6] = cp.y;
+    pm.elements[10] = cp.z + 1.0 - this.clipBias;
+    pm.elements[14] = cp.w;
+
+    // ---- render the mirrored view -------------------------------------------
+    const prevTarget = renderer.getRenderTarget();
+    const prevXr = renderer.xr.enabled;
+    const prevShadowAuto = renderer.shadowMap.autoUpdate;
+    const restore = [];
+    for (const o of this.hidden) { restore.push(o.visible); o.visible = false; }
+
+    renderer.xr.enabled = false;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setRenderTarget(this.target);
+    renderer.state.buffers.depth.setMask(true);
+    if (renderer.autoClear === false) renderer.clear();
+    try {
+      renderer.render(scene, vc);
+    } finally {
+      renderer.xr.enabled = prevXr;
+      renderer.shadowMap.autoUpdate = prevShadowAuto;
+      renderer.setRenderTarget(prevTarget);
+      for (let i = 0; i < this.hidden.length; i++) this.hidden[i].visible = restore[i];
+    }
+
+    this.uniforms.uReflStrength.value = strength;
+  }
+}
+
+/* ---------------------------------------------------------------- shaders -- */
+
+/**
+ * Turn a MeshStandardMaterial into wet road surface: large-scale tonal patches
+ * and puddles from a macro mask, and the planar reflection mixed in over the
+ * top with a Fresnel weight and a roughness-driven blur.
+ *
+ * Injection points matter. three only applies tone mapping when rendering to
+ * the canvas, never to a plain render target, so the reflection texture holds
+ * raw linear radiance — which means it must be mixed in BEFORE
+ * <tonemapping_fragment>, i.e. straight after <opaque_fragment>. Mixing after
+ * tone mapping would double-map it and blow the highlights out.
+ */
+export function makeWetSurface(material, uniforms, opts = {}) {
+  const shared = {
+    ...uniforms,
+    tMacro: { value: opts.macroMap || null },
+    uMacroScale: { value: opts.macroScale ?? 1 / 74 },
+    uWetness: { value: opts.wetness ?? 0 },
+    uPuddleDepth: { value: opts.puddleDepth ?? 0.45 },
+    uToneAmount: { value: opts.toneAmount ?? 0.30 },
+    uPolish: { value: opts.polish ?? 0.22 },
+    uBlur: { value: opts.blur ?? 0.012 },
+    uFresnelFloor: { value: opts.fresnelFloor ?? 0.035 },
+  };
+  material.userData.wetUniforms = shared;
+
+  material.onBeforeCompile = (shader) => {
+    for (const k in shared) shader.uniforms[k] = shared[k];
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        uniform mat4 uReflMatrix;
+        varying vec3 vWorldXYZ;
+        varying vec4 vReflUv;
+        #ifdef MIRAGE_ROAD_UV
+          attribute vec2 uv1;
+          varying vec2 vRoadUv;
+        #endif`)
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vec4 wxyz = modelMatrix * vec4( transformed, 1.0 );
+        vWorldXYZ = wxyz.xyz;
+        vReflUv = uReflMatrix * wxyz;
+        #ifdef MIRAGE_ROAD_UV
+          vRoadUv = uv1;
+        #endif`);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D tReflect;
+        uniform sampler2D tMacro;
+        uniform float uReflStrength;
+        uniform vec3 uPlaneOrigin;
+        uniform vec3 uPlaneNormal;
+        uniform vec2 uReflFade;
+        uniform float uMacroScale;
+        uniform float uWetness;
+        uniform float uPuddleDepth;
+        uniform float uToneAmount;
+        uniform float uPolish;
+        uniform float uBlur;
+        uniform float uFresnelFloor;
+        varying vec3 vWorldXYZ;
+        varying vec4 vReflUv;
+        #ifdef MIRAGE_ROAD_UV
+          varying vec2 vRoadUv;
+        #endif
+        float wetPuddle;
+        float lanePolish;`)
+      // Large-scale albedo variation FIRST: without 10-30m tonal regions a
+      // tiling detail texture reads as wallpaper no matter how good it is.
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        vec3 macroTex = texture2D( tMacro, vWorldXYZ.xz * uMacroScale ).rgb;
+        // uv1.x = nearness to a wheel path, uv1.y = nearness to the gutter.
+        // Water runs to the kerb and tyres polish two bands per lane; both are
+        // lane-space facts a world-space noise texture can never know.
+        float gutter = 0.0;
+        lanePolish = 0.0;
+        #ifdef MIRAGE_ROAD_UV
+          lanePolish = vRoadUv.x;
+          gutter = vRoadUv.y;
+        #endif
+        wetPuddle = clamp( macroTex.r * ( 0.60 + 0.55 * gutter ), 0.0, 1.0 ) * uWetness;
+        diffuseColor.rgb *= 1.0 - uToneAmount * ( 0.5 - macroTex.g ) * 2.0;
+        diffuseColor.rgb *= 1.0 - uPolish * ( 0.35 * macroTex.b + 0.65 * lanePolish );
+        diffuseColor.rgb *= 1.0 - uPuddleDepth * wetPuddle;`)
+      // Grazing angles plus a bright sky dome turn any normal map into moire
+      // ripples on a wet road — the surface stops reading as asphalt and starts
+      // reading as poured mercury. Fade the perturbation out as the view
+      // flattens, which is roughly what microfacet masking does anyway.
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        #ifndef FLAT_SHADED
+        {
+          vec3 flatN = normalize( vNormal );
+          float ndvG = saturate( dot( normal, normalize( vViewPosition ) ) );
+          normal = normalize( mix( flatN, normal, smoothstep( 0.03, 0.42, ndvG ) ) );
+        }
+        #endif`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor *= 1.0 - 0.16 * uWetness * macroTex.b - 0.30 * lanePolish;
+        roughnessFactor = mix( roughnessFactor, 0.10, wetPuddle );`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        if ( uReflStrength > 0.001 ) {
+          vec2 ruv = vReflUv.xy / max( 1e-5, vReflUv.w );
+          // let the surface normal ripple the mirror; puddles stay near-flat
+          ruv += normal.xy * 0.0055 * ( 1.0 - 0.85 * wetPuddle );
+          float blur = uBlur * roughnessFactor * ( 1.0 - 0.92 * wetPuddle ) + 0.0008;
+          vec3 refl =
+              texture2D( tReflect, ruv ).rgb * 0.44
+            + texture2D( tReflect, ruv + vec2( 0.0,  blur ) ).rgb * 0.19
+            + texture2D( tReflect, ruv + vec2( 0.0, -blur ) ).rgb * 0.19
+            + texture2D( tReflect, ruv + vec2(  blur * 0.35, 0.0 ) ).rgb * 0.09
+            + texture2D( tReflect, ruv + vec2( -blur * 0.35, 0.0 ) ).rgb * 0.09;
+          // Schlick against water's F0. A soaked road at 10 degrees grazing is
+          // still only ~35% mirror; anything more and asphalt reads as mercury.
+          float ndv = saturate( dot( normalize( normal ), normalize( vViewPosition ) ) );
+          float fres = uFresnelFloor + ( 1.0 - uFresnelFloor ) * pow( 1.0 - ndv, 5.0 );
+          float dev = abs( dot( vWorldXYZ - uPlaneOrigin, uPlaneNormal ) );
+          float valid = 1.0 - smoothstep( uReflFade.x, uReflFade.y, dev );
+          float onScreen = step( -0.02, ruv.x ) * step( ruv.x, 1.02 )
+                         * step( -0.02, ruv.y ) * step( ruv.y, 1.02 );
+          float k = uReflStrength * valid * onScreen * fres
+                  * uWetness * ( 0.48 + 3.8 * wetPuddle );
+          gl_FragColor.rgb = mix( gl_FragColor.rgb, refl, clamp( k, 0.0, 0.86 ) );
+        }`);
+  };
+  // Without this every wet material compiles its own program variant.
+  material.customProgramCacheKey = () => 'mirage-wet-surface-1';
+  return material;
+}
