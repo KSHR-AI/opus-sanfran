@@ -276,13 +276,13 @@ export function stoop(B, o) {
     for (let i = 0; i < steps; i++) {
       const zf = z0 + (steps - i) * run;
       B.box('trim', bx - cw / 2, base + i * rise, z0, bx + cw / 2, base + (i + 1) * rise + 0.40, zf,
-        mul(tc, 0.86), TILE.trim, 63);
+        mul(tc, 0.66), TILE.trim, 63);
     }
     // newel post at the bottom
     B.box('trim', bx - 0.095, base, z0 + steps * run - 0.02, bx + 0.095, base + 0.92, z0 + steps * run + 0.19,
-      mul(tc, 0.84), TILE.trim, 63);
+      mul(tc, 0.64), TILE.trim, 63);
     B.box('trim', bx - 0.125, base + 0.92, z0 + steps * run - 0.05, bx + 0.125, base + 1.02, z0 + steps * run + 0.22,
-      mul(tc, 0.95), TILE.trim, 63);
+      mul(tc, 0.74), TILE.trim, 63);
   }
 }
 

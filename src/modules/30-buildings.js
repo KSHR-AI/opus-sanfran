@@ -92,37 +92,63 @@ const FABRIC_TINT = [
 
 let group = null;
 let built = false;
-let ctxRef = null;
+let builtSource = null;
+let liveMats = null;
+/** Set once the synthetic fallback has been tried and failed — stop retrying. */
+let dead = false;
 
 export function install(ctx) {
-  ctxRef = ctx;
   const { scene, THREE, registry } = ctx;
 
   group = new THREE.Group();
   group.name = 'buildings';
   scene.add(group);
 
-  // ALL placement happens in here, so install order never matters.
+  // ALL placement happens in here, so install order never matters. If a
+  // synthetic city was already put up because terrain was late, tear it down
+  // and rebuild on the real ground — real terrain always wins.
   registry.on('terrain', (terrain) => {
+    if (built && builtSource !== 'synthetic') return;
+    if (built) teardown();
     try {
       buildCity(ctx, adaptTerrain(terrain));
     } catch (err) {
       console.error('[30-buildings] terrain-driven build failed, retrying synthetic', err);
-      try { buildCity(ctx, adaptTerrain(null)); } catch (e2) { console.error('[30-buildings]', e2); }
+      teardown();
+      try { buildCity(ctx, adaptTerrain(null)); } catch (e2) { dead = true; console.error('[30-buildings]', e2); }
     }
   });
 }
 
 export function update(ctx) {
-  // main.js finishes installing every module before the first frame, so if
-  // `terrain` is still absent here it is never coming.
-  if (built) return;
+  if (built || dead) return;
+  // main.js installs every module before the first frame, so an absent
+  // `terrain` here is almost certainly never coming — but give a module that
+  // publishes from an async tail a few frames of grace before guessing.
+  if (ctx.time.frame < 4) return;
   try {
     buildCity(ctx, adaptTerrain(null));
   } catch (err) {
-    built = true;
+    dead = true;
     console.error('[30-buildings] synthetic build failed', err);
   }
+}
+
+/** Drop every mesh, geometry and material this module put in the scene. */
+function teardown() {
+  for (const m of group.children.slice()) {
+    group.remove(m);
+    if (m.geometry) m.geometry.dispose();
+  }
+  if (liveMats) {
+    for (const mat of Object.values(liveMats)) {
+      for (const k of ['map', 'bumpMap', 'roughnessMap']) if (mat[k]) mat[k].dispose();
+      mat.dispose();
+    }
+    liveMats = null;
+  }
+  built = false;
+  builtSource = null;
 }
 
 /* -------------------------------------------------------- terrain adapter -- */
@@ -243,7 +269,6 @@ function makeMaterials(THREE, renderer, nightMode) {
 
 function buildCity(ctx, terra) {
   if (built) return;
-  built = true;
   const { THREE, renderer, preset, rng } = ctx;
   const t0 = performance.now();
   const r = rng.fork('30-buildings');
@@ -336,6 +361,13 @@ function buildCity(ctx, terra) {
 
   const boxes = [];
   const lastScheme = { 1: -1, '-1': -1 };
+  const lastBlade = { 1: -1, '-1': -1 };
+  function pickBlade(rr, side) {
+    let i = rr.int(0, VSIGN_COUNT - 1);
+    for (let k = 0; k < 4 && i === lastBlade[side]; k++) i = rr.int(0, VSIGN_COUNT - 1);
+    lastBlade[side] = i;
+    return i;
+  }
   function pickScheme(rr, side) {
     let i = rr.int(0, SCHEMES.length - 1);
     // never two neighbours from the same scheme, and rarely two pale ones
@@ -362,7 +394,7 @@ function buildCity(ctx, terra) {
           floors: pick.floors ? pick.floors(r) : undefined,
           sign: pick.sign ? r.int(0, SIGN_COUNT - 1) : undefined,
           blade: pick.type === 'storefront' && r.bool(0.28),
-          bladeCell: r.int(0, VSIGN_COUNT - 1),
+          bladeCell: pickBlade(r, side),
           bodyKey: pick.bodyKey,
           lod: 0,
           exposedSide: isFirst ? (side > 0 ? 1 : -1) : (isLast ? (side > 0 ? -1 : 1) : 0),
@@ -463,6 +495,7 @@ function buildCity(ctx, terra) {
 
   /* --- flush ------------------------------------------------------------- */
   const mats = makeMaterials(THREE, renderer, nightMode);
+  liveMats = mats;
   let meshes = 0;
   for (const key of B.keys()) {
     const geo = B.build(key);
@@ -475,6 +508,11 @@ function buildCity(ctx, terra) {
     group.add(mesh);
     meshes++;
   }
+
+  // Only now is the build committed: a throw above leaves nothing in the scene
+  // and lets the caller retry cleanly.
+  built = true;
+  builtSource = terra.source;
 
   ctx.registry.set('buildings', {
     group, boxes,

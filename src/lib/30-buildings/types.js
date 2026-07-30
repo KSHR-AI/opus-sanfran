@@ -169,7 +169,7 @@ export function victorian(B, THREE, r, o) {
       }],
     }],
   });
-  if (lod === 0) stoop(B, { cx: ecx, w: 1.45, top: stoopTop, base: o.stoopBase ?? 0, col: [0.46, 0.455, 0.44], railCol: trim });
+  if (lod === 0 && r.bool(0.6)) stoop(B, { cx: ecx, w: 1.45, top: stoopTop, base: o.stoopBase ?? 0, col: [0.46, 0.455, 0.44], railCol: trim });
 
   // ---- upper storeys: bay over the garage bay, sash windows beside --------
   const storeys = bands(gh, nUp, fh);
@@ -259,7 +259,7 @@ export function flats(B, THREE, r, o) {
       cols: [{ x0: ecx - 0.58, x1: ecx + 0.58, kind: 'door', depth: 0.55, door: accent, trim, casingW: 0.14, sill: false, hood: true }],
     }],
   });
-  if (lod === 0 && o.stoopBase !== undefined) {
+  if (lod === 0 && o.stoopBase !== undefined && r.bool(0.45)) {
     stoop(B, { cx: ecx, w: 1.35, top: 0.35, base: o.stoopBase, col: [0.46, 0.455, 0.44], railCol: trim });
   }
 
