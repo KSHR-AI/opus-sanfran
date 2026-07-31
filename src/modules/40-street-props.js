@@ -14,6 +14,15 @@
  * module reads all three (through generous key aliases) before it puts anything
  * down. If no terrain module has published by the first frame, a flat default
  * SF cross-section is used so the street is never empty.
+ *
+ * COLLISION: everything here that a body cannot walk through publishes its
+ * footprint as `solids` on the registry — see `solidCyl` / `solidBox` in
+ * buildAll. Until that existed this whole layer was scenery: you sprinted
+ * through poles, trees, meters and hydrants without so much as a deceleration.
+ * Making it solid forced the layout honest as well, because the usable pavement
+ * here is 1.5 m wide and furniture cannot be scattered across it — see
+ * `standX`, which keeps every solid in a band hugging the kerb and reserves a
+ * walkable lane against the building line.
  */
 import * as THREE from 'three';
 import { Batcher } from '../lib/40-street-props/batch.js';
@@ -43,6 +52,36 @@ const DEFAULT_LAYOUT = {
   zNear: 26,
   zFar: -250,
 };
+
+/**
+ * How wide each solid prop actually is at body height, in metres, read off the
+ * meshes in lib/40-street-props/props.js. These are the numbers published to
+ * the collision seam, so they are measurements, not guesses: a pole's widest
+ * cylinder is r 0.20, a streetlight's base is r 0.25, a hydrant with its
+ * side nozzles reaches 0.254, a parking meter's plinth is r 0.175. Anything
+ * listed short would let a body clip the mesh; anything listed long would put
+ * an invisible edge in the street.
+ */
+const POLE_R = 0.20;        // utilityPole: cyl(0.125, 0.20)
+const LAMP_R = 0.22;        // streetlight: cyl(0.20, 0.25) base collar
+const SIGNAL_R = 0.28;      // trafficSignal: cyl(0.26, 0.32) concrete plinth
+const HYDRANT_R = 0.25;     // hydrant: 0.17 offset + 0.084 nozzle
+const METER_R = 0.17;       // parkingMeter: cyl(0.145, 0.175) plinth
+const REGSIGN_R = 0.10;     // regulationSign: a 0.032 post; the plate is overhead
+const BIN_R = 0.34;         // trashCan: cyl(0.30, 0.32) + lid
+const PLANTER_R = 0.47;     // planter: cyl(0.44, 0.46) rim
+const TRUNK_R = 0.30;       // tree: rBot * 1.35 at the flare, per unit scale
+const NEWSBOX_HZ = 0.24;    // newsboxRow: 0.42 deep, across the walk
+const UBOX_HX = 0.35;       // utilityBox: d tops out at 0.70
+const UBOX_HZ = 0.73;       // utilityBox: w tops out at 1.45
+const MAIL_HX = 0.27;       // mailbox: 0.54 deep
+const MAIL_HZ = 0.31;       // mailbox: 0.62 wide
+const RACK_HX = 0.06;       // bikeRack: a 0.034 tube hoop, laid along the kerb
+const RACK_HZ = 0.44;
+const DUMP_HX = 0.65;       // dumpster: 1.3 deep
+const DUMP_HZ = 0.95;       // dumpster: 1.9 long
+const SHELTER_HX = 0.75;    // busShelter: 1.5 deep
+const SHELTER_HZ = 2.20;    // busShelter: 4.4 long
 
 const state = {
   root: null,
@@ -404,13 +443,9 @@ function buildAll(ctx, terrain, noMask = false) {
   const SIDES = [-1, 1];
   const { zNear, zFar } = L;
   // Every lateral offset below is derived from the resolved cross-section, so a
-  // 2.5 m SF sidewalk and a 4.5 m one both pack correctly.
-  const W = L.sidewalkW;
+  // 2.5 m SF sidewalk and a 4.5 m one both pack correctly — see standX().
   const outer = Math.min(L.walkOuter, L.facadeX);                          // wall / walk edge
   const curbX = (side) => side * L.roadHalf;
-  const furnX = (side) => side * (outer - Math.max(0.9, W * 0.72));        // curb furniture line
-  const treeX = (side) => side * (outer - Math.max(1.15, W * 0.5));
-  const backX = (side) => side * (outer - Math.min(0.6, W * 0.25));        // back of walk
   const faceX = (side) => side * L.facadeX;
 
   const crossings = L.crossings
@@ -420,15 +455,51 @@ function buildAll(ctx, terrain, noMask = false) {
 
   // Walkable spans with only the carriageway punched out — see walkRuns().
   const runs = walkRuns(zNear, zFar, crossings, 0.45);
-  // Curb-lip line for verticals. Outboard of the general furniture line so a
-  // meter or a sign post silhouettes against asphalt and sky instead of
-  // vanishing into a 1.5 m slot behind the parked cars.
-  const lipX = (side) => side * Math.min(outer - 0.3, (L.trueRoadHalf ?? L.roadHalf) + 0.32);
   // Ground furniture is gated on the terrain's own sidewalk test wherever one
   // exists: it is roadway-wins, so it already excludes the intersection AND it
   // keeps the corner returns, which a blanket z-pad throws away. `nearCross`
   // survives only as the no-terrain fallback.
   const walkOK = (x, z) => (insideWalk ? onWalk(x, z) : !nearCross(z, 2.2));
+
+  /* ------------------------------------------------ the furnishing zone -- */
+  /**
+   * Where solid furniture is allowed to stand, and why every offset below now
+   * goes through one function.
+   *
+   * This street's usable pavement is 1.5 m: kerb face at 7.4, building line at
+   * 8.9. A 0.68 m body has to get down it. Before this, poles stood at 8.64 —
+   * 0.26 m off the wall, mid-pavement — and meters, bins and news racks were
+   * scattered across the full width. That was survivable only because none of
+   * it was solid. It is solid now, so the layout has to be the real one: SF
+   * puts its furnishing zone AT THE KERB and keeps the through zone against the
+   * building line clear, which is exactly what `standX` enforces.
+   *
+   * `THROUGH` is the lane reserved at the wall. 0.92 m against a 0.68 m body is
+   * 0.12 m of slack each side after the 2 cm contact skin — tight, like the
+   * real thing, and walkable. `tools/playtest.mjs` audits it: it samples the
+   * whole frontage for a body-sized circle and fails if anything is standing
+   * in it.
+   */
+  const THROUGH = 0.92;
+  const kerbAbs = L.trueRoadHalf ?? L.roadHalf;
+  const zoneOuter = Math.max(kerbAbs + 0.25, Math.abs(outer) - THROUGH);
+  /** Stand a prop of half-width `rad` in the furnishing zone, hugging the kerb. */
+  const standX = (side, rad) => side * Math.min(kerbAbs + 0.30 + rad * 0.4, zoneOuter - rad);
+
+  /**
+   * Collision footprints for the furniture. One entry per prop that a body
+   * cannot walk through: `{x, z, r}` for a post, a trunk, a hydrant, a bin —
+   * anything round — and `{x, z, hx, hz}` for the boxy things. `y0`/`y1` is the
+   * band the prop occupies, so a kerbside cabinet does not stop a car roof and
+   * nothing here is solid to something flying over it.
+   *
+   * Awnings, blade signs, banners, catenary and every wire are NOT here: they
+   * are all overhead. Litter, gutter debris, bagged refuse and tree grates are
+   * not here either — you walk over those.
+   */
+  const solids = [];
+  const solidCyl = (x, z, y0, r, h) => { solids.push({ x, z, r, y0, y1: y0 + h }); };
+  const solidBox = (x, z, y0, hx, hz, h) => { solids.push({ x, z, hx, hz, y0, y1: y0 + h }); };
 
   // ---- utility poles FIRST: the wire net depends on an unbroken run, so poles
   //      get priority over every other sidewalk claim. Matched z on both sides
@@ -437,12 +508,14 @@ function buildAll(ctx, terrain, noMask = false) {
   const poleRuns = { '-1': [], 1: [] };
   for (let z = zNear - 8; z > zFar; z -= poleSpacing) {
     for (const side of SIDES) {
-      const x = backX(side) + side * 0.12;
-      const p = P.utilityPole(x, z, gy(x, z), side, {
+      const x = standX(side, POLE_R);
+      const y0 = gy(x, z);
+      const p = P.utilityPole(x, z, y0, side, {
         transformer: rng() < 0.4,
         arms: rng() < 0.8 ? 2 : 1,
       });
       slots.take(side, z, 1.5);
+      solidCyl(x, z, y0, POLE_R, 13);
       poleRuns[String(side)].push(p);
     }
   }
@@ -455,11 +528,12 @@ function buildAll(ctx, terrain, noMask = false) {
   for (const side of SIDES) {
     const phase = side < 0 ? 0 : lampSpacing * 0.5;
     for (let z = zNear - 5 - phase; z > zFar; z -= lampSpacing) {
-      const x = furnX(side);
+      const x = standX(side, LAMP_R);
       if (!walkOK(x, z)) continue;
       if (!slots.claim(side, z, 1.2)) continue;
       const y0 = gy(x, z);
       P.streetlight(x, z, y0, side, { reach: lampReach + rng() * 0.5 });
+      solidCyl(x, z, y0, LAMP_R, 9.5);
       if (rng() < 0.45) P.banner(x, z, y0, side);
     }
   }
@@ -539,12 +613,14 @@ function buildAll(ctx, terrain, noMask = false) {
           // A signal closer than this puts its mast arm above the frame and
           // leaves the head reading as a black rectangle floating in the sky.
           if (Math.abs(z - camZ) >= 10) {
-            const x = furnX(side) + side * 0.3;
-            P.trafficSignal(x, z, gy(x, z), side, end, {
+            const x = standX(side, SIGNAL_R);
+            const y0 = gy(x, z);
+            P.trafficSignal(x, z, y0, side, end, {
               active: ci === 0 ? (end > 0 ? 0 : 2) : 2,
               reach: Math.max(4.2, Math.min(9.5, L.trueRoadHalf * 0.86)),
             });
             slots.take(side, z, 2.2);
+            solidCyl(x, z, y0, SIGNAL_R, 6.5);
           }
         }
         cornerPacks.push({ c, ci, side, end });
@@ -558,23 +634,24 @@ function buildAll(ctx, terrain, noMask = false) {
   // on the corner nearest the camera only the first ~2 m stays inside the
   // frustum, so the pack has to hug the return rather than trail off toward
   // the lens. `lane` is the fraction of the walk depth, kerb -> wall.
+  // `lane` no longer spans the walk — it spans the furnishing zone, which is
+  // all the room a 1.5 m pavement has once the through zone is reserved. The
+  // ordering across the kerb survives; the spread is 0.2 m instead of 0.8.
   const packLayout = [
-    { d: 0.15, lane: 0.22, kind: 'sign' },
-    { d: 0.90, lane: 0.62, kind: 'news' },
-    { d: 1.70, lane: 0.24, kind: 'bin' },
-    { d: 2.35, lane: 0.88, kind: 'box' },
-    { d: 2.95, lane: 0.20, kind: 'hydrant' },
+    { d: 0.15, lane: 0.22, kind: 'sign', rad: REGSIGN_R },
+    { d: 0.90, lane: 0.62, kind: 'news', rad: NEWSBOX_HZ },
+    { d: 1.70, lane: 0.24, kind: 'bin', rad: BIN_R },
+    { d: 2.35, lane: 0.88, kind: 'box', rad: 0.5 },
+    { d: 2.95, lane: 0.20, kind: 'hydrant', rad: HYDRANT_R },
   ];
   for (const { c, ci, side, end } of cornerPacks) {
     const z0 = c.z + end * (c.half + 0.32);
-    const lipAbs = Math.abs(lipX(side));
-    const walkSpan = Math.max(0.55, Math.abs(outer) - lipAbs - 0.35);
     let packed = 0;
     for (const item of packLayout) {
       tally1('cornerPack', 'tried');
       const z = z0 + end * item.d;
       if (z > zNear || z < zFar) continue;
-      const x = side * (lipAbs + walkSpan * item.lane);
+      const x = standX(side, item.rad) - side * (1 - item.lane) * 0.20;
       if (!walkOK(x, z)) continue;
       tally1('cornerPack', 'walk');
       // No Slots gate across the pack — it is intentionally shoulder-to-shoulder
@@ -582,11 +659,23 @@ function buildAll(ctx, terrain, noMask = false) {
       tally1('cornerPack', 'slot');
       const y0 = gy(x, z);
       const ry = side < 0 ? Math.PI / 2 : -Math.PI / 2;
-      if (item.kind === 'sign') P.regulationSign(x, z, y0, ry, (ci + (end > 0 ? 1 : 2)) % 3);
-      else if (item.kind === 'news') P.newsboxRow(x, z, y0, ry, 3 + ((rng() * 2) | 0));
-      else if (item.kind === 'bin') P.trashCan(x, z, y0);
-      else if (item.kind === 'box') P.trashBags(x, z, y0, 2 + ((rng() * 2) | 0));
-      else P.hydrant(x, z, y0);
+      if (item.kind === 'sign') {
+        P.regulationSign(x, z, y0, ry, (ci + (end > 0 ? 1 : 2)) % 3);
+        solidCyl(x, z, y0, REGSIGN_R, 2.5);
+      } else if (item.kind === 'news') {
+        const n = 3 + ((rng() * 2) | 0);
+        P.newsboxRow(x, z, y0, ry, n);
+        solidBox(x, z, y0, NEWSBOX_HZ, (n - 1) * 0.25 + 0.22, 1.5);
+      } else if (item.kind === 'bin') {
+        P.trashCan(x, z, y0);
+        solidCyl(x, z, y0, BIN_R, 1.15);
+      } else if (item.kind === 'box') {
+        // bagged refuse: soft, ankle-to-knee, and you step over it
+        P.trashBags(x, z, y0, 2 + ((rng() * 2) | 0));
+      } else {
+        P.hydrant(x, z, y0);
+        solidCyl(x, z, y0, HYDRANT_R, 1.0);
+      }
       tally1('cornerPack', 'placed');
       packed++;
       recordZ('cornerPack', z);
@@ -608,7 +697,10 @@ function buildAll(ctx, terrain, noMask = false) {
         runLeft = 3 + ((rng() * 4) | 0);
       }
       tally1('tree', 'tried');
-      const x = treeX(side) + (rng() - 0.5) * 0.25;
+      // Sized for the biggest trunk the species table can grow (TRUNK_R * the
+      // largest scale), and jittered only INWARD, so no tree can lean its flare
+      // into the through zone.
+      const x = standX(side, TRUNK_R * 1.2) - side * rng() * 0.2;
       if (!walkOK(x, z)) continue;
       tally1('tree', 'walk');
       // 1.4 m, not 1.9: a tree well and the meter next to it share a kerb on
@@ -620,11 +712,15 @@ function buildAll(ctx, terrain, noMask = false) {
       recordZ('tree', z);
       const y0 = gy(x, z);
       P.treeWell(x, z, y0, rng() < 0.4);
+      const sc = treeScale * (0.9 + rng() * 0.28);
       tree(B, rng, {
         species: runSpecies, x, z, y0,
-        scale: treeScale * (0.9 + rng() * 0.28),
+        scale: sc,
         lean: 0.8,
       });
+      // The trunk, not the canopy: the canopy starts at 2.4 m and a body walks
+      // under it. The grate it stands in is flush and you walk over that.
+      solidCyl(x, z, y0, TRUNK_R * sc, 2.2);
       treeIdx++;
     }
   }
@@ -680,60 +776,85 @@ function buildAll(ctx, terrain, noMask = false) {
   // to a parking meter is a bad trade, and the meters are dense enough to
   // absorb the gaps.
   runFurniture('newsboxRow', 44, 20.0, 1.5,
-    (x, z, y, side) => P.newsboxRow(x, z, y, ry90(side), 3 + ((rng() * 2) | 0)),
-    (side) => lipX(side) + side * 0.55);
+    (x, z, y, side) => {
+      const n = 3 + ((rng() * 2) | 0);
+      P.newsboxRow(x, z, y, ry90(side), n);
+      solidBox(x, z, y, NEWSBOX_HZ, (n - 1) * 0.25 + 0.22, 1.5);
+    },
+    (side) => standX(side, NEWSBOX_HZ));
 
   runFurniture('utilityBox', 38, 26.0, 1.4,
-    (x, z, y, side) => (rng() < 0.5 ? P.utilityBox(x, z, y, ry90(side)) : P.mailbox(x, z, y, ry90(side))),
-    (side) => backX(side) - side * 0.3);
+    (x, z, y, side) => {
+      if (rng() < 0.5) { P.utilityBox(x, z, y, ry90(side)); solidBox(x, z, y, UBOX_HX, UBOX_HZ, 1.6); }
+      else { P.mailbox(x, z, y, ry90(side)); solidBox(x, z, y, MAIL_HX, MAIL_HZ, 1.45); }
+    },
+    (side) => standX(side, UBOX_HX));
 
   runFurniture('hydrant', 31, 13.0, 0.95,
-    (x, z, y) => P.hydrant(x, z, y),
-    (side) => lipX(side) + side * 0.18);
+    (x, z, y) => { P.hydrant(x, z, y); solidCyl(x, z, y, HYDRANT_R, 1.0); },
+    (side) => standX(side, HYDRANT_R));
 
   runFurniture('trashCan', 24, 8.5, 1.1,
-    (x, z, y) => P.trashCan(x, z, y),
-    (side) => lipX(side) + side * 0.34);
+    (x, z, y) => { P.trashCan(x, z, y); solidCyl(x, z, y, BIN_R, 1.15); },
+    (side) => standX(side, BIN_R));
 
   // Regulation posts — tow-away, street-cleaning, one-way. Tall, thin, and the
   // cheapest possible rhythm marker between the meters.
   runFurniture('regulationSign', 17.5, 4.2, 0.8,
-    (x, z, y, side) => P.regulationSign(x, z, y, ry90(side), Math.abs(z | 0) % 3),
-    (side) => lipX(side) + side * 0.06);
+    (x, z, y, side) => {
+      P.regulationSign(x, z, y, ry90(side), Math.abs(z | 0) % 3);
+      solidCyl(x, z, y, REGSIGN_R, 2.5);
+    },
+    (side) => standX(side, REGSIGN_R));
 
   // Parking meters last and densest: the metronome of an SF commercial block.
   // One per stall, at the kerb lip so the head clears the roofline of whatever
   // is parked at it rather than hiding behind the car.
   runFurniture('parkingMeter', 5.8, 1.5, 0.55,
-    (x, z, y, side) => P.parkingMeter(x, z, y, ry90(side)),
-    (side) => lipX(side) + side * (rng() - 0.5) * 0.06);
+    (x, z, y, side) => { P.parkingMeter(x, z, y, ry90(side)); solidCyl(x, z, y, METER_R, 1.75); },
+    (side) => standX(side, METER_R) + side * (rng() - 0.5) * 0.06);
 
-  // one Muni shelter, right side, close enough to read
+  // One Muni shelter, right side, close enough to read. It is 1.5 m deep and
+  // the pavement is 1.5 m wide, so it stands ON the kerb with its street face
+  // over the gutter — which is where a shelter sits on a narrow block anyway.
+  // It used to be centred at 9.3, a good half-metre INSIDE the building line.
   {
     const side = 1, z = -47;
-    const x = side * (L.roadHalf + 1.9);
-    if (slots.claim(side, z, 3.2)) P.busShelter(x, z, gy(x, z), side);
+    const x = standX(side, SHELTER_HX);
+    if (slots.claim(side, z, 3.2)) {
+      const y0 = gy(x, z);
+      P.busShelter(x, z, y0, side);
+      solidBox(x, z, y0, SHELTER_HX, SHELTER_HZ, 2.6);
+    }
   }
 
   // bike racks + planters
   for (const side of SIDES) {
     for (let z = zNear - (side < 0 ? 46 : 20); z > zFar; z -= 61) {
-      const x = furnX(side) + side * 0.4;
+      const useRack = rng() < 0.5;
+      const x = standX(side, useRack ? RACK_HX : PLANTER_R);
       if (nearCross(z, 3) || !slots.claim(side, z, 1.2)) continue;
-      if (rng() < 0.5) P.bikeRack(x, z, gy(x, z), side < 0 ? 0 : 0);
-      else P.planter(x, z, gy(x, z));
+      const y0 = gy(x, z);
+      // Racks run ALONG the kerb, not across it: an 0.84 m hoop broadside to
+      // the walk is a gate, and on 1.5 m of pavement it is a closed one.
+      if (useRack) { P.bikeRack(x, z, y0, ry90(side)); solidBox(x, z, y0, RACK_HX, RACK_HZ, 0.95); }
+      else { P.planter(x, z, y0); solidCyl(x, z, y0, PLANTER_R, 0.75); }
     }
   }
 
-  // dumpsters + bagged refuse, tucked against the building line
+  // dumpsters + bagged refuse. They used to be tucked against the building
+  // line, which on this cross-section meant a 1.3 m solid straddling a 1.5 m
+  // pavement — a wall you cannot get past with parked cars on the other side.
+  // At the kerb they read the same and the walk stays open behind them.
   for (const side of SIDES) {
     for (let k = 0; k < 2; k++) {
       const z = -16 - k * 63 - side * 9 - rng() * 8;
-      const x = backX(side) - side * 0.55;
+      const x = standX(side, DUMP_HX);
       if (nearCross(z, 4) || !slots.claim(side, z, 2.2)) continue;
       const y0 = gy(x, z);
       P.dumpster(x, z, y0, side < 0 ? Math.PI / 2 : -Math.PI / 2);
-      P.trashBags(x + side * -1.0, z + 2.4, gy(x, z + 2.4), 3 + ((rng() * 3) | 0));
+      solidBox(x, z, y0, DUMP_HX, DUMP_HZ, 1.5);
+      P.trashBags(x + side * 0.6, z + 2.4, gy(x, z + 2.4), 3 + ((rng() * 3) | 0));
       P.litter(x, z + 3.4, y0, 2.4, 3.0, 14);
     }
   }
@@ -799,8 +920,10 @@ function buildAll(ctx, terrain, noMask = false) {
   console.log(`[40-street-props] built from ${source}${polyCount ? ` (${polyCount} sidewalk polys)` : ''} — ` +
     `layout roadHalf=${L.roadHalf} trueRoadHalf=${L.trueRoadHalf} walkOuter=${L.walkOuter} sidewalkW=${L.sidewalkW} ` +
     `facadeX=${L.facadeX} clamped=${L.clamped} mask=${insideWalk ? 'on' : 'off'} (${rejected}/${tested} rejected) · ` +
-    `furnX=${furnX(1).toFixed(2)} treeX=${treeX(1).toFixed(2)} backX=${backX(1).toFixed(2)} · ` +
-    `${meshes.length} merged meshes, ${treeIdx} trees, ${state.lights.length} lamps lit · ${ms}ms`);
+    `kerb=${kerbAbs.toFixed(2)} furnishing zone ends ${zoneOuter.toFixed(2)} ` +
+    `(through lane ${THROUGH.toFixed(2)} m) · ` +
+    `${meshes.length} merged meshes, ${treeIdx} trees, ${state.lights.length} lamps lit, ` +
+    `${solids.length} solid props · ${ms}ms`);
   // placed/attempted per loop, plus how many landed in the stretch the camera
   // actually resolves. A loop reading `0 near` is the failure this piece kept
   // shipping silently: coded, counted, invisible.
@@ -815,6 +938,10 @@ function buildAll(ctx, terrain, noMask = false) {
   ctx.registry.set('street-props', {
     root, layout: L, lamps: state.lamps, lightLevel,
     materials: state.mats,
+    /* One footprint per solid prop, for whoever owns collision. See solidCyl /
+       solidBox above for what is in here and what deliberately is not. */
+    solids,
+    throughZone: { inner: zoneOuter, outer: Math.abs(outer), width: THROUGH },
   });
   state.built = true;
 }

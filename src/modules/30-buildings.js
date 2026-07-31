@@ -23,6 +23,13 @@
  * Everything is generated: facades are canvas-drawn tileable greys tinted per
  * building through vertex colours, so one stucco tile paints forty differently
  * coloured houses and the whole built edge is roughly a dozen draw calls.
+ *
+ * COLLISION: every generator loop publishes the world-space footprint of what
+ * it just drew, as `boxes` on the registry — see `footprint()` in buildCity.
+ * That list is the ONLY thing standing between the city and a player who walks
+ * through walls, so a loop that draws a mesh and pushes no box is a bug, not an
+ * omission. This module decides nothing about how collision behaves; it only
+ * says where the solids are.
  */
 
 import { Builder } from '../lib/30-buildings/batch.js';
@@ -487,6 +494,55 @@ function buildCity(ctx, terra) {
   }
 
   const boxes = [];
+
+  /**
+   * Publish the world-space footprint of something just built, so the collision
+   * seam can make it solid.
+   *
+   * Every loop below calls this. It used to be only the main-street loop, which
+   * meant the corner rows, the street continuing into the haze, the hillside
+   * carpet and the downtown towers were all meshes you could sprint straight
+   * through — a city that was solid for the first four blocks and scenery after
+   * that. The arguments are the LOCAL rect the type functions draw into
+   * (x0..x1 across the frontage, z0..z1 into the lot) plus the same yaw and
+   * origin handed to the Matrix4, so this cannot drift from the geometry the
+   * way a separately maintained table would.
+   *
+   * `y0`/`y1` are the vertical band, and they matter: the 210 hillside houses
+   * stand tens of metres above the roadway and a footprint with no height would
+   * wall off the road under each one.
+   */
+  function footprint(cx, cz, yaw, x0, z0, x1, z1, y0, y1) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    let mnx = Infinity, mnz = Infinity, mxx = -Infinity, mxz = -Infinity;
+    for (const lx of [x0, x1]) {
+      for (const lz of [z0, z1]) {
+        const wx = cx + lx * c + lz * s;          // makeRotationY, verbatim
+        const wz = cz - lx * s + lz * c;
+        if (wx < mnx) mnx = wx;
+        if (wx > mxx) mxx = wx;
+        if (wz < mnz) mnz = wz;
+        if (wz > mxz) mxz = wz;
+      }
+    }
+    const box = { min: [mnx, y0, mnz], max: [mxx, y1, mxz] };
+    // Everything on the grid is axis-aligned and min/max IS the footprint. The
+    // downtown towers are not: they sit at up to 14 degrees off the grid, and
+    // their bounding box overshoots the drawn shell by 5 m at a corner — enough
+    // to lay an invisible wall across the carriageway, which is exactly what it
+    // did at dusk before these fields existed. So a rotated shape also carries
+    // its true oriented rectangle, and whoever consumes this should prefer it.
+    if (Math.abs(s) > 1e-6 && Math.abs(c) > 1e-6) {      // not a right angle
+      const mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
+      box.yaw = yaw;
+      box.cx = cx + mx * c + mz * s;
+      box.cz = cz - mx * s + mz * c;
+      box.hx = Math.abs(x1 - x0) * 0.5;
+      box.hz = Math.abs(z1 - z0) * 0.5;
+    }
+    boxes.push(box);
+  }
+
   const lastScheme = { 1: -1, '-1': -1 };
   const lastBlade = { 1: -1, '-1': -1 };
   function pickBlade(rr, side) {
@@ -560,6 +616,7 @@ function buildCity(ctx, terra) {
         B.with(m, () => {
           if (r.bool(0.55)) victorian(B, THREE, r, o); else flats(B, THREE, r, o);
         });
+        footprint(wx, zFace, 0, -w / 2, -depth, w / 2, 0, baseY - 6, baseY + 14);
         x += side * (w + r.range(0.2, 0.5));
       }
     }
@@ -575,9 +632,12 @@ function buildCity(ctx, terra) {
       const zc = z - w / 2;
       const fx = side > 0 ? facadeX + r.range(0, 4) : -(facadeX + r.range(0, 4));
       const baseY = groundAt(fx, zc);
-      const m = new THREE.Matrix4().makeRotationY(side > 0 ? -Math.PI / 2 : Math.PI / 2);
+      const yaw = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      const m = new THREE.Matrix4().makeRotationY(yaw);
       m.setPosition(fx, baseY, zc);
       B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
+      // fabric() draws x -w/2..w/2, z -depth..0, y -3..h+0.35 (roof overhang 0.2)
+      footprint(fx, zc, yaw, -w / 2, -depth - 0.2, w / 2, 0.2, baseY - 3, baseY + h + 0.4);
       z -= w + r.range(1, 6);
     }
   }
@@ -591,9 +651,11 @@ function buildCity(ctx, terra) {
     const depth = r.range(10, 22);
     const h = r.range(7, 24);
     const baseY = groundAt(x, z);
-    const m = new THREE.Matrix4().makeRotationY(r.bool(0.5) ? 0 : Math.PI / 2);
+    const yaw = r.bool(0.5) ? 0 : Math.PI / 2;
+    const m = new THREE.Matrix4().makeRotationY(yaw);
     m.setPosition(x, baseY, z);
     B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
+    footprint(x, z, yaw, -w / 2, -depth - 0.2, w / 2, 0.2, baseY - 3, baseY + h + 0.4);
   }
 
   /* --- downtown, receding into the haze ---------------------------------- */
@@ -611,13 +673,20 @@ function buildCity(ctx, terra) {
   towers.push({ x: -36, z: -700, w: 52, d: 52, h: 178, taper: 0.80 });
   for (const tw of towers) {
     const baseY = groundAt(tw.x, tw.z);
-    const m = new THREE.Matrix4().makeRotationY(r.range(-0.25, 0.25));
+    const yaw = r.range(-0.25, 0.25);
+    const m = new THREE.Matrix4().makeRotationY(yaw);
     m.setPosition(tw.x, baseY, tw.z);
     B.with(m, () => tower(B, THREE, r, {
       w: tw.w, depth: tw.d, h: tw.h, taper: tw.taper ?? 0,
       setback: tw.taper ? 0 : (r.bool(0.4) ? 1 : 0),
       col: C(r.pick(TOWER_TINT)),
     }));
+    // The tapered one is centred in z; the rest run z -depth..0. These are the
+    // only footprints in the city that are off the grid, which is why
+    // footprint() bothers to carry an orientation at all.
+    const z0 = tw.taper ? -tw.d / 2 : -tw.d;
+    const z1 = tw.taper ? tw.d / 2 : 0;
+    footprint(tw.x, tw.z, yaw, -tw.w / 2, z0, tw.w / 2, z1, baseY - 2, baseY + tw.h + 6);
   }
 
   /* --- flush ------------------------------------------------------------- */
@@ -649,6 +718,7 @@ function buildCity(ctx, terra) {
   });
 
   console.log(`[30-buildings] ${meshes} meshes, ${B.triangles() | 0} tris, ` +
+    `${boxes.length} collision footprints, ` +
     `${(performance.now() - t0).toFixed(0)} ms, ground=${terra.source}`);
 }
 
