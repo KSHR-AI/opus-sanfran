@@ -24,7 +24,13 @@ import { Builder, strip, wall, rect, samples } from '../lib/10-terrain-streets/g
 import { PlanarReflection, makeWetSurface } from '../lib/10-terrain-streets/reflection.js';
 
 const PAINT_LIFT = 0.009;       // paint sits proud of the asphalt, as it does
-const ASPHALT_M = 11;           // metres covered by one asphalt texture tile
+// Metres covered by one asphalt texture tile. The roadway UV is world metres
+// and `tex()` scales by 1/repeatM, so this number is the tile — it used to be
+// applied TWICE (uv = x/11, repeat = 1/11), which put the tile at 121 m and
+// 8.5 texels/m. Everything the albedo canvas called "5 cm aggregate" was
+// landing on screen as 12 cm blobs, which is a large part of why the road read
+// as gravel. 24 m at 1024 px is 42.7 texels/m: a 4 cm tar line is 1.7 texels.
+const ASPHALT_M = 24;
 const DETAIL_M = 2.0;           // metres covered by one aggregate tile (~1.3 cm grain)
 const CONCRETE_M = F.SIDEWALK_W;
 const MACRO_M = 76;             // the low-frequency repave-tone / polish layer
@@ -36,19 +42,63 @@ let S = null;                   // module state, shared with update()
 
 const roadY = (x, z, o, hr) => F.heightAt(x, z) - F.CROWN * (o / hr) * (o / hr);
 
+/** Half-width of a polished wheel band, and the offset of its centre in a lane. */
+const WHEEL_OFF = 0.82, WHEEL_HALF = 0.62;
+/** Width of the dark grime band that collects against the kerb. */
+const GUTTER_W = 1.5;
+
 /**
  * Lane-space facts the world-space textures cannot know, packed into uv1:
- *   x = nearness to a wheel path (tyres polish two bands per lane)
- *   y = nearness to the gutter   (water runs downhill to the kerb and pools)
+ *   x = nearness to a wheel path (tyres polish two bands per lane, LIGHTER)
+ *   y = nearness to the gutter   (grime and water collect against the kerb)
+ *
+ * Both are things the reference plates show and no amount of noise can invent,
+ * because both are defined by where the KERB is, and a world-space texture has
+ * never heard of a kerb.
+ *
+ * The gutter is a BAND, not a ramp. It was `(|o| - halfRoad*0.52) / (halfRoad*
+ * 0.48)` — a gradient across nearly half the carriageway, which reads as the
+ * road being darker at the edges than in the middle, not as a gutter. Plate 07
+ * puts the dark strip inside about 1.5 m of the kerb face with the rest of the
+ * lane unaffected.
  */
 function roadUv(street, o) {
   let best = 9;
   for (const l of street.lanes) {
-    best = Math.min(best, Math.abs(Math.abs(o - l.offset) - 0.82));
+    best = Math.min(best, Math.abs(Math.abs(o - l.offset) - WHEEL_OFF));
   }
-  const t = Math.max(0, Math.min(1, 1 - best / 0.95));
-  const g = Math.max(0, Math.min(1, (Math.abs(o) - street.halfRoad * 0.52) / (street.halfRoad * 0.48)));
-  return [t * t * (3 - 2 * t), g * g];
+  const t = Math.max(0, Math.min(1, 1 - best / WHEEL_HALF));
+  const g = Math.max(0, Math.min(1, 1 - (street.halfRoad - Math.abs(o)) / GUTTER_W));
+  return [t * t * (3 - 2 * t), g * g * (3 - 2 * g)];
+}
+
+/**
+ * Across-street sample offsets for a roadway ribbon.
+ *
+ * uv1 is interpolated between vertices, so a band narrower than the sample
+ * step is smeared or missed entirely depending on where the samples land. The
+ * wheel bands are 1.24 m wide and the gutter is 1.5 m; a uniform 1.15 m step
+ * hit them by luck. Plant samples ON each band's centre and edges, and tight
+ * to the kerb, then fill the gaps.
+ */
+function roadOffsets(street) {
+  const hr = street.halfRoad;
+  const out = new Set([-hr - 0.2, hr + 0.2]);
+  for (let o = -hr; o <= hr + 1e-6; o += 1.15) out.add(Math.min(hr, o));
+  for (const side of [-1, 1]) {
+    for (const d of [0, GUTTER_W * 0.5, GUTTER_W]) out.add(side * (hr - d));
+    for (const l of street.lanes) {
+      for (const s of [-1, 1]) {
+        const c = l.offset + s * WHEEL_OFF;
+        if (Math.abs(c) > hr) continue;
+        for (const d of [-WHEEL_HALF, 0, WHEEL_HALF]) {
+          const v = c + d;
+          if (Math.abs(v) <= hr) out.add(v);
+        }
+      }
+    }
+  }
+  return [...out].sort((a, b) => a - b);
 }
 
 /** Where paint lives on a given street, in metres from the centreline. */
@@ -109,14 +159,19 @@ function buildMaterials(ctx, wet) {
     return t;
   };
 
-  const asph = T.asphaltCanvases(1024, seed, wet);
+  const asph = T.asphaltCanvases(1024, seed, wet, ASPHALT_M);
   const conc = T.concreteCanvases(512, seed + 100, wet, CONCRETE_M, 3);
   const grnd = T.groundCanvases(512, seed + 200);
-  const macroTex = tex(T.macroMaskCanvas(512, seed + 300, MACRO_M, PUDDLE_M), MACRO_M, false);
-  // Sampled at DETAIL_M in the wet shader, at a grazing angle — this is the one
-  // texture that actually needs every anisotropic tap the card will give.
-  const grainTex = tex(T.asphaltDetailCanvas(512, seed + 700, DETAIL_M), DETAIL_M, false,
-    Math.min(16, renderer.capabilities.getMaxAnisotropy()));
+  const macroTex = tex(T.macroMaskCanvas(1024, seed + 300, MACRO_M, PUDDLE_M), MACRO_M, false);
+  // Anisotropy 2, and that is a fix, not a saving. Anisotropic filtering exists
+  // to stop the mip chain averaging a texture away along the compressed axis,
+  // which on a grazing ground plane is exactly the mid-distance road — so on
+  // the one texture that is nothing but pixel-scale grain it is a machine for
+  // keeping sandpaper alive at 40 m. Measured on onfoot-day: dropping this from
+  // 16 to 1 took mid-field |Laplacian| from 25.5 to 11.1 and changed nothing
+  // visible in the near field. Two taps keeps the very shallowest angles from
+  // going to mush without buying the grain back.
+  const grainTex = tex(T.asphaltDetailCanvas(512, seed + 700, DETAIL_M), DETAIL_M, false, 2);
   const paintTex = new THREE.CanvasTexture(T.paintCanvas(256, seed + 400, 0.34));
   paintTex.wrapS = paintTex.wrapT = THREE.RepeatWrapping;
   paintTex.colorSpace = THREE.SRGBColorSpace;
@@ -128,10 +183,13 @@ function buildMaterials(ctx, wet) {
     normalMap: tex(asph.normal, ASPHALT_M, false),
     normalScale: new THREE.Vector2(0.30 - wet * 0.21, 0.30 - wet * 0.21),
     // A neutral road under a sky dome renders blue, so the material carries a
-    // warm bias — but only as a TINT. Reference 01's sunlit asphalt is luma 47
-    // and reference 07's wet asphalt is 70 against a 137 sidewalk; a colour
-    // multiplier anywhere near white leaves the road no dark floor to sit on.
-    color: new THREE.Color(0xf3e8dc),
+    // warm bias — but a WHISPER of one. This was 0xf3e8dc (R/B 1.105) on top of
+    // a texture already at R/B 1.88, and the sky module's 1.19x saturation
+    // grade turned that combined 2.08 into a rendered R-B of 92 against plate
+    // 01's 30, with blue crushed almost to zero. Bitumen is near-neutral dark
+    // grey; the plates look warm because the LIGHT is warm, and warmth put in
+    // twice is how a road becomes a dirt track.
+    color: new THREE.Color(0xf2f0ed),
     roughness: 1, metalness: 0,
     envMapIntensity: 1,
   });
@@ -190,7 +248,12 @@ function buildMaterials(ctx, wet) {
     roughnessMap: tex(conc.roughness, CONCRETE_M * 0.5, false),
     normalMap: tex(conc.normal, CONCRETE_M * 0.5, false),
     normalScale: new THREE.Vector2(0.28, 0.28),
-    color: new THREE.Color(0x8d857a),
+    // The cable-car bed is the second-biggest single surface on the hero street
+    // and it was a warm tan (R-B 19), which put a bright sand-coloured runway
+    // down the middle of every on-foot frame. SF's track slots are set in grey
+    // concrete; it also has no business being lighter than the sidewalk it is
+    // measured against.
+    color: new THREE.Color(0x7d7c79),
     roughness: 1, metalness: 0,
   });
   trackBedMat.name = 'cablecar-bed';
@@ -225,23 +288,43 @@ function buildRoads(B, M) {
     const n = F.normalAt(x, z);
     return [n.x, n.y, n.z];
   };
-  const uvA = (x, z) => [x / ASPHALT_M, z / ASPHALT_M];
+  // World metres. The texture's own `repeat` turns this into tile coordinates —
+  // dividing here as well is what silently put the asphalt tile at 121 m.
+  const uvA = (x, z) => [x, z];
 
   // --- roadway ribbons -------------------------------------------------------
   // North-south streets run through unbroken (so they own the intersection
   // squares); east-west streets stop short at every crossing. The union is the
   // whole road network with no coplanar overlap anywhere.
+  // Kerb-anchored lane features only exist where there IS a kerb. NS streets
+  // own the intersection squares, so their gutter band would otherwise paint a
+  // dark stripe straight across every crossing mouth, where the kerb line stops
+  // and the crossing street opens out. Fade it over the last 3 m of approach.
+  const uv1NS = (s) => (x, z, sv, o) => {
+    const uv = roadUv(s, o);
+    const ew = F.roadNetwork.nearestEW(z);
+    const d = Math.abs(z - ew.line) - ew.halfRoad;
+    uv[1] *= Math.max(0, Math.min(1, d / 3));
+    return uv;
+  };
+  const uv1EW = (s) => (x, z, sv, o) => {
+    const uv = roadUv(s, o);
+    const ns = F.roadNetwork.nearestNS(x);
+    const d = Math.abs(x - ns.line) - ns.halfRoad;
+    uv[1] *= Math.max(0, Math.min(1, d / 3));
+    return uv;
+  };
+
   for (const s of F.streetsNS) {
     const hr = s.halfRoad;
-    const oList = samples(-hr - 0.2, hr + 0.2, 1.15);
+    const oList = roadOffsets(s);
     const sList = samples(F.streetZ(F.J_MIN) - 30, F.streetZ(F.J_MAX) + 30, 4.8);
     strip(B.asphalt, s, sList, oList,
-      (x, z, o) => roadY(x, z, o, hr), uvA, nrm,
-      (x, z, sv, o) => roadUv(s, o));
+      (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1NS(s));
   }
   for (const s of F.streetsEW) {
     const hr = s.halfRoad;
-    const oList = samples(-hr - 0.2, hr + 0.2, 1.15);
+    const oList = roadOffsets(s);
     for (let i = F.I_MIN; i <= F.I_MAX; i++) {
       const here = F.roadNetwork.nearestNS(F.streetX(i));
       const prev = i > F.I_MIN ? F.roadNetwork.nearestNS(F.streetX(i - 1)) : null;
@@ -251,14 +334,12 @@ function buildRoads(B, M) {
       const w1 = F.streetX(i) - here.halfRoad;
       if (w1 > w0) {
         strip(B.asphalt, s, samples(w0, w1, 5.2), oList,
-          (x, z, o) => roadY(x, z, o, hr), uvA, nrm,
-          (x, z, sv, o) => roadUv(s, o));
+          (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1EW(s));
       }
       if (!next) {
         const e0 = F.streetX(i) + here.halfRoad;
         strip(B.asphalt, s, samples(e0, e0 + 60, 6), oList,
-          (x, z, o) => roadY(x, z, o, hr), uvA, nrm,
-          (x, z, sv, o) => roadUv(s, o));
+          (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1EW(s));
       }
     }
   }
@@ -588,7 +669,21 @@ export function install(ctx) {
     // is the floor no amount of texture work can get under, and it decides
     // whether the value gap is an albedo problem or a lighting one.
     if (dbg.has('blackroad')) { mats.asphaltMat.map = null; mats.asphaltMat.color.setHex(0x000000); }
+    // ?ts=greyroad — a PERFECTLY neutral albedo at roughly the road's own
+    // luminance. Whatever R-B this measures is the light plus the grade, not
+    // the material, and it is the floor the asphalt tint has to be chosen
+    // against. Measuring the tint against a white surface instead is what
+    // hides the real amplifier: the grade's S-curve runs per channel, so at
+    // road luminance it roughly squares a chroma ratio that is harmless at
+    // wall luminance.
+    if (dbg.has('greyroad')) { mats.asphaltMat.map = null; mats.asphaltMat.color.setHex(0x3a3a3a); }
     if (dbg.has('flatrough')) { mats.asphaltMat.roughnessMap = null; mats.asphaltMat.roughness = 1; }
+    // ?ts=noaniso — anisotropic filtering exists to STOP the mip chain from
+    // averaging a texture away along the compressed axis, which on a grazing
+    // ground plane is exactly the mid-distance road. It is the right call for a
+    // lane line and the wrong one for grain: it is what lets per-texel noise
+    // survive to 40 m and read as sandpaper. This flag measures how much.
+    if (dbg.has('noaniso')) { mats.grainTex.anisotropy = 1; mats.grainTex.needsUpdate = true; }
   }
   const group = new THREE.Group();
   group.name = 'terrain-streets';
@@ -682,10 +777,15 @@ export function install(ctx) {
   // `sheen` is the mirror weight OUTSIDE a pool and has to stay near nothing —
   // it was 0.56, which is what smeared a structureless white wash over the whole
   // roadway; the reflected content belongs to the pools (`poolMirror`).
-  const GRAIN_AMT = 1.0;
+  const GRAIN_AMT = dbg.has('nograin') ? 0 : 0.60;
   if (!dbg.has('nowet')) makeWetSurface(mats.asphaltMat, refl.uniforms, {
-    ...wetOpts, puddleDepth: 0.44, toneAmount: 0.13, polish: 0.16, blur: 0.012,
-    grainAmount: GRAIN_AMT, grainFade: [30, 85], sheen: 0.10, poolMirror: 4.6,
+    ...wetOpts, puddleDepth: 0.44, toneAmount: 0.30, polish: 0.17, gutter: 0.32,
+    blur: 0.012,
+    // [3, 26] m, not [30, 85]. See the note in the shader: this ramp is the
+    // only thing that makes near-field grain and mid-field grain different
+    // numbers, and it has to live inside the distance where a real road stops
+    // resolving individual stones.
+    grainAmount: GRAIN_AMT, grainFade: [3, 34], sheen: 0.10, poolMirror: 4.6,
   });
   // Kerb, sidewalk, block pad and track bed: same rule, slightly more forgiving.
   // No grain — that is gated to the roadway by MIRAGE_ROAD_UV anyway, and

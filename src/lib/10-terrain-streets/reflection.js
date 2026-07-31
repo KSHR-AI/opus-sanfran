@@ -194,6 +194,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
     uPuddleDepth: { value: opts.puddleDepth ?? 0.45 },
     uToneAmount: { value: opts.toneAmount ?? 0.30 },
     uPolish: { value: opts.polish ?? 0.22 },
+    uGutter: { value: opts.gutter ?? 0 },
     uBlur: { value: opts.blur ?? 0.012 },
     uFresnelFloor: { value: opts.fresnelFloor ?? 0.035 },
     uPoolMirror: { value: opts.poolMirror ?? 4.6 },
@@ -240,6 +241,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         uniform float uPuddleDepth;
         uniform float uToneAmount;
         uniform float uPolish;
+        uniform float uGutter;
         uniform float uBlur;
         uniform float uFresnelFloor;
         uniform float uPoolMirror;
@@ -251,6 +253,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         #endif
         float wetPuddle;
         float lanePolish;
+        float gutter;
         float aggregate;`)
       // Large-scale albedo variation FIRST: without 10-30m tonal regions a
       // tiling detail texture reads as wallpaper no matter how good it is.
@@ -259,7 +262,7 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         // uv1.x = nearness to a wheel path, uv1.y = nearness to the gutter.
         // Water runs to the kerb and tyres polish two bands per lane; both are
         // lane-space facts a world-space noise texture can never know.
-        float gutter = 0.0;
+        gutter = 0.0;
         lanePolish = 0.0;
         #ifdef MIRAGE_ROAD_UV
           lanePolish = vRoadUv.x;
@@ -278,6 +281,13 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         aggregate = 0.0;
         #ifdef MIRAGE_ROAD_UV
           if ( uGrainAmt > 0.0001 ) {
+            // The distance ramp is the whole point of this layer. It ran
+            // [30, 85] m, which is to say it was off everywhere the "sandpaper
+            // at range" complaint was about: measured, our grain fell 37.2 ->
+            // 25.5 near-to-mid where plate 01 falls 22.6 -> 12.6. Grain is a
+            // near-field phenomenon — a real road stops resolving individual
+            // stones within a car length or two — so the ramp belongs in the
+            // first ten metres, not the last fifty.
             float gFade = 1.0 - smoothstep( uGrainFade.x, uGrainFade.y, length( vViewPosition ) );
             aggregate = ( texture2D( tGrain, vWorldXYZ.xz * uGrainScale ).r - 0.5 ) * 2.0 * gFade;
             diffuseColor.rgb *= 1.0 + uGrainAmt * aggregate;
@@ -289,7 +299,19 @@ export function makeWetSurface(material, uniforms, opts = {}) {
           }
         #endif
         diffuseColor.rgb *= 1.0 - uToneAmount * ( 0.5 - macroTex.g ) * 2.0;
-        diffuseColor.rgb *= 1.0 - uPolish * ( 0.35 * macroTex.b + 0.65 * lanePolish );
+        // Two LIGHTER bands per lane. Tyres wear the bitumen film off the
+        // stone, so a wheel path is the one part of a carriageway that gets
+        // paler with age, not darker — plates 04 and 07 both show the polished
+        // pair running away from the camera as the brightest asphalt in frame
+        // outside the paint. Round 3 had this sign inverted, which turned the
+        // single strongest bit of lane-space structure into a subtraction.
+        diffuseColor.rgb *= 1.0 + uPolish * lanePolish;
+        diffuseColor.rgb *= 1.0 - 0.28 * macroTex.b * ( 1.0 - lanePolish );
+        // The gutter: road grit, exhaust soot and whatever the last rain
+        // carried downhill, all of it stopped by the kerb face. It is the
+        // darkest band on a dry road and it is what draws the eye along the
+        // kerb line, which is why its absence reads as "the road just ends".
+        diffuseColor.rgb *= 1.0 - uGutter * gutter;
         diffuseColor.rgb *= 1.0 - uPuddleDepth * wetPuddle;`)
       // Grazing angles plus a bright sky dome turn any normal map into moire
       // ripples on a wet road — the surface stops reading as asphalt and starts
@@ -319,6 +341,9 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         // Only the wheel paths get polished, and only a little. Everything else
         // outside a pool stays matte — see the note in asphaltCanvases.
         roughnessFactor *= 1.0 - 0.06 * uWetness * macroTex.b - 0.14 * lanePolish;
+        // Gutter grit is the roughest thing on a dry road and the first place
+        // standing water shows up on a wet one, so it goes both ways.
+        roughnessFactor = mix( roughnessFactor, min( 1.0, roughnessFactor + 0.10 ), gutter * ( 1.0 - uWetness ) );
         roughnessFactor = clamp( roughnessFactor + 0.14 * aggregate, 0.30, 1.0 );
         roughnessFactor = mix( roughnessFactor, 0.06, wetPuddle );`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
@@ -352,6 +377,6 @@ export function makeWetSurface(material, uniforms, opts = {}) {
         }`);
   };
   // Without this every wet material compiles its own program variant.
-  material.customProgramCacheKey = () => 'mirage-wet-surface-2';
+  material.customProgramCacheKey = () => 'mirage-wet-surface-3';
   return material;
 }
