@@ -243,6 +243,64 @@ function installInput(ctx) {
     S.dpitch -= e.movementY * 0.0021;
     wake();
   });
+
+  /* Drag-to-look fallback.
+
+     Every look path in this project early-returned unless the pointer was
+     captured, so when pointer lock is unavailable the camera could not be moved
+     at all — the game looked frozen in place. That is not a rare edge: pointer
+     lock is refused outright by permissions policy in embedded contexts
+     (document.featurePolicy.allowsFeature('pointer-lock') === false, observed in
+     a real browser serving this page), it needs a user gesture everywhere, and
+     it never works under automation. Capture is the nice path, not the only one.
+
+     Holding the left button and dragging produces the same deltas at the same
+     sensitivity, routed exactly the way gameplay.look() routes them, so both the
+     car rig and either foot rig respond identically whether or not the pointer
+     is captured. */
+  const feedLook = (dyaw, dpitch) => {
+    if (!S.active) return;
+    if (S.mode === 'car' || S.ownFoot) { S.dyaw += dyaw; S.dpitch += dpitch; return; }
+    const inp = S.player && S.player.input;
+    if (!inp) return;
+    inp.dyaw += dyaw;
+    inp.dpitch += dpitch;
+  };
+
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  el.addEventListener('pointerdown', (e) => {
+    if (document.pointerLockElement === el) return;   // captured: the other path owns it
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    el.style.cursor = 'grabbing';
+    try { el.setPointerCapture(e.pointerId); } catch { /* not fatal */ }
+  });
+
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    el.style.cursor = '';
+    try { if (e && e.pointerId != null) el.releasePointerCapture(e.pointerId); } catch { /* already gone */ }
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  addEventListener('blur', () => endDrag(null));
+
+  el.addEventListener('pointermove', (e) => {
+    // If lock was granted after the pointerdown, the mousemove handler above is
+    // already feeding the same deltas — dragging must not double them.
+    if (!dragging || document.pointerLockElement === el) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    feedLook(-dx * 0.0026, -dy * 0.0021);
+    wake();
+  });
 }
 
 /** First real input: claim whatever the starting mode implies. */
@@ -1065,8 +1123,10 @@ function makeHud(ctx) {
     'pointer-events:none', 'color:#e8eef6', 'text-shadow:0 1px 3px rgba(0,0,0,.85)',
     'font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace', 'letter-spacing:.02em',
   ].join(';');
+  // "click to look" was a lie wherever pointer lock is refused — and it is refused
+  // by permissions policy in embedded contexts. Drag always works, so lead with it.
   el.innerHTML = 'WASD move &nbsp;·&nbsp; SHIFT sprint &nbsp;·&nbsp; '
-    + '<b>E</b> enter / exit vehicle &nbsp;·&nbsp; SPACE brake &nbsp;·&nbsp; click to look';
+    + '<b>E</b> enter / exit vehicle &nbsp;·&nbsp; SPACE brake &nbsp;·&nbsp; drag to look';
   (ctx.container || document.body).appendChild(el);
   return el;
 }
