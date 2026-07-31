@@ -40,7 +40,29 @@
  *   byte-identical with and without this file. The on-screen control hint is
  *   created display:none and only revealed by that same first input, so it can
  *   never appear in a screenshot either.
+ *
+ * COLLISION (added this round — see src/lib/70-gameplay/collision.js)
+ *   Before this, nothing in the project consulted a footprint: the player, the
+ *   pedestrians and the hero car all walked and drove straight through walls,
+ *   parked cars and each other. Collision lives here rather than in 60-actors
+ *   or 50-vehicles because it is a seam — it needs building footprints, vehicle
+ *   boxes and actor positions at once, and no single builder owns all three.
+ *
+ *   It is published as `registry.get('collision')`, a service the other pieces
+ *   can consume; nothing in 60-actors or 50-vehicles was edited. Instead this
+ *   module CORRECTS what they did, on the frame they did it: module update order
+ *   is filename order, so by the time this runs 60-actors has already moved the
+ *   body and the pedestrians and 50-vehicles has already integrated the traffic.
+ *   Correcting after the fact costs one frame of camera lag at sub-decimetre
+ *   corrections (and even that is cancelled — see resolvePlayer) and needs no
+ *   other builder to change a line.
+ *
+ *   Like everything else here it is dormant until real input, so the four
+ *   preset screenshots are unchanged and the one-time world build costs a
+ *   screenshot run nothing.
  */
+
+import { CollisionWorld, MASK_VEHICLE, MASK_ALL } from '../lib/70-gameplay/collision.js';
 
 const TAG = '[70-gameplay]';
 
@@ -59,7 +81,36 @@ const S = {
   cam: { orbit: 0, pitch: 0.10, pos: null, look: null, seeded: false },
   hud: null,
   THREE: null,
+
+  /* ---- collision ---- */
+  world: null,            // CollisionWorld, built lazily on the first live frame
+  worldTried: false,
+  enabled: true,          // ?nocollide=1 turns the whole thing off for A/B
+  buildings: null,
+  peds: null,
+  pedState: [],           // parallel to peds: home lane + last resolved position
+  prev: { x: 0, z: 0, valid: false },
+  heroPrev: { x: 0, z: 0, yaw: 0, valid: false },
+  out: {
+    x: 0, z: 0, hit: false, depth: 0, nx: 0, nz: 0, push: 0,
+    pushS: 0, nxS: 0, nzS: 0, pushD: 0, nxD: 0, nzD: 0,
+  },
+  unstuck: 0,
 };
+
+/* Body radii. The character is ~0.45 m across the shoulders, so 0.34 leaves the
+   coat clipping a facade by a couple of centimetres rather than stopping the
+   player a visible gap short of it — which reads far worse than a light clip. */
+const PLAYER_R = 0.34;
+const PED_R = 0.28;
+/* Per-frame correction budget. A body that starts deep inside a wall walks out
+   over a second or so instead of teleporting across the block; nothing in this
+   game moves fast enough to legitimately need more than this in one frame. */
+const PLAYER_MAX_PUSH = 1.5;
+
+/* Anything bigger than this between frames was a teleport (E, respawn), not
+   locomotion, so the swept test is restarted from the new position. */
+const TELEPORT = 3.0;
 
 /* Chase camera geometry. Seeded to sit close to the chase preset's hand-tuned
    framing (camera 9.45 m behind the car, 2.6 m up) so engaging from that preset
@@ -146,6 +197,10 @@ function takeWheel(ctx) {
   }
   S.cam.orbit = 0;
   S.cam.seeded = true;
+  // The body is about to be teleported onto the car; neither swept test may
+  // straddle that jump.
+  S.prev.valid = false;
+  S.heroPrev.valid = false;
   if (S.vehicles.releaseChaseRig) S.vehicles.releaseChaseRig();
   if (S.player) {
     S.player.suspended = true;
@@ -200,6 +255,7 @@ function leaveVehicle(ctx) {
   actor.group.rotation.y = yaw + Math.PI;
   setPlayerVisible(true);
   S.player.suspended = false;
+  S.prev.x = x; S.prev.z = z; S.prev.valid = true;
 
   // Hand the camera back where the driver was already looking, so stepping out
   // is a continuation rather than a cut.
@@ -216,6 +272,332 @@ function leaveVehicle(ctx) {
     S.foot.yaw = yaw + Math.PI;
   }
   console.log(`${TAG} stepped out at ${x.toFixed(1)}, ${z.toFixed(1)}`);
+}
+
+/* -------------------------------------------------------------- collision -- */
+
+/**
+ * Assemble the static world. Called once, on the first frame after real input,
+ * so a screenshot run never pays for it.
+ *
+ * The only static source is `buildings.boxes` — 55 world-space AABB footprints,
+ * one per main-street building, with the facade plane on the near face. That is
+ * exactly the surface a player walks into, which is why they are used verbatim
+ * rather than re-derived from geometry: the walls themselves are a handful of
+ * tall quads with NO vertices in the 0.3-1.3 m band a body occupies (measured:
+ * 264 verts over a 40 m stretch of facade, and 190 of those are window trim),
+ * so any scheme that samples rendered geometry would raster the sills and leave
+ * the wall open.
+ */
+function buildWorld() {
+  if (S.world || S.worldTried) return S.world;
+  S.worldTried = true;
+  const t0 = performance.now();
+  const w = new CollisionWorld();
+
+  const b = S.buildings;
+  if (b && Array.isArray(b.boxes)) {
+    for (const box of b.boxes) w.addStaticBox(box.min[0], box.min[2], box.max[0], box.max[2]);
+  }
+
+  w.buildMs = performance.now() - t0;
+  S.world = w;
+
+  seedActors();
+
+  console.log(`${TAG} collision world: ${w.staticCount} static footprints in `
+    + `${w.cellCount} grid cells, built in ${w.buildMs.toFixed(2)} ms`
+    + (S.unstuck ? `, ${S.unstuck} pedestrians unstuck from walls` : ''));
+  return w;
+}
+
+/**
+ * Pedestrian lanes were laid out with no knowledge of where the buildings went,
+ * and a third of them start up to 2 m INSIDE a facade (measured: 10 of 30 in
+ * onfoot-day). Walking them out with the ordinary solver would be wrong — a
+ * body 2 m deep in a 23 m box has no meaningful "nearest face" and could be
+ * ejected through the back of the block. They only ever walk a fixed lane
+ * parallel to the street, so the honest fix is to step them back toward the
+ * roadway until they are clear, once, and treat that lane as home from then on.
+ */
+function seedActors() {
+  const w = S.world;
+  S.pedState.length = 0;
+  if (!S.peds) return;
+  for (const ped of S.peds) {
+    if (ped.mode !== 'cross' && w.overlaps(ped.x, ped.z, PED_R, { dynamic: false })) {
+      const dir = ped.x >= 0 ? -1 : 1;
+      for (let k = 1; k <= 60; k++) {
+        const x = ped.x + dir * 0.15 * k;
+        if (Math.abs(x) > 30) break;
+        if (!w.overlaps(x, ped.z, PED_R, { dynamic: false })) {
+          ped.x = x;
+          ped.group.position.x = x;
+          S.unstuck++;
+          break;
+        }
+      }
+    }
+    S.pedState.push({ hx: ped.x, hz: ped.z, px: ped.x, pz: ped.z });
+  }
+}
+
+/** Refill the dynamic broad phase: every vehicle as a box, every actor a circle. */
+function syncDynamic() {
+  const w = S.world;
+  w.beginDynamic();
+
+  const all = S.vehicles && S.vehicles.all;
+  if (all) {
+    for (const v of all) {
+      const sp = v.spec;
+      if (!sp) continue;
+      // spec.len / spec.wid are FULL dimensions — heroSize()'s docstring calls
+      // them half-extents and is wrong; leaveVehicle() already halves them.
+      w.addDynamicBox(v.x, v.z, sp.wid * 0.5, sp.len * 0.5, v.yaw, v, MASK_VEHICLE);
+    }
+  }
+  if (S.peds) for (const ped of S.peds) w.addDynamicCircle(ped.x, ped.z, PED_R, ped);
+  if (S.player && S.mode === 'foot') {
+    const g = S.player.position;
+    w.addDynamicCircle(g.x, g.z, PLAYER_R, S.player);
+  }
+}
+
+/**
+ * The three-pass body solve, shared by the player, the crowd and the hero car.
+ *
+ * Pass 1 sweeps against the ARCHITECTURE only, with a full correction budget:
+ * a wall is not negotiable and a body must never end a frame inside one.
+ *
+ * Pass 2 resolves against MOVING BODIES, and this is where the interesting
+ * decision is. The traffic in this city is on rails — 50-vehicles rewrites every
+ * AI car's position from its lane every frame and cannot see anybody — so a
+ * symmetric solve lets a passing van bulldoze the player 15 m down the block
+ * (measured, in chase-day, before this clause existed). So the correction from
+ * a moving body is clamped to the amount needed to CANCEL THE BODY'S OWN MOTION
+ * into it, plus a slow 2 cm/frame relief for resting overlap. Walk into a parked
+ * car and you stop dead against it; stand still while an AI car drives through
+ * the space you occupy and it passes through you. Solid to anyone who moves into
+ * them, ghosts to anyone standing still: the wrong physics and by far the right
+ * game, given traffic that will never yield.
+ *
+ * Pass 3 re-seats against the architecture, so a body squeezed between a car
+ * and a facade ends up outside the facade rather than inside it.
+ *
+ * Writes the resolved point to S.out and returns the total correction length.
+ */
+const RELIEF = 0.02;
+
+function resolveBody(fromX, fromZ, toX, toZ, r, self, dynMask) {
+  const w = S.world;
+  const o = S.out;
+  w.moveCircle(fromX, fromZ, toX, toZ, r, o,
+    { self, dynamic: false, maxPush: PLAYER_MAX_PUSH });
+  let px = o.x, pz = o.z;
+  const sPush = o.push, sNx = o.nx, sNz = o.nz;
+  let dPush = 0, dNx = 0, dNz = 0;
+
+  const bx = px, bz = pz;
+  w.moveCircle(px, pz, px, pz, r, o,
+    { self, statics: false, mask: dynMask, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+  let cx = o.x - bx, cz = o.z - bz;
+  let cm = Math.hypot(cx, cz);
+  if (cm > 1e-5) {
+    const nx = cx / cm, nz = cz / cm;
+    const into = -((toX - fromX) * nx + (toZ - fromZ) * nz);   // >0 = moved into it
+    const allowed = Math.max(RELIEF, into * 1.05);
+    const k = Math.min(1, allowed / cm);
+    px = bx + cx * k; pz = bz + cz * k;
+    dPush = cm * k; dNx = nx; dNz = nz;
+    w.moveCircle(px, pz, px, pz, r, o,
+      { self, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+    px = o.x; pz = o.z;
+  }
+
+  o.x = px; o.z = pz;
+  // Statics and dynamics are reported separately because they mean different
+  // things to a driver: a wall takes your speed, a car you brushed should not.
+  o.pushS = sPush; o.nxS = sNx; o.nzS = sNz;
+  o.pushD = dPush; o.nxD = dNx; o.nzD = dNz;
+  o.push = sPush + dPush;
+  o.nx = sPush >= dPush ? sNx : dNx;
+  o.nz = sPush >= dPush ? sNz : dNz;
+  return o.push;
+}
+
+/**
+ * Correct the body after whoever moved it this frame. `nudgeCam` compensates
+ * 60-actors' camera, which was already placed from the uncorrected position:
+ * its rig is a rigid offset from the body, so translating it by the same delta
+ * removes the one-frame lag exactly.
+ */
+function resolvePlayer(ctx, dt, nudgeCam) {
+  const actor = S.player.actor;
+  const g = actor.group;
+  const p = S.prev;
+
+  let fromX = p.valid ? p.x : g.position.x;
+  let fromZ = p.valid ? p.z : g.position.z;
+  if (Math.hypot(g.position.x - fromX, g.position.z - fromZ) > TELEPORT) {
+    fromX = g.position.x; fromZ = g.position.z;
+  }
+
+  resolveBody(fromX, fromZ, g.position.x, g.position.z, PLAYER_R, S.player, MASK_VEHICLE);
+
+  if (S.out.push > 1e-5) {
+    const cdx = S.out.x - g.position.x;
+    const cdz = S.out.z - g.position.z;
+    g.position.x = S.out.x;
+    g.position.z = S.out.z;
+    g.position.y = S.groundAt(S.out.x, S.out.z);
+    if (nudgeCam) { ctx.camera.position.x += cdx; ctx.camera.position.z += cdz; }
+    // The walk cycle is driven off actor.speed, so a body pinned against a wall
+    // would run on the spot at full sprint pace. Clamp it to what actually moved.
+    const actual = Math.hypot(S.out.x - fromX, S.out.z - fromZ) / Math.max(dt, 1e-4);
+    if (actual < actor.speed) actor.speed = actual;
+  }
+
+  p.x = g.position.x; p.z = g.position.z; p.valid = true;
+}
+
+/** Same treatment for the crowd, plus a weak spring back to the lane. */
+function resolvePeds(dt) {
+  const w = S.world;
+  const peds = S.peds;
+  if (!peds) return;
+  // 60-actors can publish its crowd after the world was assembled.
+  if (S.pedState.length !== peds.length) seedActors();
+  const k = Math.min(1, dt * 1.2);
+  for (let i = 0; i < peds.length; i++) {
+    const ped = peds[i];
+    const st = S.pedState[i];
+    if (!st) continue;
+
+    // Fold the lane spring into the DESIRED position rather than applying it
+    // afterwards, so the solver arbitrates between the two. Without it a
+    // lifetime of sideways deflections walks the crowd into the roadway.
+    let wantX = ped.x, wantZ = ped.z;
+    if (ped.mode === 'cross') wantZ += (st.hz - wantZ) * k;
+    else wantX += (st.hx - wantX) * k;
+
+    let fromX = st.px, fromZ = st.pz;
+    if (Math.hypot(wantX - fromX, wantZ - fromZ) > TELEPORT) { fromX = wantX; fromZ = wantZ; }
+
+    // Same three passes as the player, and the crowd needs the traffic clamp
+    // just as badly: a pedestrian waiting at a kerb must not be launched down
+    // the street by a bus that was never going to stop.
+    resolveBody(fromX, fromZ, wantX, wantZ, PED_R, ped, MASK_ALL);
+
+    ped.x = S.out.x;
+    ped.z = S.out.z;
+    ped.group.position.set(S.out.x, S.groundAt(S.out.x, S.out.z), S.out.z);
+    st.px = S.out.x; st.pz = S.out.z;
+  }
+}
+
+/**
+ * Keep the hero car out of the architecture. The car is solved as a real
+ * oriented box by separating axis — not as a row of circles down its spine,
+ * which leaves each corner 0.40 m outside the swept shape and buries that much
+ * of the bodywork in a wall on a corner-first hit. It slides along a facade
+ * instead of stopping dead, same as the player.
+ *
+ * Only ever run while the player is actually driving: a parked hero belongs to
+ * 50-vehicles and shoving it around from here would fight that module — and the
+ * AI traffic that drives straight through it would do the shoving.
+ */
+function resolveHero() {
+  const w = S.world;
+  const o = S.out;
+  const hero = S.vehicles.hero;
+  const size = S.vehicles.heroSize();          // FULL length / width, see syncDynamic
+  const halfL = size.len * 0.5;
+  const halfW = size.wid * 0.5;
+  const yaw = hero.yaw;
+  const s = Math.sin(yaw), c = Math.cos(yaw);
+
+  const pv = S.heroPrev;
+  const valid = pv.valid && Math.hypot(hero.x - pv.x, hero.z - pv.z) < 12;
+  const ox = valid ? pv.x : hero.x;
+  const oz = valid ? pv.z : hero.z;
+  const oyaw = valid ? pv.yaw : yaw;
+
+  // Exactly the three passes resolveBody runs for a circle, including the clamp
+  // that stops on-rails AI traffic from pushing the hero around: without it the
+  // car placed in the middle of chase-day's road was carried 16 m by the traffic
+  // stream before it ever reached the wall it was aimed at.
+  w.moveBox(ox, oz, oyaw, hero.x, hero.z, yaw, halfW, halfL, o,
+    { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH });
+  let bx = o.x - hero.x, bz = o.z - hero.z;
+  const sPush = o.push, sNx = o.nx, sNz = o.nz;
+  let dPush = 0, dNx = 0, dNz = 0;
+
+  const gx = o.x, gz = o.z;
+  w.moveBox(gx, gz, yaw, gx, gz, yaw, halfW, halfL, o,
+    { self: hero, statics: false, mask: MASK_VEHICLE, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+  const cx = o.x - gx, cz = o.z - gz;
+  const cm = Math.hypot(cx, cz);
+  if (cm > 1e-5) {
+    dNx = cx / cm; dNz = cz / cm;
+    const into = -((hero.x - ox) * dNx + (hero.z - oz) * dNz);
+    const k = Math.min(1, Math.max(RELIEF, into * 1.05) / cm);
+    dPush = cm * k;
+    w.moveBox(gx + cx * k, gz + cz * k, yaw, gx + cx * k, gz + cz * k, yaw, halfW, halfL, o,
+      { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+    bx = o.x - hero.x; bz = o.z - hero.z;
+  }
+  const best = Math.hypot(bx, bz);
+
+  if (best > 1e-4) {
+    // place() re-conforms the body to the ground AND flushes the shared wheel
+    // InstancedMesh, so it is only called on an actual contact.
+    S.vehicles.place(hero.x + bx, hero.z + bz, yaw);
+    // Kill only the normal share of the velocity. Head-on stops the car; a
+    // glancing hit barely slows it and the car keeps sliding down the wall.
+    // Walls take almost all of it; another car takes a third, because brushing
+    // past a car you were never going to avoid must not park you.
+    const bite = (nx, nz, k) => {
+      const fdot = s * nx + c * nz;                   // forward . surface normal
+      const into = hero.speed >= 0 ? -fdot : fdot;    // >0 = driving into it
+      if (into > 0) hero.speed *= Math.max(0.04, 1 - into * k);
+    };
+    if (sPush > 1e-5) bite(sNx, sNz, 0.92);
+    if (dPush > 1e-5) bite(dNx, dNz, 0.34);
+  }
+
+  pv.x = hero.x; pv.z = hero.z; pv.yaw = yaw; pv.valid = true;
+}
+
+/**
+ * Run the exact per-frame collision workload `iters` times and return the mean
+ * cost in microseconds. This exists because the browser's clock is quantised far
+ * too coarsely (to 100 µs here) to time a single frame's worth of it — the live
+ * `stats.meanUs` is quantisation noise, this is the real number. resolveBody
+ * only writes to S.out, so nothing in the world moves while it runs.
+ */
+function benchFrame(iters) {
+  const w = buildWorld();
+  if (!w || !S.player || !S.vehicles) return null;
+  const g = S.player.position;
+  const hero = S.vehicles.hero;
+  const hw = hero.spec.wid * 0.5;
+  const t0 = performance.now();
+  for (let i = 0; i < iters; i++) {
+    syncDynamic();
+    resolveBody(g.x, g.z, g.x + 0.03, g.z + 0.03, PLAYER_R, S.player, MASK_VEHICLE);
+    const hl = hero.spec.len * 0.5;
+    w.moveBox(hero.x, hero.z, hero.yaw, hero.x + 0.12, hero.z + 0.12, hero.yaw, hw, hl, S.out,
+      { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH });
+    w.moveBox(hero.x, hero.z, hero.yaw, hero.x, hero.z, hero.yaw, hw, hl, S.out,
+      { self: hero, statics: false, mask: MASK_VEHICLE, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+    if (S.peds) {
+      for (const ped of S.peds) {
+        resolveBody(ped.x, ped.z, ped.x + 0.02, ped.z + 0.02, PED_R, ped, MASK_ALL);
+      }
+    }
+  }
+  return (performance.now() - t0) * 1000 / iters;
 }
 
 /* --------------------------------------------------------------- foot mode -- */
@@ -249,6 +631,8 @@ function tickFoot(ctx, dt) {
     g.position.z -= Math.cos(g.rotation.y) * actor.speed * dt;
     g.position.y = S.groundAt(g.position.x, g.position.z);
   }
+  // Resolve BEFORE the camera block below, so this path has no lag at all.
+  if (S.world) resolvePlayer(ctx, dt, false);
 
   const cp = Math.cos(S.foot.pitch);
   const fx = g.position.x, fy = g.position.y + 1.42, fz = g.position.z;
@@ -270,6 +654,9 @@ function tickCar(ctx, dt) {
     brake: k.has('Space') ? 1 : 0,
     boost: k.has('ShiftLeft') || k.has('ShiftRight'),
   }, dt);
+  // Between drive() and the camera, so the chase rig frames where the car
+  // actually ended up rather than where it tried to go.
+  if (S.world) resolveHero();
 
   const speed = Math.abs(S.vehicles.heroSpeed());
   const yaw = S.vehicles.heroYaw();
@@ -335,8 +722,10 @@ export function install(ctx) {
 
   ctx.registry.on('player', (p) => { S.player = p; });
   ctx.registry.on('vehicles', (v) => { S.vehicles = v; });
+  ctx.registry.on('buildings', (b) => { S.buildings = b; S.world = null; S.worldTried = false; });
   ctx.registry.on('actors', (a) => {
     if (a && typeof a.groundAt === 'function') S.groundAt = a.groundAt;
+    if (a && Array.isArray(a.peds)) S.peds = a.peds;
   });
   ctx.registry.on('terrain', (t) => {
     if (S.groundAt) return;
@@ -355,9 +744,56 @@ export function install(ctx) {
   // has to walk the body itself or getting out of the car would strand you.
   S.ownFoot = ctx.preset.kind !== 'onfoot' && ctx.preset.kind !== 'combat';
 
+  S.enabled = !(ctx.params && ctx.params.get('nocollide') === '1');
+
   S.hud = makeHud(ctx);
   installInput(ctx);
   S.ready = true;
+
+  /* The collision service. Published here because collision is a seam between
+     three builder modules and belongs to none of them; anything that wants to
+     ask "can a body stand here?" can now do so without importing anybody. */
+  ctx.registry.set('collision', {
+    /** Build the static world now instead of waiting for the first live frame. */
+    ensure() { return !!(S.enabled && buildWorld()); },
+    get ready() { return !!S.world; },
+    get enabled() { return S.enabled; },
+    /** Sweep a circle and slide it. out = {x,z,hit,depth,nx,nz,push}. */
+    moveCircle(x0, z0, x1, z1, r, out, opts) {
+      const w = buildWorld();
+      return w ? w.moveCircle(x0, z0, x1, z1, r, out || {}, opts || {}) : null;
+    },
+    /** Yes/no overlap test — statics only unless opts says otherwise. */
+    overlaps(x, z, r, opts) {
+      const w = buildWorld();
+      return w ? w.overlaps(x, z, r, opts || { dynamic: false }) : false;
+    },
+    /** Register another solid footprint (world-space AABB on XZ). */
+    addStaticBox(x0, z0, x1, z1) {
+      const w = buildWorld();
+      return w ? w.addStaticBox(x0, z0, x1, z1) : -1;
+    },
+    radii: { player: PLAYER_R, ped: PED_R },
+    /** Mean microseconds for one frame's worth of collision work. */
+    bench(iters = 2000) { return benchFrame(iters); },
+    get stats() {
+      const w = S.world;
+      if (!w) return { ready: false };
+      return {
+        ready: true,
+        statics: w.staticCount,
+        cells: w.cellCount,
+        dynamics: w.dn,
+        buildMs: +w.buildMs.toFixed(3),
+        queries: w.perf.queries,
+        frames: w.perf.frames,
+        meanUs: +w.perf.meanUs.toFixed(2),
+        maxUs: +w.perf.maxUs.toFixed(2),
+        lastUs: +(w.perf.lastUs || 0).toFixed(2),
+        pedsUnstuck: S.unstuck,
+      };
+    },
+  });
 
   // Read-only view of the control state. tools/playtest.mjs asserts against it,
   // which is the only way the "you can actually play it" claim is checkable —
@@ -367,6 +803,20 @@ export function install(ctx) {
     get active() { return S.active; },
     get ownFoot() { return S.ownFoot; },
     get keys() { return [...S.keys]; },
+    /**
+     * Point the character at a heading, whichever of the two foot rigs is live
+     * in this preset. tools/playtest.mjs needs it to walk a body at a KNOWN wall:
+     * "press D" is not "+x" here — the walk direction is rig-relative, so a
+     * collision test that pressed keys and hoped would be testing nothing.
+     */
+    aim(yaw) {
+      if (!S.player) return false;
+      if (S.ownFoot) S.foot.yaw = yaw;
+      else if (S.player.rig) S.player.rig.yaw = yaw;
+      else return false;
+      S.player.actor.group.rotation.y = yaw;
+      return true;
+    },
   });
 
   console.log(`${TAG} installed — start mode=${S.mode}, `
@@ -382,8 +832,18 @@ export function update(ctx, dt) {
   if (!S.player || !S.vehicles) return;
   const d = Math.min(dt, 0.05);
 
+  // Built on the first live frame, never during a screenshot run.
+  if (S.enabled) { buildWorld(); if (S.world) { S.world.beginFrame(); syncDynamic(); } }
+
+  // 60-actors already walked the body this frame, so on the path where IT owns
+  // foot locomotion the correction happens here; where THIS module owns it, it
+  // happens inside tickFoot, ahead of the camera.
+  if (S.world && S.mode === 'foot' && !S.ownFoot) resolvePlayer(ctx, d, true);
+
   if (S.mode === 'car') tickCar(ctx, d);
   else if (S.ownFoot) tickFoot(ctx, d);
+
+  if (S.world) { resolvePeds(d); S.world.endFrame(); }
 
   // Consumed or not, mouse deltas never accumulate across a mode where nothing
   // reads them — otherwise entering a car would snap the camera by the whole

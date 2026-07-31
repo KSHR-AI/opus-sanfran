@@ -71,11 +71,259 @@ const SNAP = () => {
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const fin = (o) => o && Number.isFinite(o.x) && Number.isFinite(o.y) && Number.isFinite(o.z);
 
+/* ------------------------------------------------------ collision probes -- */
+
+/**
+ * Everything below runs INSIDE the page because the assertions are geometric:
+ * "is the player inside a building footprint" is only answerable against
+ * `buildings.boxes`, and shipping those out to node and back for every sample
+ * would be slower and no clearer.
+ */
+
+/** Where is the body, and is it inside any published building footprint? */
+const WHERE = () => {
+  const M = window.__MIRAGE;
+  const p = M.registry.get('player');
+  const b = M.registry.get('buildings');
+  const x = p.position.x, z = p.position.z;
+  let inside = -1;
+  let clearance = Infinity;              // signed: how far outside the nearest box
+  if (b && b.boxes) {
+    for (let i = 0; i < b.boxes.length; i++) {
+      const q = b.boxes[i];
+      if (x > q.min[0] && x < q.max[0] && z > q.min[2] && z < q.max[2]) inside = i;
+      const dx = Math.max(q.min[0] - x, 0, x - q.max[0]);
+      const dz = Math.max(q.min[2] - z, 0, z - q.max[2]);
+      const d = Math.hypot(dx, dz);
+      if (d < clearance) clearance = d;
+    }
+  }
+  return { x, z, inside, clearance, speed: p.actor.speed };
+};
+
+/**
+ * Find a building facade with a clear straight approach: no vehicle anywhere
+ * near the line the body will walk. The main street is kerb-to-kerb parked cars
+ * for its first ~60 m, so a test that just picked the nearest wall would be
+ * measuring a collision with a Buick.
+ */
+const FIND_WALL = ([approach, pad, minWidth]) => {
+  const M = window.__MIRAGE;
+  const b = M.registry.get('buildings');
+  const v = M.registry.get('vehicles');
+  if (!b || !b.boxes) return null;
+  for (const q of b.boxes) {
+    if (q.max[2] - q.min[2] < minWidth) continue;
+    const side = q.min[0] > 0 ? 1 : -1;
+    const fx = side > 0 ? q.min[0] : q.max[0];         // street-facing plane
+    const zc = (q.min[2] + q.max[2]) * 0.5;
+    const startX = fx - side * approach;
+    const lo = Math.min(startX, fx) - pad, hi = Math.max(startX, fx) + pad;
+    const blocked = v && v.all.some((c) => Math.abs(c.z - zc) < pad && c.x > lo && c.x < hi);
+    if (blocked) continue;
+    return { fx, zc, startX, side, z0: q.min[2], z1: q.max[2] };
+  }
+  return null;
+};
+
+/** Drop the body at a spot and point it. Reported in the check detail. */
+const PLACE = ([x, z, yaw]) => {
+  const M = window.__MIRAGE;
+  const p = M.registry.get('player');
+  const a = M.registry.get('actors');
+  const g = M.registry.get('gameplay');
+  p.actor.group.position.set(x, a.groundAt(x, z), z);
+  p.actor.speed = 0;
+  return g.aim(yaw);
+};
+
+/** Nearest parked (non-driving) vehicle and how far outside its body we are. */
+const CAR_CLEARANCE = () => {
+  const M = window.__MIRAGE;
+  const p = M.registry.get('player');
+  const v = M.registry.get('vehicles');
+  let best = null, bestD = Infinity;
+  for (const c of v.all) {
+    if (c === v.hero || c.dynamic) continue;
+    const d = Math.hypot(c.x - p.position.x, c.z - p.position.z);
+    if (d < bestD) { bestD = d; best = c; }
+  }
+  if (!best) return null;
+  // Distance from the body centre to the car's oriented box, on XZ.
+  const s = Math.sin(best.yaw), co = Math.cos(best.yaw);
+  const rx = p.position.x - best.x, rz = p.position.z - best.z;
+  const lx = rx * co - rz * s;                 // along the car's width axis
+  const lz = rx * s + rz * co;                 // along the car's length axis
+  const ox = Math.max(Math.abs(lx) - best.spec.wid * 0.5, 0);
+  const oz = Math.max(Math.abs(lz) - best.spec.len * 0.5, 0);
+  return { d: Math.hypot(ox, oz), centre: bestD, x: best.x, z: best.z };
+};
+
 async function hold(page, key, ms) {
   await page.keyboard.down(key);
   await page.waitForTimeout(ms);
   await page.keyboard.up(key);
   await page.waitForTimeout(120);
+}
+
+/** Every corner of the hero car vs every building footprint. */
+const HERO_IN = () => {
+  const M = window.__MIRAGE;
+  const v = M.registry.get('vehicles');
+  const b = M.registry.get('buildings');
+  const h = v.hero;
+  const s = Math.sin(h.yaw), c = Math.cos(h.yaw);
+  const hl = h.spec.len * 0.5, hw = h.spec.wid * 0.5;
+  let inside = 0, minGap = Infinity;
+  for (const a of [-1, 1]) {
+    for (const b2 of [-1, 1]) {
+      const x = h.x + s * hl * a + c * hw * b2;
+      const z = h.z + c * hl * a - s * hw * b2;
+      for (const q of b.boxes) {
+        if (x > q.min[0] && x < q.max[0] && z > q.min[2] && z < q.max[2]) inside++;
+        const dx = Math.max(q.min[0] - x, 0, x - q.max[0]);
+        const dz = Math.max(q.min[2] - z, 0, z - q.max[2]);
+        const d = Math.hypot(dx, dz);
+        if (d < minGap) minGap = d;
+      }
+    }
+  }
+  return { inside, minGap, x: h.x, z: h.z, speed: h.speed, yaw: h.yaw };
+};
+
+/**
+ * The collision suite. Every assertion here is driven by real key events and
+ * checked against the same footprints the solver was built from, because the
+ * only interesting question is whether a body that WALKS at a wall ends up
+ * behind it — which no screenshot and no unit test of the solver can answer.
+ *
+ * The harness does teleport the body to the test spot. That is disclosed in
+ * every detail string: the walk itself, and everything asserted about it, is
+ * real input from there.
+ */
+async function collisionSuite(page, check) {
+  const stats = await page.evaluate(() => {
+    const c = window.__MIRAGE.registry.get('collision');
+    return c ? c.stats : null;
+  });
+  check('collision world assembled from real building footprints',
+    !!stats && stats.ready && stats.statics >= 20 && stats.cells > 0,
+    stats && stats.ready
+      ? `${stats.statics} footprints, ${stats.cells} grid cells, ${stats.buildMs} ms to build`
+      : 'collision service missing or never built');
+
+  const crowd = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const a = M.registry.get('actors');
+    const b = M.registry.get('buildings');
+    let inside = 0;
+    for (const p of a.peds) {
+      if (b.boxes.some((q) => p.x > q.min[0] && p.x < q.max[0] && p.z > q.min[2] && p.z < q.max[2])) inside++;
+    }
+    return { inside, total: a.peds.length, unstuck: M.registry.get('collision').stats.pedsUnstuck };
+  });
+  check('no pedestrian is left walking inside a building',
+    crowd.inside === 0, `${crowd.inside}/${crowd.total} embedded, ${crowd.unstuck} were unstuck when the world was built`);
+
+  /* ---- walk at a facade ------------------------------------------------ */
+  const wall = await page.evaluate(FIND_WALL, [4.0, 3.4, 7]);
+  if (!wall) {
+    check('walking into a facade does not enter the footprint', false, 'no facade with a vehicle-free approach');
+    check('the body actually reached the wall it was walked at', false, 'no facade with a vehicle-free approach');
+    check('sliding along a facade still moves the body', false, 'no facade with a vehicle-free approach');
+  } else {
+    const aim = wall.side > 0 ? -Math.PI / 2 : Math.PI / 2;   // W walks toward the wall
+    await page.evaluate(PLACE, [wall.startX, wall.zc, aim]);
+    await page.waitForTimeout(90);
+    await hold(page, 'w', 3000);
+    const w1 = await page.evaluate(WHERE);
+    const off = Math.abs(wall.fx - w1.x);
+    check('walking into a facade does not enter the footprint', w1.inside === -1,
+      `walked 4.0 m at the wall at x=${wall.fx.toFixed(2)} from a placed start; inside=${w1.inside}, ended x=${w1.x.toFixed(2)}`);
+    check('the body actually reached the wall it was walked at', off > 0.15 && off < 0.75,
+      `stopped ${off.toFixed(2)} m off the facade plane (body radius 0.34)`);
+
+    // Now seat the body against the wall and aim 66 degrees off the normal: a
+    // hard stop would leave it there, sliding carries it along the frontage.
+    await page.evaluate(PLACE, [wall.fx - wall.side * 0.40, wall.zc, aim - 1.15]);
+    await page.waitForTimeout(90);
+    const g0 = await page.evaluate(WHERE);
+    await hold(page, 'w', 2000);
+    const g1 = await page.evaluate(WHERE);
+    const along = Math.abs(g1.z - g0.z);
+    check('sliding along a facade still moves the body',
+      along > 0.5 && g1.inside === -1,
+      `${along.toFixed(2)} m along the frontage, still ${Math.abs(wall.fx - g1.x).toFixed(2)} m off the plane, inside=${g1.inside}`);
+  }
+
+  /* ---- walk at a parked car -------------------------------------------- */
+  const park = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const v = M.registry.get('vehicles');
+    const p = M.registry.get('player');
+    let best = null, bd = Infinity;
+    for (const c of v.all) {
+      if (c === v.hero || c.dynamic) continue;
+      const d = Math.hypot(c.x - p.position.x, c.z - p.position.z);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best ? { x: best.x, z: best.z, wid: best.spec.wid } : null;
+  });
+  if (!park) {
+    check('walking into a parked car stops outside its bodywork', false, 'no parked car in this preset');
+  } else {
+    const side = park.x > 0 ? 1 : -1;
+    await page.evaluate(PLACE, [park.x - side * 4.0, park.z, side > 0 ? -Math.PI / 2 : Math.PI / 2]);
+    await page.waitForTimeout(90);
+    await hold(page, 'w', 3000);
+    const cc = await page.evaluate(CAR_CLEARANCE);
+    check('walking into a parked car stops outside its bodywork',
+      !!cc && cc.d > 0.15 && cc.d < 0.70,
+      cc ? `body centre ${cc.d.toFixed(2)} m outside the car's box after walking 4.0 m at it from a placed start`
+        : 'no parked car found');
+  }
+
+  /* ---- drive into a facade --------------------------------------------- */
+  const hwall = await page.evaluate(FIND_WALL, [8.0, 4.4, 9]);
+  if (!hwall) {
+    check('driving the hero car at a facade does not put it inside the footprint', false, 'no facade with a vehicle-free approach');
+    check('the wall takes the car speed', false, 'no facade with a vehicle-free approach');
+  } else {
+    const seated = await page.evaluate(([x, z, yaw, px, pz]) => {
+      const M = window.__MIRAGE;
+      const v = M.registry.get('vehicles');
+      const p = M.registry.get('player');
+      const a = M.registry.get('actors');
+      v.place(x, z, yaw);
+      v.hero.speed = 0;
+      p.actor.group.position.set(px, a.groundAt(px, pz), pz);
+      return true;
+      // yaw uses the car convention: forward = (sin yaw, cos yaw).
+    }, [hwall.startX, hwall.zc, hwall.side > 0 ? Math.PI / 2 : -Math.PI / 2,
+      hwall.startX + 1.6, hwall.zc + 1.0]);
+    await page.waitForTimeout(120);
+    if (seated) await page.keyboard.press('e');
+    await page.waitForTimeout(180);
+    const mode = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
+    await hold(page, 'w', 3000);
+    const hi = await page.evaluate(HERO_IN);
+    check('driving the hero car at a facade does not put it inside the footprint',
+      mode === 'car' && hi.inside === 0 && hi.minGap < 0.9,
+      `${(8.0).toFixed(1)} m run-up at the wall at x=${hwall.fx.toFixed(2)}; corners inside=${hi.inside}, `
+      + `nearest corner ${hi.minGap.toFixed(2)} m off a footprint, mode=${mode}`);
+    check('the wall takes the car speed', mode === 'car' && Math.abs(hi.speed) < 5,
+      `${Math.abs(hi.speed).toFixed(2)} m/s still on the throttle against the wall (free run reaches ~30)`);
+    if (mode === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(150); }
+  }
+
+  /* ---- cost ------------------------------------------------------------ */
+  const us = await page.evaluate(() => {
+    const c = window.__MIRAGE.registry.get('collision');
+    c.bench(500);
+    return Math.min(c.bench(3000), c.bench(3000));
+  });
+  check('collision costs a fraction of a frame', Number.isFinite(us) && us < 250,
+    `${us.toFixed(1)} µs per frame for the whole world (player + hero + crowd), 16667 µs available`);
 }
 
 /* ------------------------------------------------------------------- suite -- */
@@ -182,10 +430,20 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   check('chase camera follows the car', dist(sDrive.camera, sDrive.hero) > 3 && dist(sDrive.camera, sDrive.hero) < 20,
     `camera ${dist(sDrive.camera, sDrive.hero).toFixed(1)} m from the car`);
 
+  // overcast-combat parks a wreck 8.9 m in front of the hero's spawn, and since
+  // collision landed the car genuinely stops against it — steering a stationary
+  // car does nothing, because grip scales with speed. Back off the obstacle
+  // first so this check is still about the steering.
+  let backedOff = '';
+  if (Math.abs(sDrive.heroSpeed || 0) < 1.0) {
+    await hold(page, 's', 900);
+    backedOff = ', after reversing off the obstacle the car had stopped against';
+  }
+  const sSteerFrom = await page.evaluate(SNAP);
   await hold(page, 'a', 700);
   const sSteer = await page.evaluate(SNAP);
-  check('A steers', Math.abs(sSteer.hero.x - sDrive.hero.x) > 0.3,
-    `lateral ${(sSteer.hero.x - sDrive.hero.x).toFixed(2)} m`);
+  check('A steers', Math.abs(sSteer.hero.x - sSteerFrom.hero.x) > 0.3,
+    `lateral ${(sSteer.hero.x - sSteerFrom.hero.x).toFixed(2)} m${backedOff}`);
 
   await hold(page, ' ', 900);
   const sBrake = await page.evaluate(SNAP);
@@ -209,6 +467,9 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   check('character walks again after getting out', dist(sOut.player, sWalk2.player) > 0.8,
     `moved ${dist(sOut.player, sWalk2.player).toFixed(2)} m`);
   check('the parked car stayed put while on foot', dist(sOut.hero, sWalk2.hero) < 0.5);
+
+  /* ---- 8. collision -------------------------------------------------- */
+  await collisionSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,
