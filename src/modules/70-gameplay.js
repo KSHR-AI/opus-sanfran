@@ -103,6 +103,7 @@ const S = {
   heroPrev: { x: 0, z: 0, yaw: 0, valid: false },
   out: { x: 0, z: 0, hit: false, depth: 0, nx: 0, nz: 0, push: 0 },
   unstuck: 0,
+  turnarounds: 0,        // pedestrians that gave up on a blocked lane and went back
 
   /* ---- camera boom ---- */
   boom: { k: 1, focus: null, pulled: 0, frames: 0, worst: 1, hidBody: false },
@@ -461,6 +462,8 @@ function seedActors() {
     S.pedState.push({
       hx: ped.x, hz: ped.z, px: ped.x, pz: ped.z, hs: ped.speed,
       stall: 0,
+      // Net-displacement window — see the end of resolvePeds.
+      mx: ped.x, mz: ped.z, mt: 0, blocked: 0, force: 0,
       stallSide: 0,           // chosen on the frame a stall starts, see resolvePeds
       // Which way to step around a blockage. Chosen per stall now, in
       // resolvePeds, because both sides of a lane can be solid: a facade on
@@ -627,7 +630,12 @@ function resolvePeds(dt) {
     // step aside instead, always toward the roadway because the other way is a
     // facade, and hold the lane spring off while doing it or it just pulls you
     // back into the queue. Bounded, so nobody dodges into the traffic lanes.
-    const dodging = st.stall > 0.15;
+    // `force` is the escape hatch below asserting itself over the ordinary
+    // stall counter, which drains at 2/s the moment the body twitches and so
+    // can only ever buy a third of a second of sidestep at a time — measured,
+    // that walks a pinned pedestrian sideways at 0.06 m/s, which is stuck.
+    if (st.force > 0) st.force = Math.max(0, st.force - dt);
+    const dodging = st.stall > 0.15 || st.force > 0;
     let wantX = ped.x, wantZ = ped.z;
     if (ped.mode === 'cross') {
       if (dodging) wantZ += st.side * 0.6 * dt;
@@ -675,6 +683,51 @@ function resolvePeds(dt) {
     // momentary brush never triggers a sidestep and a real queue always does.
     const held = st.hs > 0.05 && actual < st.hs * 0.35;
     st.stall = held ? Math.min(st.stall + dt, 1.5) : Math.max(0, st.stall - dt * 2);
+
+    // LAST RESORT: turn around.
+    //
+    // The sidestep above assumes the way past a blockage is to the SIDE, and
+    // for a queue on a pavement it is. It is not when the thing in the way is
+    // the end of the walkable world. Measured: a crosswalk walker whose lane
+    // runs in x from the roadway to the building line arrives at x=8.4 — the
+    // facade at 8.9 less a body radius — and never leaves. It can never reach
+    // the x it wraps at, and stepping sideways moves it ALONG the wall.
+    //
+    // The `stall` counter above cannot see this, and that is the interesting
+    // part: it charges on instantaneous SPEED, and a walker sidestepping into a
+    // wall and being pushed back out is moving at 0.6 m/s the whole time. It
+    // reads as busy. So the escape hatch is measured on NET DISPLACEMENT over a
+    // one-second window instead — the only quantity that tells a queue shuffling
+    // forward apart from a body vibrating in place. Two consecutive windows
+    // under a third of a second's worth of travel, and the pedestrian gives up
+    // and walks back the way they came, which terminates and is what a person
+    // does. (1 of 120 walkers over four presets before this; 0 after.)
+    st.mt += dt;
+    if (st.mt >= 1.0) {
+      const net = Math.hypot(ped.x - st.mx, ped.z - st.mz);
+      if (st.hs > 0.05 && net < st.hs * 0.35) {
+        st.blocked++;
+        // Escalate. Two seconds pinned buys a forced sidestep to the other
+        // side, because the common cause is a prop the walker is trying to pass
+        // on the wrong side and the ordinary dodge never armed (see above).
+        // Four buys turning round, which is the only move that always exists.
+        if (st.blocked === 2 || st.blocked === 3) {
+          st.side = -st.side || 1;
+          st.stallSide = -st.stallSide || 1;
+          st.force = 2.5;                    // two and a half seconds of real sidestep
+        } else if (st.blocked >= 4) {
+          st.blocked = 0;
+          ped.dir = -(ped.dir || 1);
+          ped.group.rotation.y = ped.mode === 'cross'
+            ? (ped.dir > 0 ? -Math.PI / 2 : Math.PI / 2)
+            : (ped.dir > 0 ? Math.PI : 0);
+          st.stall = 0;
+          st.stallSide = 0;
+          S.turnarounds++;
+        }
+      } else st.blocked = 0;
+      st.mx = ped.x; st.mz = ped.z; st.mt = 0;
+    }
   }
 }
 
@@ -1113,6 +1166,7 @@ export function install(ctx) {
         maxUs: +w.perf.maxUs.toFixed(2),
         lastUs: +(w.perf.lastUs || 0).toFixed(2),
         pedsUnstuck: S.unstuck,
+        pedsTurnedAround: S.turnarounds,
       };
     },
   });
