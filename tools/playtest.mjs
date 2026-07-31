@@ -62,8 +62,17 @@ const SNAP = () => {
     hero: v ? { x: v.hero.group.position.x, y: v.hero.group.position.y, z: v.hero.group.position.z } : null,
     heroSpeed: v && v.heroSpeed ? v.heroSpeed() : null,
     camera: { x: c.position.x, y: c.position.y, z: c.position.z },
-    hudShown: !!(document.getElementById('gameplay-hint')
-      && document.getElementById('gameplay-hint').style.display !== 'none'),
+    // The hint is laid out at install time and revealed by fading it in, not by
+    // flipping display — flipping display cost 45-56 ms on the first key press,
+    // see makeHud in 70-gameplay.js. So "shown" is now a question about the
+    // COMPUTED opacity, which is also the honest question: that is what decides
+    // whether a single pixel of it can reach a screenshot.
+    hudShown: (() => {
+      const el = document.getElementById('gameplay-hint');
+      if (!el) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.01;
+    })(),
     errors: (window.__ERRORS || []).length,
   };
 };
@@ -74,11 +83,100 @@ const fin = (o) => o && Number.isFinite(o.x) && Number.isFinite(o.y) && Number.i
 /* ------------------------------------------------------ collision probes -- */
 
 /**
- * Everything below runs INSIDE the page because the assertions are geometric:
- * "is the player inside a building footprint" is only answerable against
- * `buildings.boxes`, and shipping those out to node and back for every sample
- * would be slower and no clearer.
+ * Everything below runs INSIDE the page because the assertions are geometric.
+ *
+ * TWO KINDS OF ORACLE, AND WHY THE SECOND ONE HAD TO BE ADDED
+ *   Most checks here ask "is the player inside a building footprint", answered
+ *   against `buildings.boxes`. That is the SAME LIST the collision solver
+ *   consumes, so it can only ever prove that the solver agrees with itself. A
+ *   wall the buildings module drew and never published cannot fail such a test
+ *   — and for three rounds four whole generator loops (the cross-street corner
+ *   rows, the street past z=-352, the hillside carpet, the downtown towers) and
+ *   every single street prop were exactly that: meshes you sprinted through,
+ *   with a green suite.
+ *
+ *   So `INSTALL_SOLID` below asks the other question, of the RENDERED MESHES:
+ *   is the body standing inside something the city actually draws, and did it
+ *   stop on the near side of it. Nothing in that path reads a footprint, so a
+ *   missing publisher fails it — verified by running these checks against the
+ *   build before the publishers existed, where five of them go red.
  */
+
+/**
+ * Install the rendered-geometry probe: `window.__solid`.
+ *
+ * `inside(x, z, h)` fires eight horizontal rays from the point and looks at
+ * whether the FIRST surface each one meets is a back face. Standing outside a
+ * mesh you see its front; standing inside you see the inner side of the shell
+ * in every direction. Requiring all eight is what makes it robust here — the
+ * batched geometry is single-sided and open in places (a `fabric` block draws
+ * four faces of six), so a crossing-parity test would call half the open street
+ * "inside", and a decorative shell you can brush past (a stoop's cheek walls)
+ * never reaches eight.
+ *
+ * Materials are flipped to DoubleSide for the duration, because a FrontSide
+ * raycast cannot see a back face at all and this whole probe would silently
+ * report "outside" everywhere — which is precisely the way a check like this
+ * fails open.
+ */
+const INSTALL_SOLID = () => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const meshes = () => {
+    const out = [];
+    const b = M.registry.get('buildings');
+    const sp = M.registry.get('street-props');
+    for (const root of [b && b.group, sp && sp.root]) {
+      if (root) root.traverse((o) => { if (o.isMesh) out.push(o); });
+    }
+    return out;
+  };
+  const ray = new T.Raycaster();
+  const nrm = new T.Vector3();
+  const nm = new T.Matrix3();
+  const DIRS = [];
+  for (let i = 0; i < 8; i++) DIRS.push(new T.Vector3(Math.cos(i * Math.PI / 4), 0, Math.sin(i * Math.PI / 4)));
+
+  const withDoubleSide = (fn) => {
+    const list = meshes();
+    const saved = new Map();
+    for (const m of list) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mm of mats) if (!saved.has(mm)) { saved.set(mm, mm.side); mm.side = T.DoubleSide; }
+    }
+    try { return fn(list); } finally { for (const [mm, s] of saved) mm.side = s; }
+  };
+
+  window.__solid = {
+    /** How many of eight directions meet a back face first. 8 = inside. */
+    inside(x, z, h = 0.95) {
+      return withDoubleSide((list) => {
+        const g = M.registry.get('actors').groundAt(x, z);
+        let back = 0;
+        for (const d of DIRS) {
+          ray.set(new T.Vector3(x, g + h, z), d);
+          ray.far = 400;
+          const r = ray.intersectObjects(list, false);
+          if (!r.length) continue;
+          nrm.copy(r[0].face.normal).applyNormalMatrix(nm.getNormalMatrix(r[0].object.matrixWorld));
+          if (nrm.dot(d) > 0) back++;
+        }
+        return back;
+      });
+    },
+    /** Distance from (x,z) along (dx,dz) to the first rendered surface. */
+    surface(x, z, dx, dz, h = 0.95, far = 90) {
+      return withDoubleSide((list) => {
+        const g = M.registry.get('actors').groundAt(x, z);
+        ray.set(new T.Vector3(x, g + h, z), new T.Vector3(dx, 0, dz).normalize());
+        ray.far = far;
+        const r = ray.intersectObjects(list, false);
+        return r.length ? { d: r[0].distance, name: r[0].object.name } : null;
+      });
+    },
+  };
+  return true;
+};
 
 /** Where is the body, and is it inside any published building footprint? */
 const WHERE = () => {
@@ -107,13 +205,15 @@ const WHERE = () => {
  * for its first ~60 m, so a test that just picked the nearest wall would be
  * measuring a collision with a Buick.
  */
-const FIND_WALL = ([approach, pad, minWidth]) => {
+const FIND_WALL = ([approach, pad, minWidth, propPad]) => {
   const M = window.__MIRAGE;
   const b = M.registry.get('buildings');
   const v = M.registry.get('vehicles');
+  const sp = M.registry.get('street-props');
   if (!b || !b.boxes) return null;
   for (const q of b.boxes) {
     if (q.max[2] - q.min[2] < minWidth) continue;
+    if (Math.abs(q.min[0]) > 12 && Math.abs(q.max[0]) > 12) continue;   // main-street frontage only
     const side = q.min[0] > 0 ? 1 : -1;
     const fx = side > 0 ? q.min[0] : q.max[0];         // street-facing plane
     const zc = (q.min[2] + q.max[2]) * 0.5;
@@ -121,6 +221,13 @@ const FIND_WALL = ([approach, pad, minWidth]) => {
     const lo = Math.min(startX, fx) - pad, hi = Math.max(startX, fx) + pad;
     const blocked = v && v.all.some((c) => Math.abs(c.z - zc) < pad && c.x > lo && c.x < hi);
     if (blocked) continue;
+    // Street furniture is solid too, and a run at a wall that clips a parking
+    // meter on the way in is measuring the meter. `propPad` is the half-width
+    // of whatever is being driven at, plus the prop's own reach.
+    if (propPad && sp && sp.solids && sp.solids.some((s) => {
+      const rz = (s.r || s.hz) + propPad;
+      return Math.abs(s.z - zc) < rz && s.x > lo && s.x < hi;
+    })) continue;
     return { fx, zc, startX, side, z0: q.min[2], z1: q.max[2] };
   }
   return null;
@@ -136,6 +243,9 @@ const PLACE = ([x, z, yaw]) => {
   p.actor.speed = 0;
   return g.aim(yaw);
 };
+
+/** Swing the rig without moving the body — for pointing the camera boom. */
+const PLACE_AIM = (yaw) => window.__MIRAGE.registry.get('gameplay').aim(yaw);
 
 /** Nearest parked (non-driving) vehicle and how far outside its body we are. */
 const CAR_CLEARANCE = () => {
@@ -206,10 +316,11 @@ async function collisionSuite(page, check) {
     const c = window.__MIRAGE.registry.get('collision');
     return c ? c.stats : null;
   });
-  check('collision world assembled from real building footprints',
-    !!stats && stats.ready && stats.statics >= 20 && stats.cells > 0,
+  check('collision world assembled from real building and prop footprints',
+    !!stats && stats.ready && stats.statics >= 20 && stats.cells > 0 && stats.props > 0,
     stats && stats.ready
-      ? `${stats.statics} footprints, ${stats.cells} grid cells, ${stats.buildMs} ms to build`
+      ? `${stats.statics} footprints (${stats.buildings} from buildings, ${stats.props} props as `
+        + `cylinders), ${stats.cells} grid cells, ${stats.buildMs} ms to build`
       : 'collision service missing or never built');
 
   const crowd = await page.evaluate(() => {
@@ -252,8 +363,21 @@ async function collisionSuite(page, check) {
     `closest pair ${minGap.toFixed(3)} m apart (bodies are 0.56 m wide), `
     + `${stuck}/${c0.length} walkers with no net travel in 6 s`);
 
+  /* Everything from here on is about ARCHITECTURE, and pedestrians are solid
+     to the player now — an oncoming walker in a 0.9 m lane genuinely stops you,
+     which is the point, but it also means a crowd standing in the test lane
+     silently turns a wall-sliding measurement into a crowd measurement. So the
+     crowd is walked off the block first, once, and said out loud. Every crowd
+     assertion above has already run against the real crowd. */
+  const cleared = await page.evaluate(() => {
+    const a = window.__MIRAGE.registry.get('actors');
+    if (!a || !a.peds) return 0;
+    for (const p of a.peds) { p.z -= 900; p.group.position.z -= 900; }
+    return a.peds.length;
+  });
+
   /* ---- walk at a facade ------------------------------------------------ */
-  const wall = await page.evaluate(FIND_WALL, [4.0, 3.4, 7]);
+  const wall = await page.evaluate(FIND_WALL, [4.0, 3.4, 7, 0.5]);
   if (!wall) {
     check('walking into a facade does not enter the footprint', false, 'no facade with a vehicle-free approach');
     check('the body actually reached the wall it was walked at', false, 'no facade with a vehicle-free approach');
@@ -266,7 +390,8 @@ async function collisionSuite(page, check) {
     const w1 = await page.evaluate(WHERE);
     const off = Math.abs(wall.fx - w1.x);
     check('walking into a facade does not enter the footprint', w1.inside === -1,
-      `walked 4.0 m at the wall at x=${wall.fx.toFixed(2)} from a placed start; inside=${w1.inside}, ended x=${w1.x.toFixed(2)}`);
+      `walked 4.0 m at the wall at x=${wall.fx.toFixed(2)} from a placed start with the `
+      + `${cleared}-strong crowd walked off the block; inside=${w1.inside}, ended x=${w1.x.toFixed(2)}`);
     check('the body actually reached the wall it was walked at', off > 0.15 && off < 0.75,
       `stopped ${off.toFixed(2)} m off the facade plane (body radius 0.34)`);
 
@@ -311,7 +436,7 @@ async function collisionSuite(page, check) {
   }
 
   /* ---- drive into a facade --------------------------------------------- */
-  const hwall = await page.evaluate(FIND_WALL, [8.0, 4.4, 9]);
+  const hwall = await page.evaluate(FIND_WALL, [8.0, 4.4, 9, 1.3]);
   if (!hwall) {
     check('driving the hero car at a facade does not put it inside the footprint', false, 'no facade with a vehicle-free approach');
     check('the wall takes the car speed', false, 'no facade with a vehicle-free approach');
@@ -343,6 +468,173 @@ async function collisionSuite(page, check) {
     if (mode === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(150); }
   }
 
+  /* ---- the city is solid, judged against what it DRAWS ------------------
+     Six routes, each aimed at a class of geometry that used to have no
+     collision publisher at all. The TARGET of every route is found by
+     raycasting the rendered meshes, not by reading a footprint: the harness
+     picks a heading, asks where the first real surface is, and walks the body
+     from 6 m short of it to 2.5 m past it. Two things then have to be true —
+     the body stopped on the near side, and it is not standing inside anything
+     the city draws. A mesh with no footprint fails both. */
+  await page.evaluate(INSTALL_SOLID);
+  const ROUTES = [
+    { name: 'cross-street corner row', x: 46, z: -84, dx: 0, dz: -1 },
+    { name: 'the street past z=-352', x: 4, z: -360, dx: 1, dz: 0 },
+    { name: 'the hillside carpet', x: 60, z: -528, dx: 1, dz: 0 },
+    { name: 'a downtown tower', x: 24, z: -700, dx: -1, dz: 0 },
+    { name: 'the kerbside prop line', x: 7.8, z: -8, dx: 0, dz: -1 },
+    { name: 'the kerbside prop line, far side', x: -7.8, z: -8, dx: 0, dz: -1 },
+  ];
+  const solidReport = [];
+  let probed = 0, through = 0, embedded = 0;
+  for (const rt of ROUTES) {
+    const hit = await page.evaluate(([x, z, dx, dz]) => window.__solid.surface(x, z, dx, dz),
+      [rt.x, rt.z, rt.dx, rt.dz]);
+    if (!hit || hit.d < 7) { solidReport.push(`${rt.name}: nothing drawn on that heading`); continue; }
+    const sx = rt.x + rt.dx * (hit.d - 6), sz = rt.z + rt.dz * (hit.d - 6);
+    // The run-up has to start in the open. A start already inside a shell is
+    // not a pass-through test, it is a depenetration test.
+    const startBack = await page.evaluate(([x, z]) => window.__solid.inside(x, z), [sx, sz]);
+    if (startBack >= 8) { solidReport.push(`${rt.name}: no clear run-up (start is inside a shell)`); continue; }
+    probed++;
+    await page.evaluate(PLACE, [sx, sz, Math.atan2(-rt.dx, -rt.dz)]);
+    await page.waitForTimeout(140);
+    await page.keyboard.down('Shift');
+    await hold(page, 'w', 2400);
+    await page.keyboard.up('Shift');
+    const end = await page.evaluate(WHERE);
+    const progress = (end.x - sx) * rt.dx + (end.z - sz) * rt.dz;    // metres advanced
+    const back = await page.evaluate(([x, z]) => window.__solid.inside(x, z), [end.x, end.z]);
+    const wentThrough = progress > 6;      // 6 m is where the drawn surface is
+    if (wentThrough) through++;
+    if (back >= 8) embedded++;
+    solidReport.push(`${rt.name}: surface ${hit.d.toFixed(1)} m out (${hit.name}), `
+      + `sprint advanced ${progress.toFixed(2)} m, ${back}/8 rays hit a back face`);
+  }
+  check('sprinting at anything the city draws stops on the near side of it',
+    probed >= 4 && through === 0,
+    `${probed}/${ROUTES.length} headings had drawn geometry; ${through} run(s) went through it — `
+    + solidReport.join(' · '));
+  check('the body never ends up standing inside rendered geometry',
+    probed >= 4 && embedded === 0,
+    `${embedded} of ${probed} probe endpoints were inside a rendered shell `
+    + '(8 of 8 horizontal rays meeting a back face)');
+
+  /* ---- the pavement is solid AND still walkable ------------------------
+     Making street furniture solid is only half the job: this street's usable
+     pavement is 1.5 m, so furniture scattered across it would wall the block
+     off. 40-street-props reserves a lane against the building line; this walks
+     a body-sized circle down the whole frontage and fails if anything is
+     standing in it. */
+  const lane = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const c = M.registry.get('collision');
+    const sp = M.registry.get('street-props');
+    const a = M.registry.get('actors');
+    c.ensure();
+    if (!sp || !sp.throughZone) return null;
+    const fx = sp.throughZone.outer;
+    const r = c.radii.player;
+    let n = 0; const blocked = [];
+    for (const side of [-1, 1]) {
+      for (let z = 20; z > -250; z -= 0.5) {
+        const x = side * (fx - r - 0.12);
+        const y = a.groundAt(x, z);
+        n++;
+        if (c.overlaps(x, z, r, { dynamic: false, yLo: y - 0.6, yHi: y + 1.85 })) {
+          blocked.push([+x.toFixed(2), +z.toFixed(1)]);
+        }
+      }
+    }
+    return { n, blocked: blocked.length, where: blocked.slice(0, 4), lane: sp.throughZone.width, solids: sp.solids.length };
+  });
+  check('street furniture is solid and the pavement is still walkable',
+    !!lane && lane.solids > 40 && lane.blocked === 0,
+    lane ? `${lane.solids} solid props published; a ${(2 * 0.34).toFixed(2)} m body fits the `
+      + `${lane.lane.toFixed(2)} m lane at the building line for all ${lane.n} samples over 270 m of `
+      + `both frontages, ${lane.blocked} blocked${lane.where.length ? ` at ${JSON.stringify(lane.where)}` : ''}`
+      : 'street-props published no through zone');
+
+  /* ---- and no invisible walls in the road ------------------------------
+     The other half of making 300+ new footprints solid: 210 of them are houses
+     standing tens of metres up the hillside and 27 are towers sitting off the
+     grid. Get either wrong — an infinite column under a hillside house, a
+     bounding box round a rotated tower — and the result is a wall across a road
+     with nothing drawn on it. This sweeps the carriageway to z=-620, which is
+     as far as 30-buildings promises to keep the downtown corridor open
+     (`if (Math.abs(x) < 26 && z > -620) continue`); past that the towers stand
+     in the street on purpose and being stopped by one is correct. */
+  const road = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const c = M.registry.get('collision');
+    const a = M.registry.get('actors');
+    c.ensure();
+    let n = 0; const hits = [];
+    for (let z = 20; z > -620; z -= 1) {
+      for (const x of [-5, -3, 0, 3, 5]) {
+        n++;
+        const y = a.groundAt(x, z);
+        if (c.overlaps(x, z, 0.34, { dynamic: false, yLo: y - 0.6, yHi: y + 1.85 })) hits.push([x, z]);
+      }
+    }
+    return { n, blocked: hits.length, where: hits.slice(0, 4) };
+  });
+  check('no footprint puts an invisible wall on the open carriageway',
+    road.blocked === 0,
+    `${road.n} points across 640 m of roadway, ${road.blocked} inside a static`
+    + (road.where.length ? ` at ${JSON.stringify(road.where)}` : ''));
+
+  /* ---- a pedestrian is a body, not a ghost -----------------------------
+     One pedestrian is PINNED for the duration — held at a fixed point by a rAF
+     hook — so the measurement is about the player and not about how far the
+     crowd got shoved. Before the player's solve consulted actors at all, this
+     run passed clean through: centres 9 mm apart at the closest, and the same
+     10.6 m of travel as an empty street. */
+  const ped = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const a = M.registry.get('actors');
+    if (!a || !a.peds || !a.peds.length) return false;
+    const p = M.registry.get('player');
+    const q = a.peds[0];
+    window.__pin = { q, x: 0, z: 0, min: Infinity };
+    const loop = () => {
+      const s = window.__pin;
+      s.q.x = s.x; s.q.z = s.z;
+      s.q.group.position.set(s.x, a.groundAt(s.x, s.z), s.z);
+      const d = Math.hypot(p.position.x - s.x, p.position.z - s.z);
+      if (d < s.min) s.min = d;
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+    for (let i = 1; i < a.peds.length; i++) { a.peds[i].z -= 600; a.peds[i].group.position.z -= 600; }
+    return true;
+  });
+  if (!ped) {
+    check('a pedestrian stops a player who runs into them', false, 'no crowd in this preset');
+  } else {
+    const runAt = async (pinZ) => {
+      await page.evaluate(([z]) => { window.__pin.z = z; }, [pinZ]);
+      await page.evaluate(PLACE, [0, -34, 0]);          // yaw 0 walks toward -Z
+      await page.waitForTimeout(200);
+      await page.evaluate(() => { window.__pin.min = Infinity; });
+      await page.keyboard.down('Shift');
+      await hold(page, 'w', 2200);
+      await page.keyboard.up('Shift');
+      const e = await page.evaluate(WHERE);
+      const min = await page.evaluate(() => window.__pin.min);
+      return { z: e.z, travelled: -34 - e.z, min };
+    };
+    const hitPed = await runAt(-40);
+    const clear = await runAt(-140);
+    check('a pedestrian stops a player who runs into them',
+      hitPed.min > 0.5 && hitPed.z > -40 && hitPed.travelled < clear.travelled * 0.8,
+      `sprinted 6 m at a pinned pedestrian: closest approach ${hitPed.min.toFixed(3)} m `
+      + `(bodies are 0.34 + 0.28 = 0.62 m), ended at z=${hitPed.z.toFixed(2)} `
+      + `(${hitPed.z > -40 ? 'near side' : 'PAST the pedestrian'}), `
+      + `${hitPed.travelled.toFixed(2)} m travelled against ${clear.travelled.toFixed(2)} m with the lane clear`);
+    await page.evaluate(() => { window.__pin.z = -600; });
+  }
+
   /* ---- cost ------------------------------------------------------------ */
   const us = await page.evaluate(() => {
     const c = window.__MIRAGE.registry.get('collision');
@@ -351,6 +643,127 @@ async function collisionSuite(page, check) {
   });
   check('collision costs a fraction of a frame', Number.isFinite(us) && us < 250,
     `${us.toFixed(1)} µs per frame for the whole world (player + hero + crowd), 16667 µs available`);
+}
+
+/* ------------------------------------------------------------------ camera -- */
+
+/**
+ * The camera is the one thing in this game the player looks THROUGH, and until
+ * this round nothing tested it at all — for the simple reason that mouse look
+ * needs pointer lock, and pointer lock cannot be obtained in an automated
+ * browser (the window is never the OS foreground window, and Chrome denies the
+ * request without a word in the console). So every claim about the camera was
+ * unfalsifiable. `gameplay.look()` closes that hole: it feeds exactly the
+ * deltas the captured-pointer mousemove handler produces, so these assertions
+ * exercise the real rig and not a test-only path.
+ *
+ * The check that matters most is the first one. Both third-person rigs place
+ * the camera at a rigid offset from the body with no idea whether anything is
+ * in the way; stand a metre in front of a shopfront and the camera used to be
+ * INSIDE the shop, with the frame full of the back of a wall and the character
+ * you are steering hidden behind it. Photographed before the fix existed.
+ */
+async function cameraSuite(page, check) {
+  const api = await page.evaluate(() => {
+    const g = window.__MIRAGE.registry.get('gameplay');
+    return { look: typeof g.look === 'function', camera: !!g.camera };
+  });
+  check('gameplay exposes look input and camera telemetry', api.look && api.camera);
+  if (!api.look) return;
+
+  /* ---- 1. back the player up to a facade and watch the boom -------------
+     The body is WALKED into the wall rather than teleported next to it, so the
+     solver decides where it legitimately comes to rest — a placed body could be
+     sitting inside a footprint, and then "the camera is in a wall" would be
+     true of the player too and prove nothing. Then the rig is swung round so
+     the boom points straight through the facade the body is leaning on: the
+     exact configuration that used to fill the frame with the inside of a shop. */
+  const wall = await page.evaluate(FIND_WALL, [4.0, 3.4, 7, 0.5]);
+  if (!wall) {
+    check('camera stays out of the architecture with the player backed onto a facade',
+      false, 'no facade with a clear approach in this preset');
+    check('the boom actually had to shorten to do it', false, 'no facade');
+    check('camera never ends up under the road', false, 'no facade');
+  } else {
+    await page.evaluate(PLACE, [wall.startX, wall.zc, wall.side > 0 ? -Math.PI / 2 : Math.PI / 2]);
+    await page.waitForTimeout(90);
+    await hold(page, 'w', 2600);
+    // Camera sits at player + (sin yaw, cos yaw) * dist, so this aims the boom
+    // at the wall the body just stopped against.
+    await page.evaluate(PLACE_AIM, wall.side > 0 ? Math.PI / 2 : -Math.PI / 2);
+    await page.waitForTimeout(700);
+    const r = await page.evaluate(() => {
+      const M = window.__MIRAGE;
+      const c = M.camera;
+      const b = M.registry.get('buildings');
+      let inside = 0;
+      for (const bx of b.boxes) {
+        const y0 = Number.isFinite(bx.min[1]) ? bx.min[1] : -1e9;
+        const y1 = Number.isFinite(bx.max[1]) ? bx.max[1] : 1e9;
+        if (c.position.y < y0 || c.position.y > y1) continue;
+        if (typeof bx.yaw === 'number') {
+          const dx = c.position.x - bx.cx, dz = c.position.z - bx.cz;
+          const co = Math.cos(-bx.yaw), si = Math.sin(-bx.yaw);
+          const lx = dx * co - dz * si, lz = dx * si + dz * co;
+          if (Math.abs(lx) <= bx.hx && Math.abs(lz) <= bx.hz) inside++;
+        } else if (c.position.x >= bx.min[0] && c.position.x <= bx.max[0]
+          && c.position.z >= bx.min[2] && c.position.z <= bx.max[2]) inside++;
+      }
+      const p = M.registry.get('player');
+      const col = M.registry.get('collision');
+      return {
+        inside,
+        bodyInside: col.overlaps(p.position.x, p.position.z, 0.05, { dynamic: false }),
+        boom: M.registry.get('gameplay').camera,
+        dist: Math.hypot(c.position.x - p.position.x, c.position.z - p.position.z),
+        above: c.position.y - M.registry.get('actors').groundAt(c.position.x, c.position.z),
+      };
+    });
+    check('camera stays out of the architecture with the player backed onto a facade',
+      r.inside === 0 && !r.bodyInside,
+      `camera inside ${r.inside} published footprint(s) (body inside: ${r.bodyInside}); boom pulled to `
+      + `${(r.boom.boomK * 100).toFixed(0)}% (${r.dist.toFixed(2)} m behind the body)`);
+    check('the boom actually had to shorten to do it', r.boom.framesPulledIn > 0,
+      `${r.boom.framesPulledIn}/${r.boom.frames} frames needed a pull-in, `
+      + `shortest ${(r.boom.shortestFraction * 100).toFixed(0)}% of full length`);
+    check('camera never ends up under the road', r.above > 0.2,
+      `${r.above.toFixed(2)} m above the surface below it`);
+  }
+
+  /* ---- 2. look input reaches the live rig -------------------------------
+     Out in the open first: the previous block deliberately leaves the body
+     jammed against a facade with the boom collapsed to its floor, and orbiting
+     a 0.35 m stick would measure the floor rather than the look input. */
+  if (wall) {
+    await page.evaluate(PLACE, [wall.startX, wall.zc, 0]);
+    await page.waitForTimeout(400);
+  }
+  const look = await page.evaluate(() => new Promise((resolve) => {
+    const M = window.__MIRAGE;
+    const g = M.registry.get('gameplay');
+    const p = M.registry.get('player');
+    const c = M.camera;
+    const before = { x: c.position.x, z: c.position.z, yaw: p.rig ? p.rig.yaw : null };
+    let n = 0;
+    const step = () => {
+      g.look(0.02, 0);                       // ~ a slow drag right, 40 frames of it
+      if (++n < 40) requestAnimationFrame(step);
+      else requestAnimationFrame(() => resolve({
+        before,
+        after: { x: c.position.x, z: c.position.z, yaw: p.rig ? p.rig.yaw : null },
+        body: { x: p.position.x, z: p.position.z },
+      }));
+    };
+    requestAnimationFrame(step);
+  }));
+  const swung = Math.hypot(look.after.x - look.before.x, look.after.z - look.before.z);
+  check('look input swings the camera around the body', swung > 0.4,
+    `camera moved ${swung.toFixed(2)} m around the player under 0.8 rad of look input`);
+  const rBefore = Math.hypot(look.before.x - look.body.x, look.before.z - look.body.z);
+  const rAfter = Math.hypot(look.after.x - look.body.x, look.after.z - look.body.z);
+  check('looking around orbits the body rather than pushing the camera away',
+    Math.abs(rAfter - rBefore) < 1.2,
+    `boom ${rBefore.toFixed(2)} m -> ${rAfter.toFixed(2)} m`);
 }
 
 /* ------------------------------------------------------------------- suite -- */
@@ -497,6 +910,9 @@ async function runPreset(browser, baseUrl, preset, timeout) {
 
   /* ---- 8. collision -------------------------------------------------- */
   await collisionSuite(page, check);
+
+  /* ---- 9. camera ------------------------------------------------------ */
+  await cameraSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,

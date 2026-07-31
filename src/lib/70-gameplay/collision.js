@@ -9,11 +9,22 @@
  *   more per frame than the entire rest of this module.
  *
  * WHAT IS SOLID
- *   STATIC   axis-aligned building footprints, taken from `buildings.boxes`.
- *            They are already world-space AABBs with the facade plane on the
- *            near face, which is exactly the surface a player walks into.
+ *   STATIC   building footprints from `buildings.boxes` — axis-aligned, except
+ *            the downtown towers, which carry their own yaw — and upright
+ *            cylinders for street furniture from `street-props.solids`. Both
+ *            are published by the piece that built the mesh, so anything the
+ *            city draws can be made solid without this file knowing what it is.
  *   DYNAMIC  every vehicle, as an oriented box built from `{x, z, yaw}` and
  *            `spec.len/wid`; and every actor, as a circle.
+ *
+ * WHY STATICS CARRY A VERTICAL SPAN
+ *   The solve is still 2D, but a footprint whose solidity ran from -inf to
+ *   +inf would put an invisible wall on the roadway for every one of the 210
+ *   houses standing 40 m up the hillside beside it. So each static keeps the
+ *   [y0, y1] band its mesh actually occupies and a query carries the band the
+ *   body occupies; boxes that cannot touch the body vertically are skipped
+ *   before any geometry runs. A query that passes no band tests everything,
+ *   which is what every caller did before this existed.
  *
  * HOW IT RESOLVES — SLIDING, NOT STOPPING
  *   `moveCircle` walks the requested displacement in substeps no longer than
@@ -147,8 +158,17 @@ function pushOutBoxFromBox(ax, az, ahx, ahz, ac, as, bx, bz, bhx, bhz, bc, bs, o
 
 export class CollisionWorld {
   constructor() {
-    /* Static AABBs, flat arrays so the hot loop never chases object pointers. */
+    /* Statics, flat arrays so the hot loop never chases object pointers.
+       skind 0 = AABB (sx0..sz1), 1 = upright cylinder (scx, scz, sr),
+       2 = oriented box (scx, scz, shx, shz, sc, ss).
+       sx0..sz1 is always the world AABB, and always what the grid buckets on.
+       sy0/sy1 is the vertical band the thing occupies, in world metres. */
     this.sx0 = []; this.sz0 = []; this.sx1 = []; this.sz1 = [];
+    this.skind = []; this.scx = []; this.scz = []; this.sr = [];
+    this.shx = []; this.shz = []; this.sc = []; this.ss = [];
+    this.sy0 = []; this.sy1 = [];
+    this.staticCircles = 0;
+    this.staticOBBs = 0;
     this.staticGrid = new Map();
 
     /* Dynamic bodies. kind 0 = oriented box, 1 = circle. */
@@ -171,16 +191,17 @@ export class CollisionWorld {
   clearStatics() {
     this.sx0.length = 0; this.sz0.length = 0;
     this.sx1.length = 0; this.sz1.length = 0;
+    this.skind.length = 0; this.scx.length = 0; this.scz.length = 0; this.sr.length = 0;
+    this.shx.length = 0; this.shz.length = 0; this.sc.length = 0; this.ss.length = 0;
+    this.sy0.length = 0; this.sy1.length = 0;
+    this.staticCircles = 0;
+    this.staticOBBs = 0;
     this.staticGrid.clear();
   }
 
-  /** Add one world-space AABB footprint. Grown boxes are the caller's problem. */
-  addStaticBox(x0, z0, x1, z1) {
-    const i = this.sx0.length;
-    this.sx0.push(Math.min(x0, x1) - SKIN); this.sx1.push(Math.max(x0, x1) + SKIN);
-    this.sz0.push(Math.min(z0, z1) - SKIN); this.sz1.push(Math.max(z0, z1) + SKIN);
-    const ix0 = Math.floor(this.sx0[i] * CELL_INV), ix1 = Math.floor(this.sx1[i] * CELL_INV);
-    const iz0 = Math.floor(this.sz0[i] * CELL_INV), iz1 = Math.floor(this.sz1[i] * CELL_INV);
+  _bucketStatic(i, x0, z0, x1, z1) {
+    const ix0 = Math.floor(x0 * CELL_INV), ix1 = Math.floor(x1 * CELL_INV);
+    const iz0 = Math.floor(z0 * CELL_INV), iz1 = Math.floor(z1 * CELL_INV);
     for (let ix = ix0; ix <= ix1; ix++) {
       for (let iz = iz0; iz <= iz1; iz++) {
         const k = bkey(ix, iz);
@@ -189,10 +210,70 @@ export class CollisionWorld {
         list.push(i);
       }
     }
+  }
+
+  /**
+   * Add one world-space AABB footprint. Grown boxes are the caller's problem.
+   * `y0`/`y1` default to an infinite column, which is what every caller wanted
+   * before statics had a height at all.
+   */
+  addStaticBox(x0, z0, x1, z1, y0 = -Infinity, y1 = Infinity) {
+    const i = this.skind.length;
+    this.skind.push(0);
+    this.sx0.push(Math.min(x0, x1) - SKIN); this.sx1.push(Math.max(x0, x1) + SKIN);
+    this.sz0.push(Math.min(z0, z1) - SKIN); this.sz1.push(Math.max(z0, z1) + SKIN);
+    this.scx.push(0); this.scz.push(0); this.sr.push(0);
+    this.shx.push(0); this.shz.push(0); this.sc.push(1); this.ss.push(0);
+    this.sy0.push(Math.min(y0, y1)); this.sy1.push(Math.max(y0, y1));
+    this._bucketStatic(i, this.sx0[i], this.sz0[i], this.sx1[i], this.sz1[i]);
     return i;
   }
 
-  get staticCount() { return this.sx0.length; }
+  /**
+   * Add one footprint that is NOT axis-aligned. The 27 downtown towers are the
+   * only things in this city that need it, and they need it badly: their
+   * bounding box overshoots the drawn shell by up to 5 m at a corner, and one
+   * of them at dusk put that overshoot across the carriageway — an invisible
+   * wall in the middle of a road you can drive down. `yaw` follows the same
+   * convention as makeRotationY: local +x maps to (cos, -sin).
+   */
+  addStaticOBB(cx, cz, hx, hz, yaw, y0 = -Infinity, y1 = Infinity) {
+    const i = this.skind.length;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const ehx = hx + SKIN, ehz = hz + SKIN;
+    const ex = Math.abs(c) * ehx + Math.abs(s) * ehz;
+    const ez = Math.abs(s) * ehx + Math.abs(c) * ehz;
+    this.skind.push(2);
+    this.sx0.push(cx - ex); this.sx1.push(cx + ex);
+    this.sz0.push(cz - ez); this.sz1.push(cz + ez);
+    this.scx.push(cx); this.scz.push(cz); this.sr.push(0);
+    this.shx.push(ehx); this.shz.push(ehz); this.sc.push(c); this.ss.push(s);
+    this.sy0.push(Math.min(y0, y1)); this.sy1.push(Math.max(y0, y1));
+    this.staticOBBs++;
+    this._bucketStatic(i, cx - ex, cz - ez, cx + ex, cz + ez);
+    return i;
+  }
+
+  /**
+   * Add one upright cylinder — a pole, a hydrant, a tree trunk. A circle rather
+   * than a square because street furniture is what a body brushes past at a
+   * glancing angle more than anything else in the city, and a square post
+   * catches a corner where a round one lets you slide off.
+   */
+  addStaticCircle(cx, cz, r, y0 = -Infinity, y1 = Infinity) {
+    const i = this.skind.length;
+    const rr = r + SKIN;
+    this.skind.push(1);
+    this.sx0.push(cx - rr); this.sx1.push(cx + rr);
+    this.sz0.push(cz - rr); this.sz1.push(cz + rr);
+    this.scx.push(cx); this.scz.push(cz); this.sr.push(rr);
+    this.sy0.push(Math.min(y0, y1)); this.sy1.push(Math.max(y0, y1));
+    this.staticCircles++;
+    this._bucketStatic(i, cx - rr, cz - rr, cx + rr, cz + rr);
+    return i;
+  }
+
+  get staticCount() { return this.skind.length; }
   get cellCount() { return this.staticGrid.size; }
 
   /* ------------------------------------------------------------ dynamics -- */
@@ -253,6 +334,8 @@ export class CollisionWorld {
     const wantDyn = opts.dynamic !== false && mask !== 0;
     const wantStatic = opts.statics !== false;
     const self = opts.self;
+    const yLo = opts.yLo ?? -Infinity;
+    const yHi = opts.yHi ?? Infinity;
     let deepest = 0;
     let cx = px, cz = pz;
 
@@ -267,7 +350,13 @@ export class CollisionWorld {
         if (sl) {
           for (let n = 0; n < sl.length; n++) {
             const j = sl[n];
-            const d = pushOutAABB(cx, cz, r, this.sx0[j], this.sz0[j], this.sx1[j], this.sz1[j], _push);
+            if (this.sy1[j] < yLo || this.sy0[j] > yHi) continue;
+            const kind = this.skind[j];
+            const d = kind === 1
+              ? pushOutAABB(cx, cz, r + this.sr[j], this.scx[j], this.scz[j], this.scx[j], this.scz[j], _push)
+              : (kind === 2
+                ? pushOutOBB(cx, cz, r, this.scx[j], this.scz[j], this.shx[j], this.shz[j], this.sc[j], this.ss[j], _push)
+                : pushOutAABB(cx, cz, r, this.sx0[j], this.sz0[j], this.sx1[j], this.sz1[j], _push));
             if (d <= 0) continue;
             cx += _push.x; cz += _push.z;
             acc.x += _push.x; acc.z += _push.z;
@@ -363,6 +452,8 @@ export class CollisionWorld {
     const wantDyn = opts.dynamic !== false && mask !== 0;
     const wantStatic = opts.statics !== false;
     const self = opts.self;
+    const yLo = opts.yLo ?? -Infinity;
+    const yHi = opts.yHi ?? Infinity;
     let deepest = 0;
     let cx = px, cz = pz;
     // Conservative world-space extent of the oriented box.
@@ -380,11 +471,24 @@ export class CollisionWorld {
         if (sl) {
           for (let n = 0; n < sl.length; n++) {
             const j = sl[n];
-            const bx = (this.sx0[j] + this.sx1[j]) * 0.5;
-            const bz = (this.sz0[j] + this.sz1[j]) * 0.5;
-            const d = pushOutBoxFromBox(cx, cz, hw, hl, c, s,
-              bx, bz, (this.sx1[j] - this.sx0[j]) * 0.5, (this.sz1[j] - this.sz0[j]) * 0.5,
-              1, 0, _push);
+            if (this.sy1[j] < yLo || this.sy0[j] > yHi) continue;
+            let d;
+            const kind = this.skind[j];
+            if (kind === 1) {
+              // A cylinder is handled the other way round: push the CIRCLE out
+              // of this box, then invert, so the primitive stays exact.
+              d = pushOutOBB(this.scx[j], this.scz[j], this.sr[j], cx, cz, hw, hl, c, s, _push);
+              _push.x = -_push.x; _push.z = -_push.z;
+            } else if (kind === 2) {
+              d = pushOutBoxFromBox(cx, cz, hw, hl, c, s,
+                this.scx[j], this.scz[j], this.shx[j], this.shz[j], this.sc[j], this.ss[j], _push);
+            } else {
+              const bx = (this.sx0[j] + this.sx1[j]) * 0.5;
+              const bz = (this.sz0[j] + this.sz1[j]) * 0.5;
+              d = pushOutBoxFromBox(cx, cz, hw, hl, c, s,
+                bx, bz, (this.sx1[j] - this.sx0[j]) * 0.5, (this.sz1[j] - this.sz0[j]) * 0.5,
+                1, 0, _push);
+            }
             if (d <= 0) continue;
             cx += _push.x; cz += _push.z;
             acc.x += _push.x; acc.z += _push.z;
@@ -481,6 +585,52 @@ export class CollisionWorld {
   overlaps(px, pz, r, opts) {
     const acc = { x: 0, z: 0, px: 0, pz: 0 };
     return this._resolveOnce(px, pz, r, acc, opts || {}) > 0;
+  }
+
+  /**
+   * How far along a 3D ray can a small sphere travel before it is inside
+   * something? Returns a fraction of the ray's length in [0,1]; 1 means clear.
+   *
+   * WHY THIS IS NOT moveCircle
+   *   Everything else in this file wants sliding: a body that walks into a wall
+   *   should keep moving ALONG it. A camera boom wants the opposite. Sliding a
+   *   camera sideways out of a facade reads as the camera skating away from the
+   *   player for no reason; the readable answer is to keep the camera on the
+   *   line between the player and where the player pointed it, and shorten that
+   *   line to the first blocker. So this reports a length, not a position, and
+   *   the caller decides how fast to take it up.
+   *
+   *   The ray is 3D and the world is 2D-with-height-bands, so each sample is
+   *   tested against a thin vertical slab at ITS OWN height. That is the only
+   *   way a boom clears a 1 m wall and still stops at a 20 m facade — the same
+   *   reason the body solve passes yLo/yHi, on the 210 hillside footprints that
+   *   would otherwise be infinite columns.
+   *
+   * @param {number} r      sphere radius
+   * @param {number} halfH  half the sphere's vertical extent, for the band test
+   */
+  castRay3(x0, y0, z0, dx, dy, dz, len, r, halfH, opts) {
+    if (!(len > 1e-4)) return 1;
+    const o = opts || {};
+    const steps = o.steps || 10;
+    const at = (t) => {
+      const x = x0 + dx * len * t, y = y0 + dy * len * t, z = z0 + dz * len * t;
+      return this.overlaps(x, z, r, { dynamic: false, ...o, yLo: y - halfH, yHi: y + halfH });
+    };
+    let clear = 0, blocked = -1;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      if (at(t)) { blocked = t; break; }
+      clear = t;
+    }
+    if (blocked < 0) return 1;
+    // Three bisections take a 1/10-of-the-boom step down to ~1% of it, which on
+    // a 4.6 m boom is under 6 cm — below the point where the eye can tell.
+    for (let i = 0; i < 3; i++) {
+      const mid = (clear + blocked) * 0.5;
+      if (at(mid)) blocked = mid; else clear = mid;
+    }
+    return clear;
   }
 
   /* ------------------------------------------------------------- metrics -- */

@@ -37,7 +37,19 @@ shots of the same preset and seed differ on ~0.04% of pixels at a mean delta of
 ```
 node tools/serve.mjs      # then open http://127.0.0.1:5173/index.html
 node tools/playtest.mjs   # drives the game with real key input and asserts it works
+node tools/perf.mjs       # real frame time, in a headed foreground window
 ```
+
+`perf.mjs` is the only trustworthy source of a frame-time number here. It opens a
+VISIBLE window (a background tab is rAF-throttled to ~1 Hz, which is where the
+"0.3 fps" reading came from), refuses to report anything unless the GPU is the
+real one, turns off `renderer.info.autoReset` before counting draw calls, and
+runs at deviceScaleFactor 2 because that is what the machine actually renders.
+`--uncapped` gives frame COST with vsync out of the way; without it you get the
+cadence a player feels, including the refresh histogram — a run whose frames are
+split between the 8 ms and 17 ms buckets is juddering no matter what its p50
+says. `--ab` decomposes the frame by stage, `--latency` times keydown to motion.
+Run it ONE AT A TIME and never next to a shot.
 
 WASD move · Shift sprint · **E** enter/exit the hero car · Space brake · click to
 capture the mouse and look. `src/modules/70-gameplay.js` (integrator-owned) is

@@ -38,8 +38,17 @@
  *   update() returns immediately until a genuine key or captured-mouse event has
  *   been seen. tools/shot.mjs sends no input, so all four preset screenshots are
  *   byte-identical with and without this file. The on-screen control hint is
- *   created display:none and only revealed by that same first input, so it can
- *   never appear in a screenshot either.
+ *   created fully transparent and only faded in by that same first input, so it
+ *   can never appear in a screenshot either — see makeHud for why it is opacity
+ *   and not display, which cost 45-56 ms on the first key press of the session.
+ *
+ * THE CAMERA (added this round)
+ *   Neither third-person rig ever asked whether the camera could BE where it was
+ *   put, so standing near a facade put the camera inside the building. This file
+ *   now shortens the boom to the first blocker, for both rigs, using the same
+ *   collision world the bodies use — see resolveCameraBoom. It is the last thing
+ *   in the project that writes ctx.camera, and it is behind the same dormancy
+ *   gate as everything else here.
  *
  * COLLISION (added this round — see src/lib/70-gameplay/collision.js)
  *   Before this, nothing in the project consulted a footprint: the player, the
@@ -87,12 +96,16 @@ const S = {
   worldTried: false,
   enabled: true,          // ?nocollide=1 turns the whole thing off for A/B
   buildings: null,
+  props: null,            // registry 'street-props' — the furniture footprints
   peds: null,
   pedState: [],           // parallel to peds: home lane + last resolved position
   prev: { x: 0, z: 0, valid: false },
   heroPrev: { x: 0, z: 0, yaw: 0, valid: false },
   out: { x: 0, z: 0, hit: false, depth: 0, nx: 0, nz: 0, push: 0 },
   unstuck: 0,
+
+  /* ---- camera boom ---- */
+  boom: { k: 1, focus: null, pulled: 0, frames: 0, worst: 1, hidBody: false },
 };
 
 /* Body radii. The character is ~0.45 m across the shoulders, so 0.34 leaves the
@@ -121,6 +134,40 @@ const ENTER_RANGE = 6.0;
 const WALK = 1.65;
 const RUN = 5.1;
 
+/* Camera boom. The camera is a small sphere on a stick from the focus point;
+   CAM_R is that sphere and CAM_HALF_H the vertical slab the world is tested
+   against at each sample along the stick.
+
+   CAM_MIN is the last-resort floor, and 0.35 m is not a taste call — it is the
+   geometry. The body comes to rest 0.42 m off a facade plane (its own radius is
+   0.34), so a camera on a boom aimed into that facade has 0.42 m of legal room
+   and nothing longer than that can be outside the wall. A larger floor — 0.85 m
+   was tried — is the same bug with a shorter stick: measured, camera still
+   inside the footprint. At the floor the shot is close over the character's
+   shoulder, which is what every third-person game does when you jam yourself
+   into a corner, and it only ever happens with a wall within a metre AND the
+   camera pointed at it. */
+const CAM_R = 0.30;
+const CAM_HALF_H = 0.22;
+const CAM_MIN = 0.35;
+/* ...and below this much boom the character is no longer a subject, it is an
+   occluder: measured by photographing it, the back of the coat fills the whole
+   1280x720 frame at 0.35 m. Trading "the camera is in a wall" for "the camera
+   is in a jacket" is not a fix, so on the short end the body is taken out of
+   the frame — the same thing every third-person camera does when it is forced
+   in against a surface. The foot contact decals go with it (they are scene-level
+   meshes, not children of the body), which is why this reuses setPlayerVisible. */
+const BODY_HIDE = 1.20;
+/* Ground clearance for the camera, for the SF hills: a boom swung downhill can
+   end up under the road even with nothing solid in the way. */
+const CAM_GROUND = 0.40;
+/* Asymmetric, and that asymmetry is the whole trick. Coming IN has to be nearly
+   instant or the camera is briefly inside the wall every time you back up to
+   one; going back OUT has to be slow, or every pole, meter and street tree that
+   crosses the boom for two frames fires the camera at your head and back. */
+const BOOM_IN = 30;
+const BOOM_OUT = 4.5;
+
 /* ------------------------------------------------------------------ input -- */
 
 const MOVE_KEYS = [
@@ -134,7 +181,9 @@ function installInput(ctx) {
   const wake = () => {
     if (S.active) return;
     S.active = true;
-    if (S.hud) S.hud.style.display = 'block';
+    // Opacity only — see makeHud. Anything that changes layout here is a
+    // five-frame stall on the first key of the session.
+    if (S.hud) S.hud.style.opacity = '0.82';
     engage(ctx);
   };
 
@@ -150,10 +199,41 @@ function installInput(ctx) {
   addEventListener('keyup', (e) => S.keys.delete(e.code));
   addEventListener('blur', () => S.keys.clear());
 
+  /* Two modules want the mouse. 60-actors installs its own pointerdown handler
+     on this same canvas and also calls requestPointerLock, so a single click
+     fired TWO requests, and Chrome does not treat that as idempotent: the
+     observed event sequence on one click is `pointerlockchange(unlocked)`
+     followed by `pointerlockerror` — the second request aborts the first, and
+     whether you end up captured is a coin flip. Collapsing duplicate requests
+     within one gesture is the fix, and it belongs here because this file is the
+     seam; the alternative would be editing another builder's module.
+
+     (Honest caveat: pointer lock also fails outright under Playwright for
+     reasons that are nothing to do with this — the automated window is not the
+     OS foreground window — so this removes a real race but its user-visible
+     impact is not something the harness can prove.) */
+  if (!el.__mirageLockGuard) {
+    el.__mirageLockGuard = true;
+    const raw = el.requestPointerLock ? el.requestPointerLock.bind(el) : null;
+    if (raw) {
+      let pending = 0;
+      el.requestPointerLock = function guardedRequestPointerLock(...args) {
+        const now = (performance && performance.now) ? performance.now() : Date.now();
+        if (document.pointerLockElement === el) return undefined;
+        if (now - pending < 400) return undefined;   // same gesture, already asked
+        pending = now;
+        // Returns a promise in current Chrome and rejects outright in headless,
+        // where an unhandled rejection would land in window.__ERRORS and fail
+        // every shot.
+        const r = raw(...args);
+        if (r && r.catch) r.catch(() => {});
+        return r;
+      };
+    }
+  }
+
   el.addEventListener('pointerdown', () => {
     if (document.pointerLockElement === el || !el.requestPointerLock) return;
-    // Returns a promise in current Chrome and rejects outright in headless, where
-    // an unhandled rejection would land in window.__ERRORS and fail every shot.
     try { const r = el.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch { /* no capture */ }
   });
   addEventListener('mousemove', (e) => {
@@ -203,6 +283,7 @@ function takeWheel(ctx) {
     S.player.suspended = true;
     S.player.actor.speed = 0;
     setPlayerVisible(false);
+    S.boom.hidBody = false;      // the car owns visibility from here
   }
 }
 
@@ -251,6 +332,7 @@ function leaveVehicle(ctx) {
   // -(sin r, cos r); facing the same way as the car means r = carYaw + PI.
   actor.group.rotation.y = yaw + Math.PI;
   setPlayerVisible(true);
+  S.boom.hidBody = false;
   S.player.suspended = false;
   S.prev.x = x; S.prev.z = z; S.prev.valid = true;
 
@@ -277,14 +359,25 @@ function leaveVehicle(ctx) {
  * Assemble the static world. Called once, on the first frame after real input,
  * so a screenshot run never pays for it.
  *
- * The only static source is `buildings.boxes` — 55 world-space AABB footprints,
- * one per main-street building, with the facade plane on the near face. That is
- * exactly the surface a player walks into, which is why they are used verbatim
- * rather than re-derived from geometry: the walls themselves are a handful of
- * tall quads with NO vertices in the 0.3-1.3 m band a body occupies (measured:
- * 264 verts over a 40 m stretch of facade, and 190 of those are window trim),
- * so any scheme that samples rendered geometry would raster the sills and leave
- * the wall open.
+ * TWO PUBLISHERS, AND WHY IT HAS TO BE TWO
+ *   `buildings.boxes` — world-space AABB footprints with the facade plane on
+ *   the near face, one per mesh the buildings piece emits. They are used
+ *   verbatim rather than re-derived from geometry because the walls are a
+ *   handful of tall quads with NO vertices in the 0.3-1.3 m band a body
+ *   occupies (measured: 264 verts over a 40 m stretch of facade, 190 of them
+ *   window trim), so any scheme that rasters rendered geometry would sample the
+ *   sills and leave the wall open.
+ *
+ *   `street-props.solids` — one cylinder or box per pole, tree, meter, hydrant,
+ *   bin, news rack, dumpster and shelter, published by the piece that placed
+ *   them. Before this existed the entire street furniture layer was scenery you
+ *   sprinted through.
+ *
+ * This module deliberately knows nothing about what either shape IS. A piece
+ * that draws something solid publishes its footprint; a piece that does not,
+ * does not get collision — and `tools/playtest.mjs` now checks that claim
+ * against the rendered meshes rather than against this list, which is the only
+ * arrangement in which a missing publisher can fail a test.
  */
 function buildWorld() {
   if (S.world || S.worldTried) return S.world;
@@ -294,7 +387,29 @@ function buildWorld() {
 
   const b = S.buildings;
   if (b && Array.isArray(b.boxes)) {
-    for (const box of b.boxes) w.addStaticBox(box.min[0], box.min[2], box.max[0], box.max[2]);
+    for (const box of b.boxes) {
+      // min[1]/max[1] are the vertical band the mesh occupies. Honouring them
+      // is not a nicety: 210 of these footprints are houses standing on a
+      // hillside beside the road, and an infinite column under each one puts
+      // an invisible wall across the carriageway.
+      const y0 = Number.isFinite(box.min[1]) ? box.min[1] : -Infinity;
+      const y1 = Number.isFinite(box.max[1]) ? box.max[1] : Infinity;
+      // A footprint that came with an orientation is used as one: min/max is
+      // only its bounding box, and for a tower off the grid that box is several
+      // metres of solid nothing at each corner.
+      if (typeof box.yaw === 'number') w.addStaticOBB(box.cx, box.cz, box.hx, box.hz, box.yaw, y0, y1);
+      else w.addStaticBox(box.min[0], box.min[2], box.max[0], box.max[2], y0, y1);
+    }
+  }
+
+  const sp = S.props;
+  if (sp && Array.isArray(sp.solids)) {
+    for (const s of sp.solids) {
+      const y0 = Number.isFinite(s.y0) ? s.y0 : -Infinity;
+      const y1 = Number.isFinite(s.y1) ? s.y1 : Infinity;
+      if (s.r > 0) w.addStaticCircle(s.x, s.z, s.r, y0, y1);
+      else w.addStaticBox(s.x - s.hx, s.z - s.hz, s.x + s.hx, s.z + s.hz, y0, y1);
+    }
   }
 
   w.buildMs = performance.now() - t0;
@@ -302,7 +417,8 @@ function buildWorld() {
 
   seedActors();
 
-  console.log(`${TAG} collision world: ${w.staticCount} static footprints in `
+  console.log(`${TAG} collision world: ${w.staticCount} static footprints `
+    + `(${w.staticCircles} cylinders, ${w.staticOBBs} off the grid) in `
     + `${w.cellCount} grid cells, built in ${w.buildMs.toFixed(2)} ms`
     + (S.unstuck ? `, ${S.unstuck} pedestrians unstuck from walls` : ''));
   return w;
@@ -323,14 +439,21 @@ function seedActors() {
   if (!S.peds) return;
   for (const ped of S.peds) {
     if (ped.mode !== 'cross' && w.overlaps(ped.x, ped.z, PED_R, { dynamic: false })) {
-      const dir = ped.x >= 0 ? -1 : 1;
-      for (let k = 1; k <= 60; k++) {
-        const x = ped.x + dir * 0.15 * k;
-        if (Math.abs(x) > 30) break;
-        if (!w.overlaps(x, ped.z, PED_R, { dynamic: false })) {
+      // Search BOTH ways for the nearest clear lane, not just toward the road.
+      // "Toward the road" was right when the only statics were the facades; the
+      // street furniture is at the kerb now, and a walker unstuck out of a wall
+      // and straight into a utility pole gets a home lane it can never stand
+      // in, which is a permanent oscillation rather than a one-off nudge.
+      let moved = false;
+      for (let k = 1; k <= 60 && !moved; k++) {
+        for (const dir of [-1, 1]) {
+          const x = ped.x + dir * 0.15 * k;
+          if (Math.abs(x) > 30) continue;
+          if (w.overlaps(x, ped.z, PED_R, { dynamic: false })) continue;
           ped.x = x;
           ped.group.position.x = x;
           S.unstuck++;
+          moved = true;
           break;
         }
       }
@@ -338,10 +461,11 @@ function seedActors() {
     S.pedState.push({
       hx: ped.x, hz: ped.z, px: ped.x, pz: ped.z, hs: ped.speed,
       stall: 0,
-      // Which way to step around a blockage. For a lane walker that is always
-      // toward the roadway: the other side is a wall, and a pedestrian that
-      // dodges into a facade is still deadlocked, just against masonry.
-      side: ped.mode === 'cross' ? (S.pedState.length % 2 ? 1 : -1) : (ped.x >= 0 ? -1 : 1),
+      stallSide: 0,           // chosen on the frame a stall starts, see resolvePeds
+      // Which way to step around a blockage. Chosen per stall now, in
+      // resolvePeds, because both sides of a lane can be solid: a facade on
+      // one, a pole or a bin on the other. This is only the seed.
+      side: ped.mode === 'cross' ? (S.pedState.length % 2 ? 1 : -1) : (ped.x >= 0 ? 1 : -1),
     });
   }
 }
@@ -393,11 +517,21 @@ function syncDynamic() {
  */
 const RELIEF = 0.02;
 
+/**
+ * The vertical band a standing body occupies, as an offset from the ground it
+ * stands on. The 0.6 m below is slack for the ground sample being taken at the
+ * body's own position while the wall's base was sampled at the building's.
+ */
+const BODY_LO = -0.6;
+const BODY_HI = 1.85;
+
 function resolveBody(fromX, fromZ, toX, toZ, r, self, dynMask) {
   const w = S.world;
   const o = S.out;
+  const gy = S.groundAt(fromX, fromZ);
+  const yLo = gy + BODY_LO, yHi = gy + BODY_HI;
   w.moveCircle(fromX, fromZ, toX, toZ, r, o,
-    { self, dynamic: false, maxPush: PLAYER_MAX_PUSH });
+    { self, dynamic: false, maxPush: PLAYER_MAX_PUSH, yLo, yHi });
   let px = o.x, pz = o.z;
   const sPush = o.push, sNx = o.nx, sNz = o.nz;
   let dPush = 0, dNx = 0, dNz = 0;
@@ -415,7 +549,7 @@ function resolveBody(fromX, fromZ, toX, toZ, r, self, dynMask) {
     px = bx + cx * k; pz = bz + cz * k;
     dPush = cm * k; dNx = nx; dNz = nz;
     w.moveCircle(px, pz, px, pz, r, o,
-      { self, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+      { self, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2, yLo, yHi });
     px = o.x; pz = o.z;
   }
 
@@ -443,7 +577,13 @@ function resolvePlayer(ctx, dt, nudgeCam) {
     fromX = g.position.x; fromZ = g.position.z;
   }
 
-  resolveBody(fromX, fromZ, g.position.x, g.position.z, PLAYER_R, S.player, MASK_VEHICLE);
+  // MASK_ALL, not MASK_VEHICLE: a pedestrian is as solid as a parked car to a
+  // player who walks INTO them. The asymmetry that matters is already in
+  // resolveBody's clamp — a correction from a moving body is limited to
+  // cancelling this body's own motion into it, so you stop against a pedestrian
+  // you run at and a pedestrian who walks into you cannot shove you around.
+  // Consulting only vehicles here is what let the player snowplough the crowd.
+  resolveBody(fromX, fromZ, g.position.x, g.position.z, PLAYER_R, S.player, MASK_ALL);
 
   if (S.out.push > 1e-5) {
     const cdx = S.out.x - g.position.x;
@@ -493,8 +633,20 @@ function resolvePeds(dt) {
       if (dodging) wantZ += st.side * 0.6 * dt;
       else wantZ += (st.hz - wantZ) * k;
     } else if (dodging) {
-      if (Math.abs(wantX + st.side * 0.6 * dt - st.hx) < 1.2) wantX += st.side * 0.6 * dt;
+      // Pick the side to step out to at the moment of the stall, by asking the
+      // world which one is actually open 0.7 m away. The old rule — always
+      // toward the roadway — was correct when the only solids were the
+      // facades; now the kerb carries poles, meters, trees and bins, and a
+      // walker that always steps kerbward just leans on a pole forever.
+      if (st.stallSide === 0) {
+        const probe = (d) => !w.overlaps(ped.x + d * 0.7, ped.z + (ped.dir || 1) * 0.5, PED_R, { dynamic: false });
+        const wall = ped.x >= 0 ? 1 : -1;             // toward the building line
+        st.stallSide = probe(wall) ? wall : (probe(-wall) ? -wall : wall);
+      }
+      const step = st.stallSide * 0.6 * dt;
+      if (Math.abs(wantX + step - st.hx) < 1.2) wantX += step;
     } else {
+      st.stallSide = 0;
       wantX += (st.hx - wantX) * k;
     }
 
@@ -557,8 +709,10 @@ function resolveHero() {
   // that stops on-rails AI traffic from pushing the hero around: without it the
   // car placed in the middle of chase-day's road was carried 16 m by the traffic
   // stream before it ever reached the wall it was aimed at.
+  const gy = S.groundAt(ox, oz);
+  const yLo = gy + BODY_LO, yHi = gy + 1.6;
   w.moveBox(ox, oz, oyaw, hero.x, hero.z, yaw, halfW, halfL, o,
-    { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH });
+    { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH, yLo, yHi });
   let bx = o.x - hero.x, bz = o.z - hero.z;
   const sPush = o.push, sNx = o.nx, sNz = o.nz;
   let dPush = 0, dNx = 0, dNz = 0;
@@ -574,7 +728,7 @@ function resolveHero() {
     const k = Math.min(1, Math.max(RELIEF, into * 1.05) / cm);
     dPush = cm * k;
     w.moveBox(gx + cx * k, gz + cz * k, yaw, gx + cx * k, gz + cz * k, yaw, halfW, halfL, o,
-      { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2 });
+      { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH, passes: 2, yLo, yHi });
     bx = o.x - hero.x; bz = o.z - hero.z;
   }
   const best = Math.hypot(bx, bz);
@@ -599,6 +753,104 @@ function resolveHero() {
   pv.x = hero.x; pv.z = hero.z; pv.yaw = yaw; pv.valid = true;
 }
 
+/* ------------------------------------------------------------ camera boom -- */
+
+/**
+ * Keep the camera out of the architecture.
+ *
+ * THE BUG THIS FIXES
+ *   Nothing in this project ever asked whether the camera could BE where it was
+ *   put. Both third-person rigs — 60-actors' on foot and tickCar's chase — place
+ *   the camera at a rigid offset from the body and write it straight to
+ *   ctx.camera. Stand with your back a metre from a shopfront and the camera,
+ *   4.6 m behind you, is inside the shop: the frame fills with the inside of the
+ *   wall and a slab of floor, and the character you are controlling is behind
+ *   geometry. Measured directly (camera point tested against `buildings.boxes`)
+ *   and photographed before this existed.
+ *
+ * WHY IT LIVES HERE AND NOT IN EITHER RIG
+ *   It needs the collision world, which is this file's, and it has to be correct
+ *   for BOTH rigs, which belong to two different builders. Module update order
+ *   is filename order, so this runs after both and its write is final — the same
+ *   arrangement the body correction already uses. Neither builder's file changes.
+ *
+ * WHAT IT DOES NOT DO
+ *   It does not consult dynamic bodies. A camera that lunged at the back of the
+ *   player's head every time a pedestrian walked behind them would be a worse
+ *   game than one that occasionally sees through a bus.
+ */
+function resolveCameraBoom(ctx, dt, fx, fy, fz) {
+  const cam = ctx.camera;
+  const w = S.world;
+  if (!w) return;
+
+  let dx = cam.position.x - fx, dy = cam.position.y - fy, dz = cam.position.z - fz;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-3) return;
+  dx /= len; dy /= len; dz /= len;
+
+  // The aim point, captured BEFORE the camera moves. Shortening the boom without
+  // re-aiming would slide the subject off centre by the amount pulled in; this
+  // keeps the rig pointed at exactly what its owner pointed it at.
+  cam.getWorldDirection(S.camFwd);
+  const along = (fx - cam.position.x) * S.camFwd.x + (fy - cam.position.y) * S.camFwd.y
+    + (fz - cam.position.z) * S.camFwd.z;
+  S.camAim.set(
+    cam.position.x + S.camFwd.x * along,
+    cam.position.y + S.camFwd.y * along,
+    cam.position.z + S.camFwd.z * along,
+  );
+
+  const clear = w.castRay3(fx, fy, fz, dx, dy, dz, len, CAM_R, CAM_HALF_H, {});
+  const floor = Math.min(1, CAM_MIN / len);
+  const want = Math.max(floor, clear);
+
+  const rate = want < S.boom.k ? BOOM_IN : BOOM_OUT;
+  S.boom.k += (want - S.boom.k) * (1 - Math.exp(-rate * Math.max(dt, 1e-4)));
+  const k = Math.min(1, Math.max(floor, S.boom.k));
+
+  S.boom.frames++;
+  if (want < 0.999) S.boom.pulled++;
+  if (want < S.boom.worst) S.boom.worst = want;
+
+  let cx = cam.position.x, cy = cam.position.y, cz = cam.position.z;
+  if (k < 0.999) {
+    cx = fx + dx * len * k; cy = fy + dy * len * k; cz = fz + dz * len * k;
+  }
+  // Terrain is not in the collision world (it is a heightfield, not a
+  // footprint), so the one case the boom cast cannot see is a camera swung into
+  // a hillside. One clamp covers it.
+  const gy = S.groundAt(cx, cz) + CAM_GROUND;
+  if (cy < gy) cy = gy;
+
+  // On the short end the body is the thing in the way. Never in car mode: the
+  // body is already hidden there and the focus is the roof of the car.
+  if (S.mode === 'foot') {
+    const hide = len * k < BODY_HIDE;
+    if (hide !== S.boom.hidBody) { S.boom.hidBody = hide; setPlayerVisible(!hide); }
+  }
+
+  if (cx !== cam.position.x || cy !== cam.position.y || cz !== cam.position.z) {
+    cam.position.set(cx, cy, cz);
+    cam.lookAt(S.camAim);
+  }
+}
+
+/** Where the live rig is orbiting, so the boom knows which end is the near end. */
+function cameraFocus(out) {
+  if (S.mode === 'car' && S.vehicles) {
+    const h = heroPos();
+    out.set(h.x, h.y + LOOK_HEIGHT, h.z);
+    return true;
+  }
+  const g = S.player && S.player.actor && S.player.actor.group;
+  if (!g) return false;
+  const rig = S.player.rig;
+  const fh = rig && Number.isFinite(rig.focusHeight) ? rig.focusHeight : 1.42;
+  out.set(g.position.x, g.position.y + fh, g.position.z);
+  return true;
+}
+
 /**
  * Run the exact per-frame collision workload `iters` times and return the mean
  * cost in microseconds. This exists because the browser's clock is quantised far
@@ -615,7 +867,7 @@ function benchFrame(iters) {
   const t0 = performance.now();
   for (let i = 0; i < iters; i++) {
     syncDynamic();
-    resolveBody(g.x, g.z, g.x + 0.03, g.z + 0.03, PLAYER_R, S.player, MASK_VEHICLE);
+    resolveBody(g.x, g.z, g.x + 0.03, g.z + 0.03, PLAYER_R, S.player, MASK_ALL);
     const hl = hero.spec.len * 0.5;
     w.moveBox(hero.x, hero.z, hero.yaw, hero.x + 0.12, hero.z + 0.12, hero.yaw, hw, hl, S.out,
       { self: hero, dynamic: false, maxPush: PLAYER_MAX_PUSH });
@@ -728,14 +980,37 @@ function tickCar(ctx, dt) {
 
 /* -------------------------------------------------------------------- hud -- */
 
+/**
+ * The control hint — and the reason it is `opacity:0` rather than `display:none`.
+ *
+ * MEASURED: flipping this element from display:none to display:block on the
+ * first key press cost 45-56 ms in a single frame — five to seven dropped
+ * frames at 120 Hz, on the very first input of the session, which is the worst
+ * possible moment for the game to stop. It is not the collision world (0.7 ms,
+ * and pre-building it changes nothing) and it is not shader compilation
+ * (renderer.info.programs never grows); it is the compositor, which has to lay
+ * out a new box and promote a fresh layer over a full-screen WebGL canvas while
+ * that canvas is mid-frame. A/B: reveal this element BEFORE the timed press and
+ * the worst frame in the same window drops from 56 ms to 10.5 ms.
+ *
+ * So the element is laid out and layerised at install time, at zero opacity,
+ * and the first input only animates opacity — a compositor-only property that
+ * never touches layout. `will-change` and the identity 3D transform are what
+ * pin it to its own layer up front instead of at reveal time.
+ *
+ * The screenshot contract is unchanged and slightly stronger: a fully
+ * transparent element contributes no pixels, and unlike display:none it cannot
+ * cause a relayout mid-shot either. Verified against tools/grain.mjs --diff.
+ */
 function makeHud(ctx) {
   const el = document.createElement('div');
   el.id = 'gameplay-hint';
   el.style.cssText = [
-    'position:fixed', 'left:16px', 'bottom:14px', 'z-index:10', 'display:none',
+    'position:fixed', 'left:16px', 'bottom:14px', 'z-index:10',
+    'opacity:0', 'will-change:opacity', 'transform:translateZ(0)',
+    'transition:opacity 220ms ease-out',
     'pointer-events:none', 'color:#e8eef6', 'text-shadow:0 1px 3px rgba(0,0,0,.85)',
     'font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace', 'letter-spacing:.02em',
-    'opacity:.82',
   ].join(';');
   el.innerHTML = 'WASD move &nbsp;·&nbsp; SHIFT sprint &nbsp;·&nbsp; '
     + '<b>E</b> enter / exit vehicle &nbsp;·&nbsp; SPACE brake &nbsp;·&nbsp; click to look';
@@ -749,10 +1024,14 @@ export function install(ctx) {
   S.THREE = ctx.THREE;
   S.tmpA = new ctx.THREE.Vector3();
   S.tmpB = new ctx.THREE.Vector3();
+  S.camFwd = new ctx.THREE.Vector3();
+  S.camAim = new ctx.THREE.Vector3();
+  S.boom.focus = new ctx.THREE.Vector3();
 
   ctx.registry.on('player', (p) => { S.player = p; });
   ctx.registry.on('vehicles', (v) => { S.vehicles = v; });
   ctx.registry.on('buildings', (b) => { S.buildings = b; S.world = null; S.worldTried = false; });
+  ctx.registry.on('street-props', (p) => { S.props = p; S.world = null; S.worldTried = false; });
   ctx.registry.on('actors', (a) => {
     if (a && typeof a.groundAt === 'function') S.groundAt = a.groundAt;
     if (a && Array.isArray(a.peds)) S.peds = a.peds;
@@ -804,9 +1083,14 @@ export function install(ctx) {
       return w ? w.overlaps(x, z, r, opts || { dynamic: false }) : false;
     },
     /** Register another solid footprint (world-space AABB on XZ). */
-    addStaticBox(x0, z0, x1, z1) {
+    addStaticBox(x0, z0, x1, z1, y0, y1) {
       const w = gate();
-      return w ? w.addStaticBox(x0, z0, x1, z1) : -1;
+      return w ? w.addStaticBox(x0, z0, x1, z1, y0, y1) : -1;
+    },
+    /** Register another upright cylinder — a post, a trunk, a bollard. */
+    addStaticCircle(x, z, r, y0, y1) {
+      const w = gate();
+      return w ? w.addStaticCircle(x, z, r, y0, y1) : -1;
     },
     radii: { player: PLAYER_R, ped: PED_R },
     /** Mean microseconds for one frame's worth of collision work. */
@@ -817,6 +1101,9 @@ export function install(ctx) {
       return {
         ready: true,
         statics: w.staticCount,
+        props: w.staticCircles,
+        oriented: w.staticOBBs,
+        buildings: (S.buildings && S.buildings.boxes && S.buildings.boxes.length) || 0,
         cells: w.cellCount,
         dynamics: w.dn,
         buildMs: +w.buildMs.toFixed(3),
@@ -852,6 +1139,38 @@ export function install(ctx) {
       S.player.actor.group.rotation.y = yaw;
       return true;
     },
+
+    /**
+     * Feed look input WITHOUT the mouse. Exactly the deltas the captured-pointer
+     * mousemove handler produces, delivered to whichever rig is live.
+     *
+     * This exists because pointer lock cannot be obtained in an automated
+     * browser — the window is never the OS foreground window — so every claim
+     * about how the camera behaves under look input was, until now,
+     * unfalsifiable. tools/playtest.mjs uses it to assert that the chase camera
+     * actually swings and actually recentres, and tools/perf.mjs uses it to
+     * measure the frame while the camera is turning.
+     */
+    look(dyaw, dpitch = 0) {
+      if (!S.active) return false;
+      if (S.mode === 'car' || S.ownFoot) { S.dyaw += dyaw; S.dpitch += dpitch; return true; }
+      const inp = S.player && S.player.input;
+      if (!inp) return false;
+      inp.dyaw += dyaw;
+      inp.dpitch += dpitch;
+      return true;
+    },
+
+    /** Camera-boom telemetry: how often the camera had to be pulled off a wall. */
+    get camera() {
+      return {
+        boomK: +S.boom.k.toFixed(3),
+        bodyHidden: S.boom.hidBody,
+        frames: S.boom.frames,
+        framesPulledIn: S.boom.pulled,
+        shortestFraction: +S.boom.worst.toFixed(3),
+      };
+    },
   });
 
   console.log(`${TAG} installed — start mode=${S.mode}, `
@@ -877,6 +1196,11 @@ export function update(ctx, dt) {
 
   if (S.mode === 'car') tickCar(ctx, d);
   else if (S.ownFoot) tickFoot(ctx, d);
+
+  // LAST thing that touches ctx.camera, in either mode and for either rig.
+  if (S.world && cameraFocus(S.boom.focus)) {
+    resolveCameraBoom(ctx, d, S.boom.focus.x, S.boom.focus.y, S.boom.focus.z);
+  }
 
   if (S.world) { resolvePeds(d); S.world.endFrame(); }
 

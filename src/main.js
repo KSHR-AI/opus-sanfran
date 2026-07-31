@@ -31,6 +31,15 @@
  *                      sets it. Play the game without it.
  *   ?only=a,b          Install only these module basenames (debugging).
  *   ?skip=a,b          Skip these module basenames (debugging / bisecting).
+ *   ?dpr=<n>           Force the drawing-buffer pixel ratio. Absent, the buffer
+ *                      is sized by a PIXEL BUDGET (see pickPixelRatio) rather
+ *                      than by the panel, because at fullscreen Retina the old
+ *                      min(dpr,2) put the frame 6% over the 120 Hz budget and
+ *                      vsync turned that into one doubled frame in ten.
+ *   ?aa=1              Ask for an MSAA default framebuffer. Off by default: the
+ *                      post chain owns the frame and the canvas only ever
+ *                      receives one fullscreen quad, so MSAA on it resolves
+ *                      nothing (see wantMSAA).
  *
  * READINESS CONTRACT (the screenshot harness depends on this)
  *   window.__READY   becomes true only AFTER 30 frames have actually been
@@ -434,14 +443,69 @@ function buildContext() {
   };
 }
 
+/**
+ * THE DRAWING BUFFER — the one number that decides whether this game holds its
+ * refresh rate, and the reason it did not.
+ *
+ * Measured on an M2 Max (tools/perf.mjs, headed, foreground, ANGLE/Metal): the
+ * frame costs ~0.77 ms fixed + ~1.08 ms per megapixel of drawing buffer. At a
+ * fullscreen Retina window (1728x1117 CSS at devicePixelRatio 2) the old
+ * `min(dpr, 2)` asked for 3456x2160 = 7.46 Mpx, which is 8.8 ms — and the
+ * display refreshes every 8.33. Being 6% over the budget does not cost 6% of
+ * anything: vsync rounds every late frame up to the next refresh, so the game
+ * ran at a p50 of 8.3 ms with 9-50% of frames (run to run) doubled to 16.7.
+ * A stream of 120 Hz frames with one in every ten held twice as long is the
+ * classic "the counter says 120, it feels awful" judder.
+ *
+ * So the buffer is sized by a PIXEL BUDGET rather than by the panel. Everything
+ * below the budget is untouched — in particular tools/shot.mjs renders 1280x720
+ * at deviceScaleFactor 1 (0.92 Mpx), where this never binds and every preset
+ * screenshot is byte-identical to before.
+ *
+ * The budget is 5.9 Mpx and the exact figure matters, because it has to clear a
+ * cliff that is NOT in this file: 20-sky-atmosphere's post chain supersamples
+ * the scene by 1.25x whenever the drawing buffer is 4.2 Mpx or smaller, so a
+ * budget under that would ask for FEWER pixels and get MORE work. 5.9 Mpx lands
+ * on the 1.0x rung with room to spare, and predicts a 7.2 ms frame at fullscreen.
+ *
+ *   ?dpr=<n>   force an exact pixel ratio (2 restores the old behaviour).
+ */
+const PIXEL_BUDGET = 5.9e6;
+
+function pickPixelRatio() {
+  const forced = Number(params.get('dpr'));
+  if (Number.isFinite(forced) && forced > 0) return forced;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const css = Math.max(1, window.innerWidth * window.innerHeight);
+  return Math.min(dpr, Math.sqrt(PIXEL_BUDGET / css));
+}
+
+/**
+ * MSAA on the DEFAULT framebuffer is dead weight here and always has been.
+ * 20-sky-atmosphere claims the frame (`registry.set('render')`) and renders the
+ * world into its own half-float target; the only thing ever drawn to the canvas
+ * is a single fullscreen quad, which has no interior edges for MSAA to find. So
+ * `antialias: true` was allocating a multisampled backbuffer and paying a
+ * resolve blit every frame, at full drawing-buffer size, for zero pixels of
+ * difference. Anti-aliasing in this project is the post chain's supersample.
+ *
+ * It is still asked for on the path that genuinely renders the scene straight
+ * to the canvas — ?nopost. (If the post chain fails at runtime it also falls
+ * back to a direct render, into a non-MSAA buffer; that is a already-degraded
+ * mode and not worth a permanent per-frame cost.)  ?aa=1 forces it back on.
+ */
+function wantMSAA() {
+  return params.has('nopost') || params.get('aa') === '1';
+}
+
 function makeRenderer() {
   const r = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: wantMSAA(),
     alpha: false,
     powerPreference: 'high-performance',
     stencil: false,
   });
-  r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  r.setPixelRatio(pickPixelRatio());
   r.setSize(window.innerWidth, window.innerHeight, false);
   r.outputColorSpace = THREE.SRGBColorSpace;
   r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -520,6 +584,9 @@ function onResize() {
   if (!renderer || !camera) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
+  // Re-evaluated on every resize: the pixel budget is a function of the window,
+  // and dragging the game onto a bigger display must not blow past it.
+  renderer.setPixelRatio(pickPixelRatio());
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
