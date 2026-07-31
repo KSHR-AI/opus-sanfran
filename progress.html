@@ -193,6 +193,9 @@
   ul.mv-list li.flat .mk{color:var(--dimmer)}
   .mv-none, .mv-src{margin:.7rem 0 0; font-size:.8rem; color:var(--dimmer); line-height:1.6; max-width:105ch}
   .mv-none b{color:var(--dim)}
+  .mv-note{margin:.8rem 0 0; padding:.6rem .8rem; font-size:.83rem; line-height:1.62; color:var(--dim);
+           background:rgba(255,180,84,.055); border-left:2px solid var(--amber); border-radius:0 3px 3px 0; max-width:105ch}
+  .mv-note b{color:var(--ink)}
 
   /* ---------- whole frame ---------- */
   .sec-lede{margin:-.3rem 0 1.6rem; font-size:.9rem; color:var(--dim); max-width:100ch; line-height:1.65}
@@ -302,7 +305,7 @@
       <span>whole-frame set: <code>shots/final/*.png</code>, unchanged since <code>7214c3d</code> — the frames the numbers were measured from</span>
       <span>playtest: 109/109</span>
       <span>page auto-refreshes every 15s</span>
-      <span>head: <code>7214c3d</code></span>
+      <span>measured at: <code>7214c3d</code> — <code>src/</code> unchanged since</span>
     </p>
     <p class="baked">
       <b>What updates and what does not.</b> The refresh re-reads <code>shots/current/*.png</code> from disk, so
@@ -469,6 +472,7 @@
         <li class="down"><span class="mk">▼</span><span><code>overcast-combat</code> has a visible material seam down one roadway. Sampling across y=560: luminance <b>48 → 103</b> and R−B <b>+13 → −7.6</b> — the wet mirror is a cooler, brighter <i>different material</i> butted against dry asphalt. Plate 07’s road never flips hue (+18 → +70) and varies 1.6×, not 2.1×.</span></li>
         <li class="down"><span class="mk">▼</span><span>Largest single contributor to the dusk over-orange: reverting this module alone drops dusk highlight chroma by <b>21.1</b>.</span></li>
       </ul>
+      <p class="mv-note"><b>This block and the verdict above it disagree, on purpose.</b> The round-2 critic charged the asphalt as "the wrong hue"; the measurement says the warm cast is the cast plate 01 has (+27.1 vs +26.1) and the near-field luminance is close too (57.2 vs 51.6). Where they <i>agree</i> is the grain — the critic wrote that "the noise never attenuates toward the horizon" and the ratio measures it at 0.75 against the bar's 0.56. Read together, the eye and the probe are describing one defect, and it is not colour. It is #3 on the merged whole-frame list below.</p>
       <p class="mv-src">Source: the round-2 integration verification pass at <code>7214c3d</code>, which isolated each
       figure by reverting this one module inside a HEAD worktree and re-measuring.</p>
     </div>
@@ -558,6 +562,7 @@
         <li class="flat"><span class="mk">=</span><span><code>dusk</code> is the closest to the bar we have anywhere in the set: p05 <b>16 vs 17</b>, p95 <b>85 vs 91</b>, zenith <b>62.6 vs 57.3</b> against plate 06.</span></li>
         <li class="flat"><span class="mk">=</span><span>The daylight key light is <b>the single most damaging thing left in the whole set</b>, and the per-module A/B is explicit that no round-2 change caused it — it is the standing state of the daylight rig. See the whole-frame section below for the numbers.</span></li>
       </ul>
+      
       <p class="mv-src">Source: the round-2 integration verification pass at <code>7214c3d</code>, which isolated each
       figure by reverting this one module inside a HEAD worktree and re-measuring.</p>
     </div>
@@ -648,6 +653,7 @@
         <li class="up"><span class="mk">▲</span><span>Cut window openings instead of pasted ones: dusk top-2% highlights 170.6 → <b>130.6</b> (bar plate 06: 126.9). The recessed windows stopped glowing.</span></li>
         <li class="down"><span class="mk">▼</span><span><b>+12.0</b> of the dusk highlight-chroma excess is this module’s round-2 commit.</span></li>
       </ul>
+      
       <p class="mv-src">Source: the round-2 integration verification pass at <code>7214c3d</code>, which isolated each
       figure by reverting this one module inside a HEAD worktree and re-measuring.</p>
     </div>
@@ -737,6 +743,7 @@
         <li class="down"><span class="mk">▼</span><span><b>The clearest regression of the round.</b> The dusk lamp pool went <b>27.6 → 78.4</b> from this module’s round-2 commit — from 27% <i>under</i> the bar (37.6) to <b>108% over</b> it — and flatter with it (hp 13.9 → 8.4).</span></li>
         <li class="down"><span class="mk">▼</span><span><b>+15.1</b> of the dusk highlight-chroma excess.</span></li>
       </ul>
+      
       <p class="mv-src">Source: the round-2 integration verification pass at <code>7214c3d</code>, which isolated each
       figure by reverting this one module inside a HEAD worktree and re-measuring.</p>
     </div>

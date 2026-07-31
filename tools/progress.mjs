@@ -234,6 +234,12 @@ const MEASURED = {
       'Largest single contributor to the dusk over-orange: reverting this module alone drops dusk highlight chroma by <b>21.1</b>.',
     ],
     standing: [],
+    // The critic verdict quoted directly above this block on the page says the
+    // road is "the wrong hue"; the first measured line in this block says the
+    // hue now matches the bar. Both are on the record and they collide on the
+    // same card, so the card resolves it rather than leaving the reader to find
+    // the amendment 3000px further down.
+    note: '<b>This block and the verdict above it disagree, on purpose.</b> The round-2 critic charged the asphalt as "the wrong hue"; the measurement says the warm cast is the cast plate 01 has (+27.1 vs +26.1) and the near-field luminance is close too (57.2 vs 51.6). Where they <i>agree</i> is the grain — the critic wrote that "the noise never attenuates toward the horizon" and the ratio measures it at 0.75 against the bar\'s 0.56. Read together, the eye and the probe are describing one defect, and it is not colour. It is #3 on the merged whole-frame list below.',
   },
   '20-sky-atmosphere': {
     improved: [],
@@ -455,6 +461,7 @@ const movementBlock = (d) => {
       ${m.notMeasured
         ? `<p class="mv-none">${raw(m.notMeasured)}</p>`
         : `<ul class="mv-list">\n${rows}\n      </ul>
+      ${m.note ? `<p class="mv-note">${raw(m.note)}</p>` : ''}
       <p class="mv-src">Source: the round-2 integration verification pass at <code>7214c3d</code>, which isolated each
       figure by reverting this one module inside a HEAD worktree and re-measuring.</p>`}
     </div>`;
@@ -835,6 +842,9 @@ const html = `<!DOCTYPE html>
   ul.mv-list li.flat .mk{color:var(--dimmer)}
   .mv-none, .mv-src{margin:.7rem 0 0; font-size:.8rem; color:var(--dimmer); line-height:1.6; max-width:105ch}
   .mv-none b{color:var(--dim)}
+  .mv-note{margin:.8rem 0 0; padding:.6rem .8rem; font-size:.83rem; line-height:1.62; color:var(--dim);
+           background:rgba(255,180,84,.055); border-left:2px solid var(--amber); border-radius:0 3px 3px 0; max-width:105ch}
+  .mv-note b{color:var(--ink)}
 
   /* ---------- whole frame ---------- */
   .sec-lede{margin:-.3rem 0 1.6rem; font-size:.9rem; color:var(--dim); max-width:100ch; line-height:1.65}
@@ -944,7 +954,7 @@ const html = `<!DOCTYPE html>
       <span>whole-frame set: <code>shots/final/*.png</code>, unchanged since <code>7214c3d</code> — the frames the numbers were measured from</span>
       <span>playtest: 109/109</span>
       <span>page auto-refreshes every 15s</span>
-      <span>head: <code>7214c3d</code></span>
+      <span>measured at: <code>7214c3d</code> — <code>src/</code> unchanged since</span>
     </p>
     <p class="baked">
       <b>What updates and what does not.</b> The refresh re-reads <code>shots/current/*.png</code> from disk, so
