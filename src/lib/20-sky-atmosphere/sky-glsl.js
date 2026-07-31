@@ -196,6 +196,7 @@ export const EQUIRECT_FRAG_GLSL = /* glsl */`
 varying vec2 vUv;
 uniform float uEnvSunClamp;
 uniform float uEnvSaturation;
+uniform vec3  uEnvTint;
 ${SKY_UNIFORMS_GLSL}
 ${SKY_FUNCS_GLSL}
 void main() {
@@ -211,6 +212,12 @@ void main() {
   // surfaces, which this single-bounce sky map has no way to know about.
   float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(lum), c, uEnvSaturation);
+  // ...and desaturating alone only gets you a GREY shadow. Reference 01's
+  // shaded brick measures R-B -7 and its shaded kerb +26, i.e. the fill in a
+  // sunlit street is warm-neutral, not neutral: the bounce that fills a shadow
+  // has already been multiplied by a sunlit wall. uEnvTint is that missing
+  // bounce — a hue, applied after the desaturation so it survives it.
+  c *= uEnvTint;
   // A raw HDR sun disc in the PMREM turns into fireflies on every rough metal in
   // the city; clamp it but keep it far brighter than the sky so speculars aim.
   gl_FragColor = vec4(min(max(c, vec3(0.0)), vec3(uEnvSunClamp)), 1.0);

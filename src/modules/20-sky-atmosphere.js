@@ -32,6 +32,9 @@ const S = {
   envRT: null,
   pmremRT: null,
   sunDirLight: null,       // clamped direction actually used for the light
+  key: null,
+  sunMul: 1,               // ?sky_sun=  measurement hook
+  fillMul: 1,              // ?sky_fill= measurement hook
   fill: 0.5,
   shadowHalf: 60,
   shadowOn: false,
@@ -50,6 +53,114 @@ function dirFromAngles(THREE, elevationDeg, azimuthDeg) {
     Math.sin(el),
     -Math.cos(el) * Math.cos(az),
   ).normalize();
+}
+
+/* ------------------------------------------------------------- the key -- */
+
+/**
+ * Where the key light actually is, and what it is worth.
+ *
+ * TWO clamps, both measured against `reference/gtav/01-daylight-street-onfoot`.
+ *
+ * FLOOR (1.6 deg). The dusk preset puts the sun 3.2 deg BELOW the horizon. A
+ * directional light there rakes upward and lights the undersides of everything.
+ *
+ * CEILING (28 deg), clear skies only. This is the one that was costing us the
+ * daylight frame. `onfoot-day` asks for 57 deg at azimuth 152. In a street
+ * canyon that is not a key light, it is a floodlight aimed at the tarmac:
+ *
+ *     facade facing the street   N.L = cos(57) * sin(152) = 0.26
+ *     road                       N.L = sin(57)            = 0.84
+ *
+ * — the road gets 3.3x what the walls get, so raising the sun until the walls
+ * reach the plate blows the road out on the way. Measured: to put our sunlit
+ * facade on the plate's 163 at 57 deg, the sunlit road lands near 108 against
+ * the plate's 70. Solve for the angle from the plate's own pixels instead.
+ * Plate 01, sampled:
+ *
+ *     sunlit concrete sidewalk (near-neutral albedo)  L 146, R-B +51
+ *     sunlit asphalt                                  L  70, R-B +49
+ *     sunlit stucco facade                            L 148-174, R-B +52..58
+ *     shaded brick facade                             L  28,  R-B  -7
+ *
+ * Inverting our own ACES on those, the plate's facade sits at radiance 0.288
+ * and its road at 0.075. Holding that ratio against our actual materials, and
+ * with the sky fill cut to where the plate's shadows sit, the answer measured
+ * back from our own frames is 26-29 deg; 28 is where the road lands on 75
+ * (plate 70) with the facade on 160 (plate 163). The plate's shadows agree
+ * independently: the character's own shadow runs about 1.8x his height, which
+ * is 29 deg. BAR.md calls plate 01 "harsh midday"; the pixels say high-20s and
+ * warm. Believe the pixels.
+ *
+ * The cap only applies under a clear sky. Under a full overcast deck there is
+ * no disc to place and the preset was authored around a flat dome, so
+ * `overcast-combat` (44 deg) is left exactly where it is.
+ */
+const KEY_ELEVATION_FLOOR = 1.6;
+const KEY_ELEVATION_CAP = 28;
+
+function keyGeometry(preset) {
+  const overcast = preset.overcast ?? 0;
+  const raw = preset.sunElevation;
+  const clearSky = overcast < 0.5;
+
+  // The two clamps are NOT the same kind of statement, and the sky only obeys
+  // one of them.
+  //
+  // The CEILING says "the sun is not really that high" — the sky agrees, so it
+  // is derived at the capped angle and the dome's disc, glow lobe, environment
+  // bake and aerial-perspective all move with the light.
+  //
+  // The FLOOR says "the LAMP cannot go under the floor" — the sky does NOT
+  // agree: at dusk the sun genuinely IS 3.2 degrees down, and pushing the dome's
+  // sun above the horizon lights the disc, brightens the twilight palette by a
+  // whole anchor, and undoes the one preset already sitting on the bar. Measured
+  // when this was briefly shared: dusk p98 99 -> 137 against reference 06's 94.
+  const elevation = Math.min(
+    Math.max(raw, KEY_ELEVATION_FLOOR),
+    clearSky ? KEY_ELEVATION_CAP : Infinity,
+  );
+  const skyElevation = clearSky ? Math.min(raw, KEY_ELEVATION_CAP) : raw;
+
+  return {
+    elevation,
+    skyElevation,
+    azimuth: preset.sunAzimuth,
+    /** true when the CEILING bit, not just the floor, changed the answer. */
+    lowered: clearSky && raw > KEY_ELEVATION_CAP,
+    /** a clear sky with a sun high enough to throw a hard, warm key. */
+    hardSun: clearSky && raw > 20,
+  };
+}
+
+/**
+ * What colour a clear-sky key is, once it has been brought down to the
+ * elevation the reference plate actually shoots at.
+ *
+ * `onfoot-day` asks for 0xfff2dc — linear (1, 0.887, 0.716), barely warm. Under
+ * that key our neutral surfaces landed at R-B -17 (bluer than the sky fill they
+ * were supposed to be overpowering). Plate 01's sunlit concrete is (172,141,121)
+ * = linear ratio 1 : 0.65 : 0.46, and that is AFTER blue skylight has been
+ * added to it, so the direct term is at least that warm. 0xffd7ab is linear
+ * (1, 0.673, 0.406) and lands a neutral surface on the plate's number.
+ *
+ * Intensity: 3.6 was set against a 57 deg sun hitting the ROAD. At 28 deg the
+ * road only sees N.L 0.47, the fill underneath everything has been halved, and
+ * the direct term now has to carry what the blue environment used to. 9.2 is
+ * where the sunlit facade reaches 160 (plate 163) and the sunlit road 75
+ * (plate 70) at the same time; the sky dome is untouched by it and still
+ * measures 153 against the plate's 157.
+ */
+function keyLightLook(preset, key) {
+  if (!key.lowered) return { color: preset.sunColor, intensity: preset.sunIntensity };
+  return { color: 0xffd7ab, intensity: 9.2 };
+}
+
+/** Optional measurement hook: ?sky_sun=/?sky_fill= scale the two halves of the rig. */
+function probeScale(params, name) {
+  const v = params && params.get(name);
+  const n = Number(v);
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(n) && n >= 0 ? n : 1;
 }
 
 /* ---------------------------------------------------------------- uniforms -- */
@@ -105,7 +216,7 @@ function buildDome(ctx, uniforms) {
 }
 
 /** Bake the same sky into an equirect RT -> PMREM -> scene.environment. */
-function bakeEnvironment(ctx, uniforms) {
+function bakeEnvironment(ctx, uniforms, key) {
   const { THREE, renderer, scene } = ctx;
 
   const rt = new THREE.WebGLRenderTarget(1024, 512, {
@@ -129,7 +240,20 @@ function bakeEnvironment(ctx, uniforms) {
       // keeps ALL of its chroma: at dusk the sky is the only thing lighting the
       // upper storeys, and pulling the amber out of the environment is what
       // leaves a street full of warm lamps standing under a colourless sky.
-      uEnvSaturation: { value: ctx.preset.sunElevation > 3 ? 0.74 : 1.06 },
+      //
+      // Under a hard sun it goes further still. 0.74 was not enough: measured,
+      // our "sunlit" facade came out at R-B -17 — the sky IBL, not the sun, was
+      // setting the colour of the brightest wall in frame. The environment's job
+      // in a sunlit street is to fill shadows, and the thing that actually fills
+      // them is bounce off sunlit stucco and tarmac.
+      uEnvSaturation: {
+        value: key.hardSun ? 0.30 : (ctx.preset.sunElevation > 3 ? 0.74 : 1.06),
+      },
+      uEnvTint: {
+        value: key.hardSun
+          ? new THREE.Vector3(1.10, 1.00, 0.86)
+          : new THREE.Vector3(1, 1, 1),
+      },
     },
     vertexShader: EQUIRECT_VERT_GLSL,
     fragmentShader: EQUIRECT_FRAG_GLSL,
@@ -162,7 +286,15 @@ function bakeEnvironment(ctx, uniforms) {
   // into a wet road. Give the low-sun cases more of it, cap the bright ones.
   const pre = ctx.preset;
   const nightBoost = pre.sunElevation < 3 ? 1.7 : 1.0;
-  scene.environmentIntensity = Math.min((pre.environmentIntensity ?? 0.8) * nightBoost, 1.15);
+  // ...and under a hard sun it is turned DOWN. The sky IBL was the loudest voice
+  // in the daylight frame; a key light only reads as a key when the fill is
+  // meaningfully below it. Cut, not killed — every glass and chrome material in
+  // the city was tuned against this map's reflections.
+  const hardSunTrim = key.hardSun ? 0.68 : 1.0;
+  scene.environmentIntensity = Math.min(
+    (pre.environmentIntensity ?? 0.8) * nightBoost * hardSunTrim * S.fillMul,
+    1.15,
+  );
   if (old && old !== env.texture && typeof old.dispose === 'function') old.dispose();
 
   const oldBg = scene.background;
@@ -178,23 +310,22 @@ function bakeEnvironment(ctx, uniforms) {
 
 /* ----------------------------------------------------------------- lights -- */
 
-function buildLights(ctx, p) {
+function buildLights(ctx, p, key) {
   const { THREE, scene, preset } = ctx;
 
-  // The presets put the dusk sun 3 degrees BELOW the horizon. A directional
-  // light there rakes upward and lights the undersides of everything, which is
-  // the single fastest way to make a scene look fake — clamp it just above.
-  const lightEl = Math.max(preset.sunElevation, 1.6);
-  const dir = dirFromAngles(THREE, lightEl, preset.sunAzimuth);
+  // See keyGeometry(): the floor keeps a below-horizon dusk sun from raking
+  // upward, the ceiling keeps a noon sun from missing every wall in the street.
+  const dir = dirFromAngles(THREE, key.elevation, key.azimuth);
   S.sunDirLight = dir;
 
-  const sun = new THREE.DirectionalLight(preset.sunColor, preset.sunIntensity);
+  const look = keyLightLook(preset, key);
+  const sun = new THREE.DirectionalLight(look.color, look.intensity * S.sunMul);
   sun.position.copy(dir).multiplyScalar(400);
   sun.name = 'sun';
 
   // Below ~4 degrees nothing in a street receives a coherent shadow anyway, and
   // reference 06 has none — it is silhouettes plus streetlight pools.
-  S.shadowOn = preset.sunElevation > 4 && preset.sunIntensity > 0.5;
+  S.shadowOn = key.elevation > 4 && look.intensity > 0.5;
   const kind = preset.kind;
   S.shadowHalf = kind === 'chase' ? 105 : 62;
 
@@ -222,7 +353,12 @@ function buildLights(ctx, p) {
   // honouring those numbers literally blows every surface to white. Compress
   // the top end and keep the low end (day, dusk) exactly as authored.
   const raw = preset.ambientIntensity ?? 0.5;
-  const fill = raw <= 0.6 ? raw : 0.6 + (raw - 0.6) * 0.30;
+  // Under a hard sun the fill is cut again, hard. It is the *ratio* that reads
+  // as sunlight: measured, our shaded facade sat at luminance 44 against the
+  // plate's 24, and the key:fill of the whole frame was 12.6 against 13.7 only
+  // because the key was as underpowered as the fill was overpowered.
+  const hardTrim = key.hardSun ? 0.50 : 1.0;
+  const fill = (raw <= 0.6 ? raw : 0.6 + (raw - 0.6) * 0.30) * hardTrim * S.fillMul;
   S.fill = fill;
 
   // Average sky radiance over the dome, roughly: the zenith is a poor stand-in
@@ -243,6 +379,17 @@ function buildLights(ctx, p) {
   // walls and road, not skylight.
   const norm = avg.map((v) => (v / peak) * 0.66 + 0.34);
   const skyScale = Math.min(1.0, Math.max(0.30, peak));
+  // Same argument as uEnvTint in the environment bake, applied to the analytic
+  // half of the fill: under a hard sun the hemisphere is pushed most of the way
+  // to the KEY's hue, because in a real sunlit street the light that reaches a
+  // shadowed wall has bounced off something the sun is already on.
+  const bounce = key.hardSun ? 0.62 : 0.0;
+  if (bounce > 0) {
+    const k = new THREE.Color(keyLightLook(preset, key).color);
+    const kl = [k.r, k.g, k.b];                    // three stores sRGB hex as linear
+    const kp = Math.max(kl[0], kl[1], kl[2], 1e-4);
+    for (let i = 0; i < 3; i++) norm[i] += (kl[i] / kp - norm[i]) * bounce;
+  }
   const skyTint = new THREE.Color().setRGB(norm[0], norm[1], norm[2], THREE.LinearSRGBColorSpace);
 
   const gndTint = new THREE.Color(preset.groundColor);
@@ -252,16 +399,19 @@ function buildLights(ctx, p) {
   S.hemi = hemi;
 
   // A whisper of flat ambient so the deepest shadows keep detail instead of
-  // clipping to black — see reference 06's shadowed kerbs.
+  // clipping to black — see reference 06's shadowed kerbs. Under a hard sun the
+  // floor comes down: plate 01's shaded brick is luminance 28 and its shaded
+  // grass 34, and a flat pedestal is exactly what stops a shadow getting there.
   const hPeak = Math.max(p.horizon[0], p.horizon[1], p.horizon[2], 1e-4);
+  const ambHue = [
+    (p.horizon[0] / hPeak) * 0.55 + gndTint.r * 0.45,
+    (p.horizon[1] / hPeak) * 0.55 + gndTint.g * 0.45,
+    (p.horizon[2] / hPeak) * 0.55 + gndTint.b * 0.45,
+  ];
+  if (bounce > 0) for (let i = 0; i < 3; i++) ambHue[i] = ambHue[i] + (norm[i] - ambHue[i]) * bounce;
   const amb = new THREE.AmbientLight(
-    new THREE.Color().setRGB(
-      (p.horizon[0] / hPeak) * 0.55 + gndTint.r * 0.45,
-      (p.horizon[1] / hPeak) * 0.55 + gndTint.g * 0.45,
-      (p.horizon[2] / hPeak) * 0.55 + gndTint.b * 0.45,
-      THREE.LinearSRGBColorSpace,
-    ),
-    (fill * 0.30 + 0.08) * skyScale,
+    new THREE.Color().setRGB(ambHue[0], ambHue[1], ambHue[2], THREE.LinearSRGBColorSpace),
+    (fill * 0.30 + (key.hardSun ? 0.050 : 0.08)) * skyScale,
   );
   amb.name = 'sky-ambient';
   scene.add(amb);
@@ -291,7 +441,7 @@ function buildFog(ctx, p) {
 /* ------------------------------------------------------------------- post -- */
 
 /** Grade + fog + bloom settings, derived from the preset. */
-function postConfig(preset, params) {
+function postConfig(preset, params, key) {
   const num = (key, fallback) => {
     const v = params && params.get(key);
     return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback;
@@ -300,9 +450,10 @@ function postConfig(preset, params) {
   const density = f.density ?? 0.0006;
   const overcast = preset.overcast ?? 0;
   const night = preset.sunElevation < 3;
+  const hard = !!(key && key.hardSun);
 
   return {
-    exposure: preset.exposure ?? 1,
+    exposure: (preset.exposure ?? 1) * (hard ? 1.12 : 1),
 
     // aerial perspective
     aerialDensity: density * 0.9,
@@ -336,14 +487,25 @@ function postConfig(preset, params) {
     // grade
     // Knee is display-linear luminance, not sRGB: 0.022 is roughly sRGB #26, so
     // this reaches the unlit asphalt and stops well short of the sky gradient.
-    shadowGain: night ? 1.20 : (overcast > 0.5 ? 0.22 : 0.30),
-    shadowKnee: night ? 0.022 : 0.020,
-    saturation: 1.02 + (night ? 0.02 : 0.04) - overcast * 0.06,
+    // A hard-sun frame is the ONE case where lifting the shadows is wrong: the
+    // shaded facades are supposed to fall away. Dusk (night) and overcast keep
+    // their gain untouched — reference 06 and 07 both need it.
+    shadowGain: night ? 1.20 : (overcast > 0.5 ? 0.22 : (hard ? 0.20 : 0.30)),
+    shadowKnee: night ? 0.022 : (hard ? 0.024 : 0.020),
+    // ACES desaturates highlights hard, which is what left the brightest 2% of
+    // the daylight frame at R-B +1.5 against the plate's +28.7. Give the hard-sun
+    // grade the chroma back after the curve, where the curve cannot eat it.
+    saturation: 1.02 + (night ? 0.02 : 0.04) - overcast * 0.06 + (hard ? 0.13 : 0),
     // S-curve amount in [0,1], not a multiplier around mid grey.
     contrast: night ? 0.20 : (0.18 - overcast * 0.07),
     gain: 1.0,
     grain: night ? 0.0075 : 0.009,
-    lift: night ? [0.0040, 0.0048, 0.0092] : (overcast > 0.5 ? [0.0022, 0.0026, 0.0032] : [0.0020, 0.0026, 0.0042]),
+    // The day lift was BLUE-biased ([r,g,b] rising), i.e. it painted every
+    // shadow in the frame a little bluer — the opposite of plate 01, whose
+    // shaded kerb measures R-B +26. Flip it under a hard sun.
+    lift: night ? [0.0040, 0.0048, 0.0092]
+      : (overcast > 0.5 ? [0.0022, 0.0026, 0.0032]
+        : (hard ? [0.0044, 0.0030, 0.0016] : [0.0020, 0.0026, 0.0042])),
     vignette: night ? [0.58, 1.08, 0.80] : [0.64, 1.12, 0.86],
   };
 }
@@ -352,20 +514,30 @@ function postConfig(preset, params) {
 
 export function install(ctx) {
   const { THREE, preset, registry } = ctx;
-  const p = deriveSkyParams(preset);
+
+  S.sunMul = probeScale(ctx.params, 'sky_sun');
+  S.fillMul = probeScale(ctx.params, 'sky_fill');
+
+  const key = keyGeometry(preset);
+  S.key = key;
+
+  // The sky is derived at key.skyElevation — the preset's angle with only the
+  // CEILING applied (see keyGeometry). One sun, one sky: the dome's glow lobe,
+  // the equirect that every PBR material reflects and the aerial-perspective
+  // pass all read the same direction the shadows are cast from, except at dusk
+  // where the light is deliberately lifted off the floor and the sky is not.
+  const p = deriveSkyParams({ ...preset, sunElevation: key.skyElevation });
   S.params = p;
 
-  const sunDir = preset.sunDirection
-    ? preset.sunDirection.clone()
-    : dirFromAngles(THREE, preset.sunElevation, preset.sunAzimuth);
+  const sunDir = dirFromAngles(THREE, key.skyElevation, key.azimuth);
   const uniforms = makeUniforms(THREE, p, sunDir);
   S.uniforms = uniforms;
   S.focus = new THREE.Vector3();
 
   const stages = [
-    ['lights', () => buildLights(ctx, p)],
+    ['lights', () => buildLights(ctx, p, key)],
     ['dome', () => { S.dome = buildDome(ctx, uniforms); }],
-    ['environment', () => bakeEnvironment(ctx, uniforms)],
+    ['environment', () => bakeEnvironment(ctx, uniforms, key)],
     ['fog', () => buildFog(ctx, p)],
   ];
   for (const [name, fn] of stages) {
@@ -379,7 +551,7 @@ export function install(ctx) {
   // a half-assembled chain, and must not cost the rest of the city its sun.
   if (!ctx.params?.has('nopost')) {
     try {
-      S.post = createPost(ctx, uniforms, postConfig(preset, ctx.params));
+      S.post = createPost(ctx, uniforms, postConfig(preset, ctx.params, key));
       registry.set('render', S.post.render);
     } catch (err) {
       S.post = null;
@@ -399,10 +571,21 @@ export function install(ctx) {
     equirect: S.envRT ? S.envRT.texture : null,
     sunDirection: sunDir.clone(),
     lightDirection: S.sunDirLight ? S.sunDirLight.clone() : sunDir.clone(),
+    /** the authored angle, for anything that wants to know what was asked for */
+    presetSunDirection: preset.sunDirection ? preset.sunDirection.clone() : sunDir.clone(),
+    keyElevation: key.elevation,
+    keyIntensity: S.sun ? S.sun.intensity : 0,
   });
 
   console.log('[20-sky-atmosphere] installed', {
-    elevation: preset.sunElevation, shadows: S.shadowOn,
+    presetElevation: preset.sunElevation,
+    keyElevation: +key.elevation.toFixed(1),
+    keyLowered: key.lowered, hardSun: key.hardSun,
+    keyColor: S.sun ? `#${S.sun.color.getHexString()}` : null,
+    keyIntensity: S.sun ? +S.sun.intensity.toFixed(2) : 0,
+    fill: +S.fill.toFixed(3),
+    envIntensity: +(ctx.scene.environmentIntensity ?? 0).toFixed(3),
+    shadows: S.shadowOn,
     zenith: p.zenith.map((v) => +v.toFixed(3)),
     horizon: p.horizon.map((v) => +v.toFixed(3)),
     hot: p.hot.map((v) => +v.toFixed(3)),
