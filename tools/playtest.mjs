@@ -225,6 +225,33 @@ async function collisionSuite(page, check) {
   check('no pedestrian is left walking inside a building',
     crowd.inside === 0, `${crowd.inside}/${crowd.total} embedded, ${crowd.unstuck} were unstuck when the world was built`);
 
+  /* ---- the crowd against itself ----------------------------------------
+     Two failure modes matter and neither is visible in a position snapshot:
+     pedestrians standing in each other, and pedestrians DEADLOCKED against
+     each other. `ped.speed` cannot tell you — 60-actors sets it once at spawn
+     and a frozen pedestrian still reports 1.4 m/s — so this samples real
+     positions six seconds apart and looks at what actually moved. */
+  const PEDS = () => window.__MIRAGE.registry.get('actors').peds
+    .map((p) => ({ x: p.x, z: p.z, s: p.speed }));
+  const c0 = await page.evaluate(PEDS);
+  await page.waitForTimeout(6000);
+  const c1 = await page.evaluate(PEDS);
+  let minGap = Infinity;
+  for (let i = 0; i < c1.length; i++) {
+    for (let j = i + 1; j < c1.length; j++) {
+      const d = Math.hypot(c1[i].x - c1[j].x, c1[i].z - c1[j].z);
+      if (d < minGap) minGap = d;
+    }
+  }
+  // A walker held up by the crowd is fine; a walker with zero net travel is a
+  // deadlock. 2 * PED_R = 0.56 is the closest two bodies may legitimately stand.
+  const stuck = c0.filter((p, i) => c0[i].s > 1
+    && Math.hypot(c1[i].x - p.x, c1[i].z - p.z) < 0.8).length;
+  check('pedestrians neither stand inside each other nor deadlock',
+    minGap > 0.55 - 1e-2 && stuck === 0,
+    `closest pair ${minGap.toFixed(3)} m apart (bodies are 0.56 m wide), `
+    + `${stuck}/${c0.length} walkers with no net travel in 6 s`);
+
   /* ---- walk at a facade ------------------------------------------------ */
   const wall = await page.evaluate(FIND_WALL, [4.0, 3.4, 7]);
   if (!wall) {

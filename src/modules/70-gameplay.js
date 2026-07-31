@@ -91,10 +91,7 @@ const S = {
   pedState: [],           // parallel to peds: home lane + last resolved position
   prev: { x: 0, z: 0, valid: false },
   heroPrev: { x: 0, z: 0, yaw: 0, valid: false },
-  out: {
-    x: 0, z: 0, hit: false, depth: 0, nx: 0, nz: 0, push: 0,
-    pushS: 0, nxS: 0, nzS: 0, pushD: 0, nxD: 0, nzD: 0,
-  },
+  out: { x: 0, z: 0, hit: false, depth: 0, nx: 0, nz: 0, push: 0 },
   unstuck: 0,
 };
 
@@ -338,7 +335,14 @@ function seedActors() {
         }
       }
     }
-    S.pedState.push({ hx: ped.x, hz: ped.z, px: ped.x, pz: ped.z });
+    S.pedState.push({
+      hx: ped.x, hz: ped.z, px: ped.x, pz: ped.z, hs: ped.speed,
+      stall: 0,
+      // Which way to step around a blockage. For a lane walker that is always
+      // toward the roadway: the other side is a wall, and a pedestrian that
+      // dodges into a facade is still deadlocked, just against masonry.
+      side: ped.mode === 'cross' ? (S.pedState.length % 2 ? 1 : -1) : (ped.x >= 0 ? -1 : 1),
+    });
   }
 }
 
@@ -416,10 +420,6 @@ function resolveBody(fromX, fromZ, toX, toZ, r, self, dynMask) {
   }
 
   o.x = px; o.z = pz;
-  // Statics and dynamics are reported separately because they mean different
-  // things to a driver: a wall takes your speed, a car you brushed should not.
-  o.pushS = sPush; o.nxS = sNx; o.nzS = sNz;
-  o.pushD = dPush; o.nxD = dNx; o.nzD = dNz;
   o.push = sPush + dPush;
   o.nx = sPush >= dPush ? sNx : dNx;
   o.nz = sPush >= dPush ? sNz : dNz;
@@ -477,9 +477,26 @@ function resolvePeds(dt) {
     // Fold the lane spring into the DESIRED position rather than applying it
     // afterwards, so the solver arbitrates between the two. Without it a
     // lifetime of sideways deflections walks the crowd into the roadway.
+    //
+    // The `dodge` branch is the fix for a deadlock the crowd finds on its own:
+    // pedestrians share a lane and differ in pace, so a faster one catches a
+    // slower one, and two circles queued along a lane push each other along
+    // that lane EXACTLY — the contact normal has no lateral component at all,
+    // so neither can ever step around and the rear one is parked for good.
+    // (Measured: 1 of 30 in onfoot-day.) After a fifth of a second held up,
+    // step aside instead, always toward the roadway because the other way is a
+    // facade, and hold the lane spring off while doing it or it just pulls you
+    // back into the queue. Bounded, so nobody dodges into the traffic lanes.
+    const dodging = st.stall > 0.15;
     let wantX = ped.x, wantZ = ped.z;
-    if (ped.mode === 'cross') wantZ += (st.hz - wantZ) * k;
-    else wantX += (st.hx - wantX) * k;
+    if (ped.mode === 'cross') {
+      if (dodging) wantZ += st.side * 0.6 * dt;
+      else wantZ += (st.hz - wantZ) * k;
+    } else if (dodging) {
+      if (Math.abs(wantX + st.side * 0.6 * dt - st.hx) < 1.2) wantX += st.side * 0.6 * dt;
+    } else {
+      wantX += (st.hx - wantX) * k;
+    }
 
     let fromX = st.px, fromZ = st.pz;
     if (Math.hypot(wantX - fromX, wantZ - fromZ) > TELEPORT) { fromX = wantX; fromZ = wantZ; }
@@ -493,6 +510,19 @@ function resolvePeds(dt) {
     ped.z = S.out.z;
     ped.group.position.set(S.out.x, S.groundAt(S.out.x, S.out.z), S.out.z);
     st.px = S.out.x; st.pz = S.out.z;
+
+    // The walk cycle runs off ped.speed, so a pedestrian held up by the crowd
+    // would moonwalk on the spot. Damp it to what actually moved — but never
+    // below a third of nominal, because 60-actors advances the body by this
+    // same number next frame: a pedestrian damped to zero could never try
+    // again, and would stay frozen long after whatever blocked them left.
+    const actual = Math.hypot(S.out.x - fromX, S.out.z - fromZ) / Math.max(dt, 1e-4);
+    ped.speed = Math.min(st.hs, Math.max(st.hs * 0.3, actual));
+
+    // Held up, or moving again? Charges slowly and drains twice as fast, so a
+    // momentary brush never triggers a sidestep and a real queue always does.
+    const held = st.hs > 0.05 && actual < st.hs * 0.35;
+    st.stall = held ? Math.min(st.stall + dt, 1.5) : Math.max(0, st.stall - dt * 2);
   }
 }
 
@@ -753,24 +783,29 @@ export function install(ctx) {
   /* The collision service. Published here because collision is a seam between
      three builder modules and belongs to none of them; anything that wants to
      ask "can a body stand here?" can now do so without importing anybody. */
+  // ?nocollide=1 has to switch the whole thing off, including for callers that
+  // come in through the service — otherwise the first external query builds the
+  // world behind the flag's back and the A/B is not an A/B.
+  const gate = () => (S.enabled ? buildWorld() : null);
+
   ctx.registry.set('collision', {
     /** Build the static world now instead of waiting for the first live frame. */
-    ensure() { return !!(S.enabled && buildWorld()); },
+    ensure() { return !!gate(); },
     get ready() { return !!S.world; },
     get enabled() { return S.enabled; },
     /** Sweep a circle and slide it. out = {x,z,hit,depth,nx,nz,push}. */
     moveCircle(x0, z0, x1, z1, r, out, opts) {
-      const w = buildWorld();
+      const w = gate();
       return w ? w.moveCircle(x0, z0, x1, z1, r, out || {}, opts || {}) : null;
     },
     /** Yes/no overlap test — statics only unless opts says otherwise. */
     overlaps(x, z, r, opts) {
-      const w = buildWorld();
+      const w = gate();
       return w ? w.overlaps(x, z, r, opts || { dynamic: false }) : false;
     },
     /** Register another solid footprint (world-space AABB on XZ). */
     addStaticBox(x0, z0, x1, z1) {
-      const w = buildWorld();
+      const w = gate();
       return w ? w.addStaticBox(x0, z0, x1, z1) : -1;
     },
     radii: { player: PLAYER_R, ped: PED_R },
