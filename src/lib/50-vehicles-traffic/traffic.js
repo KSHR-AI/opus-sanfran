@@ -994,9 +994,42 @@ export function createTraffic(graph, opts = {}) {
     return a;
   }
 
+  /**
+   * Take a vehicle off the lane graph and return the driver that was steering
+   * it, or null if it had none.
+   *
+   * THIS IS EVICTION, NOT DELETION. The car is not removed from the world and
+   * nothing about its pose is touched: the caller (the player boosting a moving
+   * car) wants the vehicle exactly where it is, at exactly the speed it was
+   * doing, with nobody else steering it. `v.speed` and `v.x/z/yaw` were last
+   * written by stepAgent on the previous frame and are left alone, so momentum
+   * carries and there is no teleport.
+   *
+   * Everything keyed on the vehicle goes with the agent. `agentOf` is a plain
+   * Map and MUST be cleared or the blocker logic at `blockerFor` would keep
+   * finding a driver for a car nobody is driving and treat the player as
+   * on-rails AI. `still` is a WeakMap and `busy`/`heroBusy` are rebuilt every
+   * frame, so those need nothing.
+   *
+   * Afterwards the vehicle is just another solid obstacle: `agentOf.get(o)`
+   * returns undefined for it, which is the same answer a parked car gives, and
+   * the pass manoeuvre that already exists for parked cars handles it.
+   */
+  function remove(v) {
+    const a = agentOf.get(v);
+    if (!a) return null;
+    const i = agents.indexOf(a);
+    if (i >= 0) agents.splice(i, 1);
+    agentOf.delete(v);
+    a.evicted = true;
+    return a;
+  }
+
   return {
-    agents, add, step, stats,
+    agents, add, remove, step, stats,
     boxAt,
+    /** The driver of a vehicle, or null. O(1) — `agents.find` is O(n). */
+    driverOf: (v) => agentOf.get(v) || null,
     /** Is a node's box occupied this frame? */
     isBusy: (n) => !!busy.get(n) || !!heroBusy.get(n),
     isHeroBusy: (n) => !!heroBusy.get(n),

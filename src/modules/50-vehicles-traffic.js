@@ -56,7 +56,22 @@ const S = {
   sensed: { calls: 0, actor: 0, static: 0, nearestActor: Infinity },
   wheels: null,      // instanced tyre/rim pool
   fires: [],
+  /* POSSESSION IS A ROLE, NOT AN IDENTITY.
+   *
+   * `hero` is not a designated car any more — it is whichever vehicle the
+   * player is driving, or the last one they drove. It is seeded at install with
+   * the coupe the chase preset frames, and it is NEVER null: every hero*
+   * accessor and `heroFrame()` dereference it without a guard, and so does
+   * 70-gameplay's collision bench, which is reachable while on foot.
+   *
+   * `seated` is the separate question of whether anybody is actually at the
+   * wheel. Getting out leaves `hero` pointing at the car you abandoned (so the
+   * camera and the accessors stay coherent for the frame you step out on) and
+   * clears `seated`, which is what stops an abandoned car from being treated as
+   * the player everywhere in traffic.js. See tickTraffic.
+   */
   hero: null,
+  seated: false,
   lanes: null,
   navgraph: null,    // the district lane graph — see publishNavGraph
 
@@ -537,6 +552,13 @@ function makeVehicle(key, hex, opts = {}) {
   const v = {
     key, group, mesh, spec, wheels, lamps, slot,
     spin: 0, yaw: 0, x: 0, z: 0, speed: 0, dynamic: false,
+    /* On the record, not just in the closure, because "can the player get into
+       this?" is a question asked from 70-gameplay's nearest-car scan and the
+       only thing distinguishing the two burnt-out shells with flat tyres from a
+       driveable car is this string. Before possession was a role there was
+       exactly one drivable car and nobody had to ask. */
+    variant: variant,
+    drivable: variant !== 'burnt',
     wheelScale: opts.flatTyres ? 0.86 : 1,
   };
   S.vehicles.push(v);
@@ -998,7 +1020,24 @@ function tickTraffic(dt) {
   const T = S.traffic;
   if (!T) return;
   if (S.signals) S.signals.step(dt);
-  T.step(dt, S.vehicles, { hero: S.hero, sensor: trafficSensor });
+  /* ONLY A CAR WITH SOMEBODY IN IT IS "THE HERO".
+   *
+   * traffic.js gives `extra.hero` privileges no other vehicle has: it obeys no
+   * signal, it is never timed out as a stalled agent, and — the dangerous one —
+   * it CLAIMS THE JUNCTION BOX IT SITS IN, unconditionally and forever
+   * (heroBusy, traffic.js ~767). That is correct for a player bearing down on a
+   * crossing and catastrophic for a car they parked in one and walked away
+   * from: it is commit a18c03b's burning wrecks again, a box no phase can ever
+   * clear, and traffic.js's own note is that two of those stop the district
+   * permanently.
+   *
+   * An abandoned car is not a player, it is furniture. Passing null drops it
+   * back onto the ordinary blocker/pass path that already exists for the parked
+   * rows. At boot nothing changes: the hero starts stationary at (3.21, -1.05),
+   * 13 m from the nearest node against a 10.9 m claim radius, and every other
+   * use of `extra.hero` is gated on |speed| > 0.5 or is a no-op for a vehicle
+   * that is already in `others`. */
+  T.step(dt, S.vehicles, { hero: S.seated ? S.hero : null, sensor: trafficSensor });
   for (const a of T.agents) {
     const v = a.v;
     const p = a.pos || a.pose();
@@ -1110,6 +1149,9 @@ function makeChaseRig(ctx) {
 
   function engage() {
     rig.engaged = true;
+    // This rig drives the car itself when 70-gameplay is not present or has not
+    // claimed it yet, so it is a seat like any other.
+    S.seated = true;
     const hero = S.hero;
     if (!hero) return;
     // Freeze the *current* camera relationship so engaging cannot snap: whatever
@@ -1154,6 +1196,92 @@ function driveHero(cmd, dt) {
   const z = hero.z + Math.cos(hero.yaw) * hero.speed * dt;
   hero.spin -= (hero.speed * dt) / hero.spec.tyre;
   placeVehicle(hero, x, z, hero.yaw);
+}
+
+/* ============================================================== possession */
+
+/**
+ * Promote any vehicle to player-driven.
+ *
+ * This is the whole of "make driving any car possible". Every driving path in
+ * the project already dereferences `S.hero` at CALL time — driveHero, heroFrame,
+ * place(), and the four hero* accessors — so possession is one field, repointed.
+ * No call site in 70-gameplay has to change to follow it.
+ *
+ * EVICTION. If the car has an AI driver it is taken off the lane graph here,
+ * before the player's first frame of control. What the agent leaves behind is
+ * deliberately everything the car already had:
+ *
+ *   - `v.speed` was written by stepAgent last frame and is not touched, so a
+ *     car boosted at 12 m/s is still doing 12 m/s on the frame you take it. The
+ *     alternative — zeroing it — is a hand-brake the player never pulled.
+ *   - `v.x / v.z / v.yaw` are not touched either. Yanking an agent off mid-edge
+ *     must not snap the car to a lane centre or a node; it stays exactly where
+ *     the last frame put it, mid-corner if that is where you caught it.
+ *   - the agent is spliced out of `agents` AND out of the `agentOf` map, so
+ *     nothing is left steering a car you are sitting in, and it comes out of
+ *     `S.moving` (spliced in place — that array is published by reference).
+ *
+ * Returns `{ v, evicted }`. `evicted` is the wanted-level signal: true means
+ * this car had somebody in it. It is the caller's business what that costs.
+ */
+function takeWheel(v) {
+  if (!v || !v.spec) return null;
+  if (v.drivable === false) return null;
+  const prev = S.hero;
+  let evicted = false;
+
+  if (S.traffic) {
+    const a = S.traffic.remove(v);
+    if (a) {
+      evicted = true;
+      // stepAgent's last write already left v.speed === a.speed; assigning it
+      // again costs nothing and makes the momentum contract explicit rather
+      // than an inherited side effect of another module's frame order.
+      v.speed = a.speed;
+    }
+  }
+  const mi = S.moving.indexOf(v);
+  if (mi >= 0) S.moving.splice(mi, 1);
+
+  v.dynamic = true;
+  S.hero = v;
+  S.seated = true;
+  // The rig's cached offset was measured against the OLD car's frame. Left
+  // alone, taking a second car swings the camera by the difference between the
+  // two. 70-gameplay reseeds its own chase cam in seatPlayer(); this is the
+  // same reset for the preset-owned rig.
+  if (S.rig && S.rig.engaged && prev !== v) S.rig.engaged = false;
+  console.log(`${TAG} took the wheel of ${v.key}${evicted ? ' (EVICTED its driver)' : ' (parked)'} `
+    + `at ${v.x.toFixed(1)}, ${v.z.toFixed(1)} — speed ${v.speed.toFixed(1)} m/s`);
+  return { v, evicted };
+}
+
+/**
+ * Drop the current car where it stands.
+ *
+ * It keeps its pose, it keeps its box in the collision world (70-gameplay's
+ * syncDynamic adds EVERY entry of `vehicles.all` as a solid, so an abandoned car
+ * is an obstacle with no work from here), and it does NOT get an AI driver back.
+ * Handing a stolen car back to the lane graph would drive it away from under the
+ * player who just parked it, and re-seating it on the nearest edge is exactly
+ * the teleport takeWheel refuses to do.
+ *
+ * `S.hero` deliberately stays pointing at it — see the S.hero comment.
+ */
+function releaseWheel() {
+  const v = S.hero;
+  S.seated = false;
+  if (!v) return null;
+  // A car left in gear would keep rolling: driveHero is no longer integrating
+  // it, so its speed would be a stale number every reader still believes.
+  v.speed = 0;
+  v.steer = 0;
+  writeWheels(v);
+  S.wheels.flush();
+  console.log(`${TAG} left ${v.key} at ${v.x.toFixed(1)}, ${v.z.toFixed(1)} — `
+    + 'stays put, stays solid, no driver');
+  return v;
 }
 
 function tickChase(ctx, dt) {
@@ -1330,11 +1458,46 @@ export function install(ctx) {
   S.wheels.flush();
 
   registry.set('vehicles', {
-    hero: S.hero,
+    /* A GETTER, NOT A SNAPSHOT. `hero` used to be the one blessed car, captured
+       here at install; readers that cached the object — tools/playtest.mjs reads
+       `v.hero.group.position` — would have gone on watching the car you got out
+       of. Resolving on every read is what makes every existing hero* call site
+       follow possession without being rewritten. */
+    get hero() { return S.hero; },
+    /** Is anybody actually at the wheel? `hero` alone cannot answer this. */
+    get seated() { return S.seated; },
     all: S.vehicles,
     moving: S.moving,
     lanes: S.lanes,
     heroPosition: () => S.hero.group.position.clone(),
+
+    /* ---- possession ------------------------------------------------------
+       Driving is a ROLE now. Any vehicle can hold it; exactly one does at a
+       time; the AI driver of a car you take is evicted, not left steering. */
+    /**
+     * Promote `v` to player-driven. Returns `{ v, evicted }` — `evicted` is
+     * true iff the car had an AI driver, which is the signal a wanted level is
+     * raised from — or null if `v` cannot be driven (a burnt-out shell).
+     */
+    takeWheel(v) { const r = takeWheel(v); if (r) S.wheels.flush(); return r; },
+    /** Drop the current car where it stands. It stays put and stays solid. */
+    releaseWheel() { return releaseWheel(); },
+    /**
+     * Every vehicle a player could get into, nearest first, within `range` of
+     * (x, z). Burnt-out shells are excluded. `occupied` is what taking it would
+     * cost you. Distance is to the body centre — the caller owns its own
+     * door-reach rule; this owns "what is a car and can it be driven".
+     */
+    drivableNear(x, z, range = 4) {
+      const out = [];
+      for (const v of S.vehicles) {
+        if (v.drivable === false || !v.spec) continue;
+        const d = Math.hypot(v.x - x, v.z - z);
+        if (d > range) continue;
+        out.push({ v, d, occupied: !!this.driverOf(v), speed: v.speed || 0 });
+      }
+      return out.sort((a, b) => a.d - b.d);
+    },
 
     /* ---- control surface for 70-gameplay ----------------------------------
        The wheel pool is one InstancedMesh for the whole city, so a caller that
@@ -1360,8 +1523,8 @@ export function install(ctx) {
     get trafficStats() { return S.traffic ? S.traffic.stats : null; },
     /** What the collision-world probe caught: actor hits vs static hits. */
     get sensorStats() { return S.sensed; },
-    /** The driver of a given vehicle, or null. */
-    driverOf(v) { return S.traffic ? S.traffic.agents.find((a) => a.v === v) || null : null; },
+    /** The driver of a given vehicle, or null. O(1) — it is asked per frame now. */
+    driverOf(v) { return S.traffic ? S.traffic.driverOf(v) : null; },
     /**
      * TEST HOOK — run the traffic frame `secs` forward without waiting for it.
      *
