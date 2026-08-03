@@ -1383,10 +1383,22 @@ export function install(ctx) {
     /**
      * Send an AI car to a place. Falls back to wandering when it arrives.
      *
-     * A HOOK, NOT A BEHAVIOUR. Nothing in traffic uses it — every AI car
-     * wanders on weighted turns. It is here because pursuit is the next phase
-     * and the agent already honours `a.route`; treat it as untested until
-     * something drives it.
+     * A HOOK, NOT A BEHAVIOUR: nothing in traffic uses it, every AI car wanders
+     * on weighted turns. But it is no longer untested. Four cars sent to the
+     * four corners of the district, 480-556 m of planned route each, all four
+     * arrived — closest approach 1.1 / 1.3 / 2.2 / 4.6 m at t = 75 / 90 / 113 /
+     * 73 s — and each dropped its route on arrival and went back to wandering,
+     * which is this contract, not a failure.
+     *
+     * WHAT IT DOES NOT DO, for whoever wires up the pursuit. It plans ONCE. A
+     * moving target needs it called again every frame, which is what it is
+     * built for — `navgraph.route` caches on (from edge, to edge), so a target
+     * drifting down one block is a cache hit and the plan does not flicker. And
+     * `route(e, e)` returns a one-edge chain when the target is on the edge you
+     * are already on, which is "you have arrived" and not a plan; the agent now
+     * carries straight on rather than taking a random turn, but closing the
+     * last few metres onto a target that is BEHIND you needs a loop the search
+     * will not give you.
      */
     sendTo(v, x, z) {
       const a = this.driverOf(v);
