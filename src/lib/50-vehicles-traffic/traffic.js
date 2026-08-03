@@ -915,6 +915,10 @@ export function createTraffic(graph, opts = {}) {
   function mustHold(a, extra) {
     const e = a.edge;
     const d = a.stopS - a.s;
+    /* WHICH RULE STOPPED THIS CAR. Diagnostic only — nothing in traffic reads
+       it. A pursuit is throttled by stop rules rather than by its speed limit,
+       and "the pursuer is stationary" is not an actionable fact without this. */
+    a.holdWhy = null;
     if (d < -1.0) return false;                  // already past the line: committed
     const node = e.to;
     const conn = a.next;
@@ -929,32 +933,32 @@ export function createTraffic(graph, opts = {}) {
      * traffic sets this; it is a handle for phase 4. */
     if (signals && !a.ignoreSignals) {
       const col = signals.colorFor(node, e.axis);
-      if (col === 'red') return true;
+      if (col === 'red') { a.holdWhy = 'red'; return true; }
       if (col === 'amber') {
         // Go if stopping would take more than a firm brake, hold otherwise.
         const need = (a.speed * a.speed) / (2 * DECEL_HARD);
-        if (d > need + 0.5) return true;
+        if (d > need + 0.5) { a.holdWhy = 'amber'; return true; }
       }
     }
 
     // Room to land in on the far side, always.
     if (conn) {
       const arc = cornerArc(conn);
-      if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) return true;
+      if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) { a.holdWhy = 'noRoom'; return true; }
     }
 
     // The player is in that box, or driving at it. No timeout, ever.
-    if (heroBusy.get(node)) return true;
+    if (heroBusy.get(node)) { a.holdWhy = 'hero'; return true; }
 
     // Never enter a box another car is moving through. Time-limited: a car
     // stalled IN the box would otherwise hold the approach for ever, and the
     // cone already stops us driving into a stationary obstacle.
-    if (busy.get(node) && a.held < 7) return true;
+    if (busy.get(node) && a.held < 7) { a.holdWhy = 'boxBusy'; return true; }
 
     // Unprotected left: yield to anything coming the other way on its own
     // green. Time-limited for the same reason — a solid stream of oncoming
     // traffic must not strand a turner for the whole cycle.
-    if (conn && conn.kind === 'left' && a.held < 6 && oncoming(a, node, e)) return true;
+    if (conn && conn.kind === 'left' && a.held < 6 && oncoming(a, node, e)) { a.holdWhy = 'yieldLeft'; return true; }
 
     return false;
   }
