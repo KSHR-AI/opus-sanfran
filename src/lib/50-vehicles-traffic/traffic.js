@@ -49,6 +49,50 @@ const LOOK = 30;
  */
 const TURN_W = { straight: 1.0, laneChange: 0.06, right: 0.30, left: 0.22, uturn: 0.04 };
 
+/* ------------------------------------------------------- passing an obstacle
+ *
+ * THE ONE FAILURE THAT BLOCKS PURSUIT.
+ *
+ * The car-following brake above has no timeout, and the graph only offers a
+ * lane change AT a node. So a car that arrives behind something PARKED IN ITS
+ * LANE — the hero standing in the road with the engine off, a wreck, a dead
+ * agent — stops 1.9 m off its bumper and stays there for the rest of the run,
+ * and everything behind it queues and dies too. Measured over 190 s on
+ * onfoot-day: three cars nose-to-tail at z = 5.3 / 11.7 / 18.5 behind a hero
+ * parked at (3.375, -1.05), motionless for 130 / 36 / 29 s and still motionless
+ * at the end, one more joining every ~30 s. A police car that brakes behind the
+ * player and never recovers is the same bug.
+ *
+ * The fix is what a driver does: wait a moment, check it is really stopped and
+ * that nothing is coming, and go round it.
+ *
+ * WHY THE TRIGGER READS THE BLOCKER'S CLOCK AND NOT `a.held`.
+ * `held` only starts counting once the follower has ALREADY stopped, and by
+ * then it has no room left to swerve — and `easeJitter` moves the car sideways
+ * per METRE TRAVELLED, so at zero speed the offset never changes at all. The
+ * pass therefore starts while the follower is still rolling, keyed on how long
+ * the thing in front has been motionless. `PASS_CREEP` is the escape hatch for
+ * a car that was already stopped when the rule landed: a slow time-based
+ * shuffle, counted into `lastAdvance` so the no-teleport invariant stays true
+ * by construction rather than by omission.
+ */
+/** How long the obstacle must have been motionless before it is worth passing. */
+const PASS_STILL = 3.0;
+/** Start the manoeuvre from this far back — enough road to ease across. */
+const PASS_LOOK = 18;
+/** How far to the side, metres. Half a lane plus a body. */
+const PASS_LAT = 2.55;
+/** Lateral metres per metre travelled while crossing — 2.55 m over ~8.5 m. */
+const PASS_PER_M = 0.30;
+/** Lateral metres per second when the car is already at a standstill. */
+const PASS_CREEP = 0.5;
+/** Keep rolling this fast while easing across, so there IS forward travel. */
+const PASS_CRAWL = 2.2;
+/** Give up if it has not worked in this long. */
+const PASS_MAX = 30;
+/** How far ahead the oncoming lane must be clear to pass on the wrong side. */
+const PASS_ONCOMING = 45;
+
 /* =================================================================== arcs == */
 
 /**
@@ -240,9 +284,15 @@ export class Driver {
      * up to 0.38 m/s, which shows up as a car covering ~7% more ground in a
      * frame than its own speed allows. Rate-limited, so it never jumps. */
     this.jitterNow = this.jitter;
+    /** Extra lateral offset while going round a stopped obstacle. See PASS_*. */
+    this.passLat = 0;
+    /** { blocker, t, side } while a pass is in progress, else null. */
+    this.pass = null;
     this.half = (v.spec ? v.spec.len : 4.4) * 0.5;
+    this.halfW = (v.spec ? v.spec.wid : 1.8) * 0.5;
     this.wheelbase = opts.wheelbase || (v.spec ? v.spec.len * 0.58 : 2.6);
     this.route = null;
+    this.lastAdvance = 0;
     this.held = 0;            // seconds stopped at a hold point
     this.turns = 0;           // how many corners it has taken
     this.travelled = 0;
@@ -296,12 +346,23 @@ export class Driver {
     return this.offsetPose(e.ax + (e.bx - e.ax) * t, e.az + (e.bz - e.az) * t, e.yaw);
   }
 
-  /** Apply the in-lane lateral jitter, in the pose's own frame. */
+  /**
+   * Apply the lateral offset, in the pose's own frame. `+j` is to the car's
+   * RIGHT.
+   *
+   * THIS SIGN WAS BACKWARDS AND IT DID NOT MATTER UNTIL SOMETHING ASKED FOR A
+   * SIDE. Lane jitter is a symmetric ±0.15 m wobble, so a flipped normal is
+   * invisible in it. The pass manoeuvre is not symmetric — it has to go round
+   * the correct side — and with the old sign every overtake steered into the
+   * kerb and the parked rows. In a y-up right-handed frame, right = forward ×
+   * up: for forward (sin y, cos y) that is (-cos y, sin y), which is also the
+   * normal `lanegraph.nearestEdge` measures its `offset` against. The two
+   * agree now.
+   */
   offsetPose(x, z, yaw) {
     const j = this.jitterNow;
     if (!j) return { x, z, yaw };
-    // Right of forward (sin, cos) is (cos, -sin).
-    return { x: x + Math.cos(yaw) * j, z: z - Math.sin(yaw) * j, yaw };
+    return { x: x - Math.cos(yaw) * j, z: z + Math.sin(yaw) * j, yaw };
   }
 
   /**
@@ -315,11 +376,24 @@ export class Driver {
    * that takes about 3.5 m, and world displacement stays within 0.2% of path
    * advance.
    */
-  easeJitter(advance, perMetre = 0.06) {
-    const want = this.phase === 'corner' ? 0 : this.jitter;
+  easeJitter(dt, perMetre = 0.06) {
+    const want = this.phase === 'corner' ? 0 : this.jitter + this.passLat;
     const d = want - this.jitterNow;
-    const step = perMetre * advance;
-    this.jitterNow += d > step ? step : (d < -step ? -step : d);
+    // A pass — and unwinding one — moves a lot further sideways than lane
+    // jitter does, and has to do it inside the gap to the obstacle.
+    const crossing = this.pass || Math.abs(this.jitterNow - this.jitter) > 0.05;
+    let step = (crossing ? PASS_PER_M : perMetre) * this.lastAdvance;
+    // The escape hatch for a car that is already stopped. Only while a pass is
+    // actually running: nothing else may move a car that reports zero speed.
+    if (this.pass && this.speed < 0.6) step += PASS_CREEP * dt;
+    const move = d > step ? step : (d < -step ? -step : d);
+    this.jitterNow += move;
+    /* Sideways motion is world displacement, whether or not the car advanced
+     * along its path. `lastAdvance` is the honest no-teleport bound, so the two
+     * perpendicular components go in as a vector sum — otherwise the creep
+     * above would be exactly the kind of unaccounted-for motion this module
+     * claims not to have. */
+    if (move) this.lastAdvance = Math.hypot(this.lastAdvance, move);
   }
 }
 
@@ -340,6 +414,26 @@ export function createTraffic(graph, opts = {}) {
   const agents = [];
   const rng = opts.rng || Math.random;
   const signals = opts.signals || null;
+  /** (x, z) -> is there carriageway there? Gates the pass manoeuvre. */
+  const onRoad = typeof opts.onRoad === 'function' ? opts.onRoad : null;
+
+  /* HOW LONG HAS EACH SOLID THING IN THE WORLD BEEN MOTIONLESS?
+   *
+   * Read off world position, not off anybody's reported speed: the hero sits
+   * at speed 0 but so does a car that is merely queuing, and the difference
+   * between "wait for it" and "go round it" is exactly how long it has been
+   * like that. Keyed on the vehicle record, so parked rows and the player's
+   * car are covered by the same rule as agents. */
+  const still = new WeakMap();
+  /** vehicle record -> its driver, so a blocker can be asked why it is stopped. */
+  const agentOf = new Map();
+  function noteStill(o, dt) {
+    let rec = still.get(o);
+    if (!rec) { rec = { x: o.x, z: o.z, t: 0 }; still.set(o, rec); return; }
+    if (Math.hypot(o.x - rec.x, o.z - rec.z) > 0.05) { rec.t = 0; rec.x = o.x; rec.z = o.z; }
+    else rec.t += dt;
+  }
+  const stillFor = (o) => { const r = still.get(o); return r ? r.t : 0; };
 
   /* Node-box occupancy, rebuilt once a frame. A car may not commit to a corner
    * while somebody is moving through the box — that is the rule that stops an
@@ -393,8 +487,113 @@ export function createTraffic(graph, opts = {}) {
    * the edge AHEAD of mine, the car halfway through the corner I am entering,
    * the hero parked across my lane, the car on the far side of a turn.
    */
+  /* ---- going round something that is not going to move ------------------- */
+
+  /**
+   * Is the lane we would borrow clear far enough ahead?
+   *
+   * `oncoming()` below only looks at cars about to arrive at the NODE, which is
+   * the right question for an unprotected left and the wrong one for a pass
+   * halfway down a block. This asks the block question: is anything coming the
+   * other way within `PASS_ONCOMING` metres of where we are about to be.
+   */
+  function laneClear(a, pose, lat, extra) {
+    const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+    const test = (o, ox, oz, odirx, odirz, ospeed) => {
+      if (odirx * sy + odirz * cy > -0.7) return false;      // not head-on
+      const dx = ox - pose.x, dz = oz - pose.z;
+      const fwd = dx * sy + dz * cy;
+      if (fwd < -4 || fwd > PASS_ONCOMING + ospeed * 2) return false;
+      // Right-positive, same normal as offsetPose, so it compares with `lat`.
+      const side = dz * sy - dx * cy;
+      return Math.abs(side - lat) < 3.0;
+    };
+    for (const o of agents) {
+      if (o === a) continue;
+      const p = o.pos || o.pose();
+      if (test(o, p.x, p.z, Math.sin(p.yaw), Math.cos(p.yaw), o.speed)) return false;
+    }
+    const hero = extra && extra.hero;
+    if (hero && Math.abs(hero.speed || 0) > 0.5) {
+      const s = Math.sign(hero.speed) || 1;
+      if (test(hero, hero.x, hero.z, Math.sin(hero.yaw) * s, Math.cos(hero.yaw) * s,
+        Math.abs(hero.speed))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Start, maintain or abandon a pass. Called once per agent per frame with the
+   * cone gap and whether the agent is already holding at a stop line.
+   */
+  function updatePass(a, dt, gap, hold, extra) {
+    if (a.pass) {
+      a.pass.t += dt;
+      const o = a.pass.blocker;
+      const p = a.pose();
+      const fwd = (o.x - p.x) * Math.sin(p.yaw) + (o.z - p.z) * Math.cos(p.yaw);
+      const done = a.phase === 'corner'
+        || a.pass.t > PASS_MAX
+        || fwd < -(a.half + 0.8)              // it is behind us; tuck back in
+        || stillFor(o) < 0.4;                 // it drove off; no longer an obstacle
+      if (done) { a.pass = null; a.passLat = 0; }
+      return;
+    }
+    if (a.phase !== 'edge' || hold) return;   // never swerve out of a red-light queue
+    if (!(gap < PASS_LOOK)) return;
+    const o = a.blockedBy;
+    if (!o || stillFor(o) < PASS_STILL) return;
+
+    /* ONLY THE CAR AT THE FRONT OF THE QUEUE PASSES.
+     *
+     * Without this the queue peels off sideways instead of draining: every car
+     * sees the one in front of it standing still, every car swerves, and they
+     * re-form a dead queue one lane over — measured, 6 dead cars where there
+     * had been 3. If the thing in front is an agent that is itself obeying a
+     * stop line or itself stuck behind something, it is not the obstacle; wait
+     * for it. The car whose blocker is the REAL obstacle — the parked hero, a
+     * wreck, a car with nothing in front of it — is the one that goes round,
+     * and when it clears, the next one back inherits the same situation. */
+    const oa = agentOf.get(o);
+    if (oa && (oa.holding || oa.blockedBy)) return;
+
+    /* WHICH SIDE. Prefer another lane of our own carriageway if the street has
+     * one — that is a lane change, not a wrong-side pass. `+offset` is to the
+     * RIGHT for a lane travelling with side > 0 and to the left for side < 0,
+     * on both axes, so one sign flip covers the whole district. */
+    const e = a.edge;
+    const rightSign = e.side > 0 ? 1 : -1;
+    let side = -1;
+    const lanes = e.street && Array.isArray(e.street.lanes) ? e.street.lanes : [];
+    for (const l of lanes) {
+      if (l.side !== e.side || l.index === e.laneIndex) continue;
+      if ((l.offset - e.laneOffset) * rightSign > 1.6) { side = 1; break; }
+    }
+    const lat = side * PASS_LAT;
+
+    // Wrong-side passes wait for a clear road; own-carriageway ones still check,
+    // because "the next lane over" is only empty if nothing is in it.
+    const pose = a.pose();
+    if (side < 0 && !laneClear(a, pose, lat, extra)) return;
+
+    // And it has to land on tarmac, here and where we will be when across.
+    if (onRoad) {
+      const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+      for (const d of [0, 6, 12]) {
+        // Same normal as offsetPose: right of forward (sin, cos) is (-cos, sin).
+        const x = pose.x + sy * d - cy * lat;
+        const z = pose.z + cy * d + sy * lat;
+        if (!onRoad(x, z)) return;
+      }
+    }
+    a.pass = { blocker: o, t: 0, side };
+    a.passLat = lat;
+    stats.passes++;
+  }
+
   function coneGap(a, pose, others) {
     const corner = a.phase === 'corner';
+    a.blockedBy = null;
     /* AIM THE CONE DOWN THE PLANNED PATH, NOT DOWN THE BONNET.
      *
      * Halfway through a right turn the car's instantaneous heading points
@@ -461,7 +660,7 @@ export function createTraffic(graph, opts = {}) {
 
   /* ---- the frame -------------------------------------------------------- */
 
-  const stats = { steps: 0, turnsTaken: 0, kinds: { straight: 0, left: 0, right: 0, uturn: 0 }, held: 0 };
+  const stats = { steps: 0, turnsTaken: 0, kinds: { straight: 0, left: 0, right: 0, uturn: 0 }, held: 0, passes: 0 };
 
   /**
    * One frame. `others` is every solid vehicle in the world (agents' vehicles,
@@ -477,6 +676,8 @@ export function createTraffic(graph, opts = {}) {
     busy.clear();
     heroBusy.clear();
     firstOn.clear();
+    for (let i = 0; i < others.length; i++) noteStill(others[i], dt);
+    if (extra.hero && !others.includes(extra.hero)) noteStill(extra.hero, dt);
     for (const a of agents) {
       if (a.phase === 'corner') {
         busy.set(a.conn.node, true);
@@ -525,34 +726,46 @@ export function createTraffic(graph, opts = {}) {
     let target = a.phase === 'corner' ? a.arc.speedAt(a.arcS) : a.cruise;
     let hardStop = Infinity;            // metres to a point I must not pass
 
-    // (a) whatever is in front
+    // (a) a red light, or a box I may not enter yet. FIRST, because whether we
+    //     are holding decides whether the obstacle in front is worth passing:
+    //     a queue at a red is not something to swerve out of.
+    const hold = a.phase === 'edge' && a.next ? mustHold(a, extra) : false;
+    /* Published on the agent so ANOTHER car can ask why this one is stopped —
+       a car obeying a stop line must not be treated as an obstacle to pass. */
+    a.holding = hold;
+    if (hold) {
+      const d = a.stopS - a.s;
+      target = Math.min(target, approach(d, 0, DECEL_HARD));
+      hardStop = Math.min(hardStop, Math.max(0, d));
+    }
+
+    // (b) whatever is in front
     let gap = coneGap(a, pose0, others);
     if (extra.sensor) {
       const s = extra.sensor(a, pose0);
       if (s < gap) gap = s;
     }
+    updatePass(a, dt, gap, hold, extra);
     if (gap < Infinity) {
       // Brake at a comfortable rate, so a queue forms smoothly instead of
       // every car standing on its nose 5 m from the one in front.
-      target = Math.min(target, approach(gap - GAP_MIN, 0, DECEL));
+      let brake = approach(gap - GAP_MIN, 0, DECEL);
+      /* Keep rolling while easing across. The lateral ease is per metre
+       * travelled, so a car that brakes to a standstill in front of the thing
+       * it is trying to pass can never get round it. The floor is dropped as
+       * soon as the gap closes to arm's length, so this cannot drive into
+       * anything: below 2.2 m the ordinary brake and the GAP_MIN hard stop
+       * take over unchanged. */
+      if (a.pass && gap > 2.2) brake = Math.max(brake, PASS_CRAWL);
+      target = Math.min(target, brake);
       if (gap < GAP_MIN) hardStop = 0;
     }
 
-    // (b) the corner I am about to take
+    // (c) the corner I am about to take
     if (a.phase === 'edge' && a.next) {
       const arc = cornerArc(a.next);
       const d = arc.sIn - a.s;
       if (d < 60) target = Math.min(target, approach(d, arc.speed, DECEL));
-    }
-
-    // (c) a red light, or a box I may not enter yet
-    if (a.phase === 'edge' && a.next) {
-      const hold = mustHold(a, extra);
-      if (hold) {
-        const d = a.stopS - a.s;
-        target = Math.min(target, approach(d, 0, DECEL_HARD));
-        hardStop = Math.min(hardStop, Math.max(0, d));
-      }
     }
 
     /* ---- integrate ------------------------------------------------------ */
@@ -608,7 +821,7 @@ export function createTraffic(graph, opts = {}) {
     }
 
     /* ---- write the pose ------------------------------------------------- */
-    a.easeJitter(a.lastAdvance);
+    a.easeJitter(dt);
     const p = a.pose();
     const v = a.v;
     v.speed = a.speed;
@@ -701,6 +914,7 @@ export function createTraffic(graph, opts = {}) {
     const arc = a.next ? cornerArc(a.next) : null;
     if (arc && a.s > arc.sIn - a.half) a.s = Math.max(0, arc.sIn - a.half - 1.0);
     agents.push(a);
+    agentOf.set(v, a);
     return a;
   }
 

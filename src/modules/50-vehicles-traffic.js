@@ -1218,7 +1218,16 @@ function publishNavGraph(registry, terrain) {
       + `${sig.timings.allRed}s all-red), green-waved north at 9 m/s. Phase clock owned here.`);
 
     /* ---- the drivers -------------------------------------------------- */
-    S.traffic = createTraffic(g, { rng: S.aiRng, signals: sig });
+    /* `onRoad` gates the pass manoeuvre — the one thing in the driver that
+       puts a car outside its own lane. traffic.js takes no registry and no
+       terrain, so the query goes in as a callback alongside `signals`. Wrapped:
+       a terrain that throws must cost the city its overtakes, not its cars. */
+    const isRoad = terrain && typeof terrain.isRoad === 'function' ? terrain.isRoad : null;
+    S.traffic = createTraffic(g, {
+      rng: S.aiRng,
+      signals: sig,
+      onRoad: isRoad ? (x, z) => { try { return !!isRoad(x, z); } catch { return false; } } : null,
+    });
   } catch (err) {
     console.warn(`${TAG} lane graph build failed — navigation unavailable`, err);
   }
@@ -1331,6 +1340,24 @@ export function install(ctx) {
     get sensorStats() { return S.sensed; },
     /** The driver of a given vehicle, or null. */
     driverOf(v) { return S.traffic ? S.traffic.agents.find((a) => a.v === v) || null : null; },
+    /**
+     * TEST HOOK — run the traffic frame `secs` forward without waiting for it.
+     *
+     * The failure this exists for takes 130 s of simulated time to appear (a
+     * car dies behind a parked obstacle only AFTER driving normally to reach
+     * it), and a suite that has to sit through that in real time will not be
+     * run. This is the SAME code path as `update()` — the same `tickTraffic`,
+     * the same signal clock, the same collision sensor — stepped at 1/60 s and
+     * never in one big step, because a large dt is a regime the driver has not
+     * been measured in. It moves the world, so callers must expect it to; it is
+     * inert unless somebody calls it.
+     */
+    advance(secs, step = 1 / 60) {
+      const n = Math.max(0, Math.min(120000, Math.round(secs / step)));
+      for (let i = 0; i < n; i++) tickTraffic(step);
+      S.wheels.flush();
+      return n * step;
+    },
     /**
      * Send an AI car to a place. Falls back to wandering when it arrives.
      *
