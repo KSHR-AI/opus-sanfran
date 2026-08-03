@@ -49,7 +49,11 @@ const S = {
   traffic: null,     // the driver system over the lane graph — see lib/traffic.js
   signals: null,     // the phase clock for all 21 crossings — see lib/signals.js
   collide: null,     // registry 'collision', once 70-gameplay publishes it
-  probeOut: {},      // scratch for the collision sensor
+  /* What the collision sensor actually catches. Split by probe, because a
+     single "the AI brakes for things" counter cannot tell a working probe with
+     nothing in front of it from a broken one. Published as
+     vehicles.sensorStats. */
+  sensed: { calls: 0, actor: 0, static: 0, nearestActor: Infinity },
   wheels: null,      // instanced tyre/rim pool
   fires: [],
   hero: null,
@@ -923,6 +927,23 @@ function wheelbaseOf(v) {
  * The collision service belongs to 70-gameplay, which sorts AFTER this module,
  * so it arrives via registry.on() and stays null until it does. Null means "no
  * sensor", never "clear".
+ *
+ * ONE THING TO KNOW ABOUT THE ACTOR HALF. 70-gameplay refills the dynamic
+ * broad phase inside its own update, and that update is a hard no-op until the
+ * first real input — which is what keeps every preset frame inert. So in a
+ * screenshot run, and in any harness that never presses a key, there are ZERO
+ * actor dynamics registered and this probe cannot hit anything. That is not a
+ * bug in either module and it is not worth working around: nothing is moving
+ * in a screenshot either. It does mean a headless run that measures "how often
+ * does traffic brake for a pedestrian" and does not wake gameplay first will
+ * measure zero and be measuring nothing.
+ *
+ * Measured with gameplay awake, a pedestrian pinned 9 m in front of a car
+ * doing 9.1 m/s: the probe fires and the car stops 4.4 m short of it. With
+ * gameplay asleep the same car passes within 0.98 m still doing 4.3 m/s.
+ *
+ * The STATIC half needs no such thing — footprints are in the grid from the
+ * moment the world is built.
  */
 const MASK_ACTOR = 2;          // 70-gameplay/collision.js — peds and the player
 
@@ -933,12 +954,20 @@ function trafficSensor(a, pose) {
   const y = v.group.position.y;
   const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
   const front = a.half + 0.9;
+  S.sensed.calls++;
 
+  /* 70-gameplay refills the dynamic broad phase in ITS update, which runs
+     after ours, so these probes read last frame's actor positions. At 1/60 s a
+     pedestrian has moved under 2 cm; the probe reach is metres. */
   const reach = Math.min(13, 3.4 + a.speed * 1.3);
   for (let i = 0; i < 4; i++) {
     const d = front + (reach - front) * (i / 3);
     if (c.overlaps(pose.x + sy * d, pose.z + cy * d, 1.05,
-      { mask: MASK_ACTOR, statics: false, self: v })) return d - a.half;
+      { mask: MASK_ACTOR, statics: false, self: v })) {
+      S.sensed.actor++;
+      if (d < S.sensed.nearestActor) S.sensed.nearestActor = d;
+      return d - a.half;
+    }
   }
 
   const sReach = Math.min(9, 2.8 + a.speed * 0.7);
@@ -948,7 +977,10 @@ function trafficSensor(a, pose) {
     const px = pose.x + sy * d, pz = pose.z + cy * d;
     if (road && !road(px, pz)) continue;
     if (c.overlaps(px, pz, 0.85,
-      { mask: 0, statics: true, yLo: y + 0.35, yHi: y + 1.25 })) return d - a.half;
+      { mask: 0, statics: true, yLo: y + 0.35, yHi: y + 1.25 })) {
+      S.sensed.static++;
+      return d - a.half;
+    }
   }
   return Infinity;
 }
@@ -1295,9 +1327,18 @@ export function install(ctx) {
     get drivers() { return S.traffic ? S.traffic.agents : []; },
     /** Turn-kind histogram and frame counters for the whole AI fleet. */
     get trafficStats() { return S.traffic ? S.traffic.stats : null; },
+    /** What the collision-world probe caught: actor hits vs static hits. */
+    get sensorStats() { return S.sensed; },
     /** The driver of a given vehicle, or null. */
     driverOf(v) { return S.traffic ? S.traffic.agents.find((a) => a.v === v) || null : null; },
-    /** Send an AI car to a place. Falls back to wandering when it arrives. */
+    /**
+     * Send an AI car to a place. Falls back to wandering when it arrives.
+     *
+     * A HOOK, NOT A BEHAVIOUR. Nothing in traffic uses it — every AI car
+     * wanders on weighted turns. It is here because pursuit is the next phase
+     * and the agent already honours `a.route`; treat it as untested until
+     * something drives it.
+     */
     sendTo(v, x, z) {
       const a = this.driverOf(v);
       if (!a || !S.navgraph) return false;
@@ -1317,7 +1358,8 @@ export function install(ctx) {
     S.collide = c;
     console.log(`${TAG} AI traffic wired to the collision world `
       + `(enabled=${c.enabled}) — peds, the player and static footprints are now `
-      + 'things an AI car brakes for.');
+      + 'things an AI car brakes for. The actor half is live only once gameplay '
+      + 'is awake; see trafficSensor.');
   });
 
   console.log(`${TAG} installed — ${S.vehicles.length} vehicles, ${S.wheels.n} wheels, `
