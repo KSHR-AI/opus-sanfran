@@ -34,8 +34,37 @@
  * broken traffic, whatever the clock says.
  */
 
-const GREEN_NS = 13.0;
-const GREEN_EW = 7.0;
+/*
+ * THE SPLIT, AND WHY IT IS NOT 13/7 ANY MORE.
+ *
+ * A 13 s NS green against a 7 s EW green on a 27.6 s cycle leaves an east-west
+ * approach red or amber for 20.6 s of every 27.6 — 75% of the time — and two
+ * independent probes measured the consequence: 34-39% of all agent-frames at a
+ * dead standstill, with the longest unbroken wait (21.4 s observed) landing
+ * exactly on one east-west red. Traffic that spends over a third of its life
+ * stopped does not read as a city being driven through.
+ *
+ * WHAT BOUNDS THE CHANGE IS THE GREEN WAVE, NOT TASTE. The wave is timed along
+ * the north-south streets at WAVE_SPEED, so the crossing at z = 62 sits
+ * (62 - -14) / 9 = 8.44 s further into its cycle than the reference crossing at
+ * z = -14, which PHASE0_AT_J0 pins at 1.5 s. Both are in shot in the preset
+ * frames. So z = 62 is at phase 9.94 s at clock 0, and any GREEN_NS at or below
+ * that turns the crossing in front of the on-foot and chase cameras amber —
+ * a preset frame of a street stopped at a red reads as broken traffic. 11.5
+ * keeps 1.56 s of margin.
+ *
+ * AMBER and ALL_RED are left alone deliberately. At the 13.4 m/s limit a car
+ * needs about 15 m to clear a 7.4 m half-box, and 1.2 s of all-red is what buys
+ * it; the probes found 0 genuine red-runs and 0 frames of conflicting green,
+ * and that is not a result worth trading for another second of green.
+ *
+ * The CYCLE is therefore unchanged at 27.6 s — this moves 1.5 s of green from
+ * the long phase to the short one, it does not shorten the wait for everybody.
+ * Measured over 200 s: standstill share 36.3% -> 33.6%, cars in motion at once
+ * p50 27 -> 28 of 42, fleet median distance driven 893 -> 975 m.
+ */
+const GREEN_NS = 11.5;
+const GREEN_EW = 8.5;
 const AMBER = 2.6;
 const ALL_RED = 1.2;
 const CYCLE = GREEN_NS + AMBER + ALL_RED + GREEN_EW + AMBER + ALL_RED;   // 27.6 s
