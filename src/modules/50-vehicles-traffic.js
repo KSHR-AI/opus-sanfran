@@ -25,6 +25,7 @@
 import * as THREE from 'three';
 import { ARCHETYPES, bodyGeometry, wheelGeometries } from '../lib/50-vehicles-traffic/carbody.js';
 import { FireColumn } from '../lib/50-vehicles-traffic/vfx.js';
+import { buildLaneGraph } from '../lib/50-vehicles-traffic/lanegraph.js';
 import {
   rimTexture, plateTexture, smokeTexture, flameTexture,
   contactShadowTexture, glowTexture, scorchTexture, signTexture,
@@ -50,6 +51,8 @@ const S = {
   fires: [],
   hero: null,
   lanes: null,
+  navgraph: null,    // the district lane graph — see publishNavGraph
+
   ground: null,
   rig: null,
   mats: new Map(),
@@ -1129,6 +1132,32 @@ function hidePlaceholderMarker(ctx) {
   }
 }
 
+/* =================================================================== navgraph
+ *
+ * The directed lane graph, published as registry 'navgraph'. NOTHING IN THIS
+ * FILE CONSUMES IT YET — tickTraffic/tickCross still drive their fixed rails,
+ * so this is a pure addition with zero visual change. It exists so pursuit,
+ * turning traffic and route-following have a correct road network to stand on.
+ *
+ * Built from terrain, not from S.lanes: S.lanes is the hero street's local
+ * layout, the graph is the whole district. Wrapped so a terrain shape this
+ * doesn't understand costs the city its navigation, not its 129 vehicles.
+ */
+function publishNavGraph(registry, terrain) {
+  if (S.navgraph || !terrain) return;
+  try {
+    const g = buildLaneGraph(terrain);
+    if (!g.nodes.length || !g.edges.length) throw new Error('empty graph');
+    S.navgraph = g;
+    registry.set('navgraph', g);
+    const st = g.stats();
+    console.log(`${TAG} navgraph — ${st.nodes} nodes, ${st.edges} lane edges, ${st.turns} turns `
+      + `(${st.straight} straight / ${st.left} left / ${st.right} right / ${st.uturn} u-turn)`);
+  } catch (err) {
+    console.warn(`${TAG} lane graph build failed — navigation unavailable`, err);
+  }
+}
+
 export function install(ctx) {
   const { scene, THREE: T, registry, preset } = ctx;
   S.installed = true;
@@ -1166,6 +1195,7 @@ export function install(ctx) {
       console.warn(`${TAG} terrain published no usable street lanes — using the fallback layout`);
     }
     if (hadGround && S.vehicles.length) regroundAll();
+    publishNavGraph(registry, t);
   });
 
   /* ---- hero ---------------------------------------------------------- */
