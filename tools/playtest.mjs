@@ -2434,6 +2434,45 @@ async function possessionSuite(page, check) {
     onFoot.seated === false && onFoot.mode === 'foot' && !onFoot.driving,
     `W pressed on foot after three possessions: vehicles.seated=${onFoot.seated}, `
     + `mode=${onFoot.mode}, gameplay.vehicle=${onFoot.driving ? 'set' : 'null'}`);
+
+  /* ---- 9. and put the PLAYER back too ----------------------------------
+     The cars were the obvious half of restoring the world and the body is the
+     half that actually kills the district. This suite teleports the player to
+     four cars, and getting out of the last one leaves them at its driver's
+     door — which for a kerbside car is standing in the travel lane beside it.
+
+     `trafficSensor` probes MASK_ACTOR and stops a car for a body in front of
+     it, and commit 6a6dcff deliberately exempted the player from the stalled-
+     agent timeout ("the player is not a car the AI may time out on"), so a car
+     stopped by a body that never moves waits FOR EVER. navigationSuite then
+     steps 200 s: measured with the body left where the suite dropped it,
+     "least distance driven by any car in 200 s" was 0 m, 28 of 41 cars were
+     dead in the final 35 s, and the median car spent 107.6 s inside a 5 m ball
+     against a 75 s bound. It passed on the runs where the body happened to land
+     clear, which is worse than failing.
+
+     So the body goes back to the pavement position the suite found it at. */
+  await page.evaluate((p) => {
+    const M = window.__MIRAGE;
+    const pl = M.registry.get('player');
+    const a = M.registry.get('actors');
+    pl.actor.group.position.set(p.x, a.groundAt(p.x, p.z), p.z);
+  }, c0.player);
+  await page.waitForTimeout(150);
+  const home = await page.evaluate(([x, z]) => {
+    const M = window.__MIRAGE;
+    const p = M.registry.get('player');
+    const t = M.registry.get('terrain');
+    return {
+      d: Math.hypot(p.position.x - x, p.position.z - z),
+      onRoad: t && typeof t.isRoad === 'function' ? !!t.isRoad(p.position.x, p.position.z) : null,
+      x: p.position.x, z: p.position.z,
+    };
+  }, [c0.player.x, c0.player.z]);
+  check('the suite puts the body back where it found it, off the carriageway',
+    home.d < 1.5 && home.onRoad !== true,
+    `body returned to (${home.x.toFixed(1)}, ${home.z.toFixed(1)}), ${home.d.toFixed(2)} m `
+    + `from where this suite started; terrain.isRoad there = ${home.onRoad}`);
 }
 
 /* ------------------------------------------------------------------- suite -- */
