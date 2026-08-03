@@ -1946,6 +1946,388 @@ async function cameraSuite(page, check) {
     `visible=${back.visible} bodyHidden=${back.hidden} contactDecals=${back.decals} boom=${back.boomK}`);
 }
 
+/* -------------------------------------------------------------- possession -- */
+
+/**
+ * WHAT THIS SUITE IS FOR
+ *
+ * "Any car is drivable" is the kind of claim a lazy test passes vacuously. The
+ * old suite pressed E next to `vehicles.hero` and asserted `mode === 'car'` —
+ * and that check goes on passing at 378/378 with 122 of the city's 123 cars
+ * still scenery, because it never asks WHICH car it got into. So every check
+ * here is anchored to an INDEX into `vehicles.all` chosen before the key press,
+ * and asserts the identity of the car the game handed back.
+ *
+ * The moving-car half is the one that most wants to cheat. Waiting for an AI car
+ * to drive past the player is a test that passes when traffic happens to
+ * cooperate and hangs when it does not; so the PLAYER is teleported to the car,
+ * not the car to the player — the same `actor.group.position.set` write
+ * leaveVehicle already performs — and a real `e` goes in on the next frame. At
+ * 12 m/s the car has moved ~0.2 m by then, well inside the 6 m reach.
+ */
+
+/** Every vehicle, indexed exactly the way `vehicles.all` indexes it. */
+const CAR_CENSUS = () => {
+  const M = window.__MIRAGE;
+  const v = M.registry.get('vehicles');
+  const p = M.registry.get('player');
+  return {
+    n: v.all.length,
+    moving: v.moving.length,
+    drivers: v.drivers.length,
+    heroIndex: v.all.indexOf(v.hero),
+    seated: !!v.seated,
+    api: {
+      takeWheel: typeof v.takeWheel === 'function',
+      releaseWheel: typeof v.releaseWheel === 'function',
+      drivableNear: typeof v.drivableNear === 'function',
+      heat: !!M.registry.get('heat'),
+    },
+    player: { x: p.position.x, z: p.position.z },
+    cars: v.all.map((c, i) => ({
+      i, key: c.key, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed || 0,
+      len: c.spec ? c.spec.len : 0,
+      drivable: c.drivable !== false,
+      driven: !!v.driverOf(c),
+      inMoving: v.moving.indexOf(c) >= 0,
+    })),
+  };
+};
+
+/** Everything an assertion about vehicle `i` needs, read straight off the ctx. */
+const CAR_STATE = (i) => {
+  const M = window.__MIRAGE;
+  const v = M.registry.get('vehicles');
+  const g = M.registry.get('gameplay');
+  const h = M.registry.get('heat');
+  const col = M.registry.get('collision');
+  const c = v.all[i];
+  return {
+    x: c.x, z: c.z, yaw: c.yaw, speed: c.speed || 0,
+    isHero: v.hero === c,
+    driving: g.vehicle === c,
+    hasDriver: !!v.driverOf(c),
+    // Deliberately a SECOND, independent way of asking: driverOf reads the map,
+    // this reads the array. A splice that missed one of them shows up here.
+    inDriverList: v.drivers.some((a) => a.v === c),
+    inMoving: v.moving.indexOf(c) >= 0,
+    mode: g.mode,
+    seated: !!v.seated,
+    heroIndex: v.all.indexOf(v.hero),
+    heroSpeed: v.heroSpeed(),
+    nDrivers: v.drivers.length,
+    nMoving: v.moving.length,
+    heat: h ? h.level : null,
+    heatReasons: h ? h.reasons.map((r) => r.reason) : [],
+    solid: col ? col.overlaps(c.x, c.z, 0.25, { statics: false, dynamic: true, mask: 1 }) : null,
+    cam: { x: M.camera.position.x, y: M.camera.position.y, z: M.camera.position.z },
+    errors: (window.__ERRORS || []).length,
+  };
+};
+
+/** Stand the body at the driver's door of vehicle `i` — leaveVehicle's own write. */
+const WARP_TO_CAR = (i) => {
+  const M = window.__MIRAGE;
+  const v = M.registry.get('vehicles');
+  const p = M.registry.get('player');
+  const a = M.registry.get('actors');
+  const c = v.all[i];
+  const off = (c.spec ? c.spec.wid : 1.8) * 0.5 + 1.2;
+  const x = c.x + Math.cos(c.yaw) * off;
+  const z = c.z - Math.sin(c.yaw) * off;
+  p.actor.group.position.set(x, a.groundAt(x, z), z);
+  return {
+    at: { x, z },
+    car: { x: c.x, z: c.z, yaw: c.yaw, speed: c.speed || 0 },
+    driven: !!v.driverOf(c),
+    d: Math.hypot(x - c.x, z - c.z),
+    /* What E WOULD pick from here, read through the same call toggleSeat makes
+       and in the same frame as the teleport. Without this the moving-car test
+       is a race: the car is doing 12 m/s, so a census taken before the warp
+       cannot say which vehicle is nearest at the moment the key lands. */
+    would: v.drivableNear(x, z, 6).slice(0, 3).map((e) => ({
+      i: v.all.indexOf(e.v), d: +e.d.toFixed(2), occupied: e.occupied, speed: +e.speed.toFixed(2),
+    })),
+  };
+};
+
+const carDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+async function possessionSuite(page, check) {
+  const c0 = await page.evaluate(CAR_CENSUS);
+  check('vehicles publishes a possession API, and gameplay publishes heat',
+    c0.api.takeWheel && c0.api.releaseWheel && c0.api.drivableNear && c0.api.heat,
+    `takeWheel=${c0.api.takeWheel} releaseWheel=${c0.api.releaseWheel} `
+    + `drivableNear=${c0.api.drivableNear} heat=${c0.api.heat}`);
+  if (!c0.api.takeWheel || !c0.api.heat) return;
+
+  /* Make sure the player is on foot and the wanted level is clean, whatever the
+     suites before this one left behind. */
+  const pre = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
+  if (pre === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(200); }
+  await page.evaluate(() => window.__MIRAGE.registry.get('heat').clear('playtest baseline'));
+
+  /* ---- 1. a PARKED car, and specifically not the blessed one ------------ */
+  const startHero = c0.heroIndex;
+  const parked = c0.cars
+    .filter((c) => c.drivable && !c.driven && !c.inMoving && c.i !== startHero
+      && Math.abs(c.speed) < 0.01)
+    .sort((a, b) => Math.hypot(a.x - c0.player.x, a.z - c0.player.z)
+      - Math.hypot(b.x - c0.player.x, b.z - c0.player.z))[0];
+  check('the city has parked cars that are not the designated hero car',
+    !!parked, `${c0.n} vehicles, ${c0.moving} under AI, hero is index ${startHero}`);
+  if (!parked) return;
+
+  const w1 = await page.evaluate(WARP_TO_CAR, parked.i);
+  await page.waitForTimeout(120);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(200);
+  const inParked = await page.evaluate(CAR_STATE, parked.i);
+
+  /* THE CHECK THE OLD SUITE COULD NOT MAKE. Not "am I in a car" — "am I in THIS
+     car", the one at index N that the game never designated. */
+  check('E puts the player in the nearest PARKED car, not in the designated one',
+    inParked.mode === 'car' && inParked.driving && inParked.isHero
+    && inParked.heroIndex === parked.i && inParked.heroIndex !== startHero,
+    `stood ${w1.d.toFixed(2)} m from vehicles.all[${parked.i}] (${parked.key} at `
+    + `${parked.x.toFixed(1)}, ${parked.z.toFixed(1)}); now driving index `
+    + `${inParked.heroIndex}, the designated car was ${startHero}`);
+  check('taking a PARKED car is free — the wanted level stays at zero',
+    inParked.heat === 0, `heat=${inParked.heat} reasons=[${inParked.heatReasons.join(',')}]`);
+  if (inParked.mode !== 'car') return;
+
+  const beforeDrive = { x: inParked.x, z: inParked.z };
+  await hold(page, 'w', 900);
+  const drove = await page.evaluate(CAR_STATE, parked.i);
+  check('W drives the car that was picked up, and the accessors follow it',
+    carDist(drove, beforeDrive) > 1.5 && Math.abs(drove.heroSpeed) > 1
+    && drove.heroIndex === parked.i,
+    `${carDist(drove, beforeDrive).toFixed(2)} m in 900 ms at `
+    + `${drove.heroSpeed.toFixed(1)} m/s; heroSpeed()/heroYaw() resolve to index ${drove.heroIndex}`);
+
+  /* ---- 2. leave it: it stays put, it stays solid ------------------------- */
+  await page.keyboard.press('e');
+  await page.waitForTimeout(200);
+  const leftAt = await page.evaluate(CAR_STATE, parked.i);
+  check('E gets out of a car that was never the hero car', leftAt.mode === 'foot',
+    `mode=${leftAt.mode}, seated=${leftAt.seated}`);
+  // A full second of real frames with traffic flowing past it.
+  await page.waitForTimeout(1000);
+  const settled = await page.evaluate(CAR_STATE, parked.i);
+  check('the car you left stays exactly where you left it',
+    carDist(settled, leftAt) < 0.25 && Math.abs(settled.speed) < 0.01
+    && !settled.hasDriver && !settled.inMoving,
+    `drifted ${carDist(settled, leftAt).toFixed(3)} m over 1 s at `
+    + `${settled.speed.toFixed(3)} m/s; AI driver=${settled.hasDriver}, back in traffic=${settled.inMoving}`);
+  check('the car you left is still a solid obstacle',
+    settled.solid === true, `collision.overlaps at its centre = ${settled.solid}`);
+
+  /* THE REAL SOLIDITY PROOF — drive another car at it and see it stop.
+     `overlaps` proves the box is registered; only a collision proves it bites.
+     A second car is put 14 m behind the abandoned one on the same heading and
+     driven flat out into it. */
+  /* Put the abandoned car on a stretch this suite already trusts — the
+     northbound hero lane at (3.375, -1.05), which is where navigationSuite
+     parks its obstacle and which carries no parked row (those are at x = ±6.15).
+     Wherever the 900 ms drive above happened to end is not a place a 14 m
+     run-up can be assumed clear, and a rammer that is stuck against a facade
+     from frame one would pass a "did not get past it" test vacuously.
+
+     `place` still reaches this car: releaseWheel leaves vehicles.hero pointing
+     at the car you got out of, which is exactly what that is for. */
+  const PARK_AT = { x: 3.375, z: -1.05, yaw: Math.PI };
+  await page.evaluate((p) => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    v.hero.speed = 0;
+    v.place(p.x, p.z, p.yaw);
+  }, PARK_AT);
+  await page.waitForTimeout(150);
+  const abandoned = { x: PARK_AT.x, z: PARK_AT.z, yaw: PARK_AT.yaw };
+  const rammer = c0.cars
+    .filter((c) => c.drivable && c.i !== parked.i && c.i !== startHero && !c.driven)
+    .sort((a, b) => Math.hypot(a.x - c0.player.x, a.z - c0.player.z)
+      - Math.hypot(b.x - c0.player.x, b.z - c0.player.z))[1];
+  if (rammer) {
+    await page.evaluate(WARP_TO_CAR, rammer.i);
+    await page.waitForTimeout(120);
+    await page.keyboard.press('e');
+    await page.waitForTimeout(200);
+    const gotRammer = await page.evaluate(CAR_STATE, rammer.i);
+    if (gotRammer.driving) {
+      // Line it up behind the abandoned car, pointing at it.
+      const start = await page.evaluate(([ax, az, yaw]) => {
+        const M = window.__MIRAGE;
+        const v = M.registry.get('vehicles');
+        const x = ax - Math.sin(yaw) * 14, z = az - Math.cos(yaw) * 14;
+        v.hero.speed = 0;
+        v.place(x, z, yaw);
+        M.registry.get('gameplay').look(0, 0);
+        return { x, z };
+      }, [abandoned.x, abandoned.z, abandoned.yaw]);
+      await page.waitForTimeout(120);
+      await hold(page, 'w', 2600);
+      const rammed = await page.evaluate(CAR_STATE, rammer.i);
+      const still = await page.evaluate(CAR_STATE, parked.i);
+      // Along the shared heading: how far past the target did the rammer get?
+      const along = (p) => (p.x - abandoned.x) * Math.sin(abandoned.yaw)
+        + (p.z - abandoned.z) * Math.cos(abandoned.yaw);
+      const travelled = carDist(rammed, start);
+      check('an abandoned car actually stops a car driven into it',
+        travelled > 3 && along(rammed) < 0.5 && carDist(rammed, abandoned) > 2.0,
+        `drove ${travelled.toFixed(1)} m from 14 m back and came to rest `
+        + `${carDist(rammed, abandoned).toFixed(2)} m from the abandoned car's centre, `
+        + `${along(rammed).toFixed(2)} m along the heading (negative = still behind it); `
+        + `the abandoned car was shoved ${carDist(still, abandoned).toFixed(2)} m`);
+      await page.keyboard.press('e');
+      await page.waitForTimeout(200);
+    }
+  }
+
+  /* ---- 3. a MOVING car, with an AI driver in it ------------------------- */
+  const c1 = await page.evaluate(CAR_CENSUS);
+  const target = c1.cars
+    .filter((c) => c.drivable && c.driven && c.inMoving && Math.abs(c.speed) > 3)
+    .sort((a, b) => Math.abs(b.speed) - Math.abs(a.speed))[0];
+  check('there is AI traffic actually moving to boost',
+    !!target, `${c1.moving} AI vehicles, ${c1.drivers} drivers on the lane graph`);
+  if (!target) return;
+
+  const driversBefore = c1.drivers;
+  const movingBefore = c1.moving;
+  const w2 = await page.evaluate(WARP_TO_CAR, target.i);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(180);
+  const boosted = await page.evaluate(CAR_STATE, target.i);
+
+  /* The setup has to be unambiguous BEFORE the assertion means anything: the
+     car the search would return from where the body was put must be the target,
+     it must be occupied, and it must be moving. `would` is read through
+     drivableNear in the same frame as the teleport, so a 12 m/s car cannot have
+     drifted between the census and the key press. */
+  const pick = w2.would[0];
+  check('the body was put beside a car that is occupied and moving',
+    !!pick && pick.i === target.i && pick.occupied && Math.abs(pick.speed) > 3,
+    pick ? `nearest to the door: all[${pick.i}] at ${pick.d} m, occupied=${pick.occupied}, `
+      + `${pick.speed} m/s (next: ${w2.would.slice(1).map((q) => `all[${q.i}]@${q.d}m`).join(', ') || 'nothing else in reach'})`
+      : 'no drivable car in reach of the teleport');
+
+  check('E boosts a car that is being DRIVEN, mid-edge, at speed',
+    boosted.mode === 'car' && boosted.driving && boosted.heroIndex === target.i,
+    `vehicles.all[${target.i}] (${target.key}) was doing ${w2.car.speed.toFixed(1)} m/s `
+    + `with an AI driver; now driving index ${boosted.heroIndex}`);
+
+  /* EVICTION, asked three ways. The map, the array, and the published list of
+     AI cars — a splice that cleared one and not the others would leave an agent
+     steering a car the player is sitting in. */
+  check('the AI driver is EVICTED, not left steering the car you are in',
+    !boosted.hasDriver && !boosted.inDriverList && !boosted.inMoving
+    && boosted.nDrivers === driversBefore - 1 && boosted.nMoving === movingBefore - 1,
+    `driverOf=${boosted.hasDriver}, in drivers[]=${boosted.inDriverList}, `
+    + `in moving[]=${boosted.inMoving}; fleet went ${driversBefore}->${boosted.nDrivers} drivers, `
+    + `${movingBefore}->${boosted.nMoving} moving`);
+
+  /* NO TELEPORT, NO HANDBRAKE. Yanking an agent off the lane graph mid-edge
+     must not snap the car to a lane centre or stop it dead. The car was doing
+     `w2.car.speed`; one frame of player control at 11 m/s^2 can change that by
+     ~0.2 m/s, and 180 ms of travel at 12 m/s is ~2.2 m. */
+  const carry = Math.abs(boosted.heroSpeed) / Math.max(0.01, Math.abs(w2.car.speed));
+  check('the boosted car keeps its momentum and is not teleported',
+    carry > 0.55 && carDist(boosted, w2.car) < 6.0,
+    `${w2.car.speed.toFixed(2)} -> ${boosted.heroSpeed.toFixed(2)} m/s (${(carry * 100).toFixed(0)}% carried) `
+    + `and it moved ${carDist(boosted, w2.car).toFixed(2)} m from where the agent left it, `
+    + `over ~180 ms of travel`);
+
+  check('boosting an OCCUPIED car raises the wanted level',
+    boosted.heat >= 1 && boosted.heatReasons.includes('boost-occupied'),
+    `heat=${boosted.heat} after a parked take left it at 0; reasons=[${boosted.heatReasons.join(', ')}]`);
+
+  await hold(page, 'w', 800);
+  const drivenOn = await page.evaluate(CAR_STATE, target.i);
+  check('the boosted car drives under player control',
+    Math.abs(drivenOn.heroSpeed) > 1 && drivenOn.heroIndex === target.i
+    && !drivenOn.hasDriver,
+    `${drivenOn.heroSpeed.toFixed(1)} m/s, still nobody else steering it`);
+  // Where the chase camera sits while driving car #1 — the baseline the
+  // camera-follows-the-second-car check is measured against.
+  const camOnFirst = drivenOn.cam;
+
+  /* ---- 4. nothing else in traffic broke -------------------------------- */
+  const after = await page.evaluate(() => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    const t0 = v.trafficStats ? v.trafficStats.turnsTaken : 0;
+    v.advance(20);
+    const t1 = v.trafficStats ? v.trafficStats.turnsTaken : 0;
+    let bad = 0;
+    for (const c of v.all) if (!Number.isFinite(c.x) || !Number.isFinite(c.z)) bad++;
+    return { turns: t1 - t0, bad, n: v.moving.length, errors: (window.__ERRORS || []).length };
+  });
+  check('the rest of the traffic keeps navigating after an eviction',
+    after.turns > 0 && after.bad === 0 && after.errors === 0,
+    `${after.n} AI cars took ${after.turns} corners over 20 s of stepped traffic; `
+    + `${after.bad} vehicle(s) with a non-finite position, ${after.errors} module error(s)`);
+
+  /* ---- 5. a SECOND car, and the chase camera goes with it --------------- */
+  await page.keyboard.press('e');
+  await page.waitForTimeout(200);
+  const c2 = await page.evaluate(CAR_CENSUS);
+  const firstCar = await page.evaluate(CAR_STATE, target.i);
+  /* At least 25 m from the car just abandoned, and that number is doing real
+     work. "The camera followed" is only falsifiable if the two cars are far
+     enough apart that a camera left behind on the first one cannot land in the
+     chase position of the second by coincidence: the rig sits 8.9 m back, so at
+     15 m separation a stale camera reads 11 m from the new car and a following
+     one reads 8.9 m — a gap too small to assert on. At 25 m the two answers
+     cannot overlap. (This is the check that failed the first time it was run,
+     for exactly that reason, on a camera that was in fact following.) */
+  const second = c2.cars
+    .filter((c) => c.drivable && !c.driven && c.i !== target.i && c.i !== parked.i
+      && Math.hypot(c.x - firstCar.x, c.z - firstCar.z) > 25)
+    .sort((a, b) => Math.hypot(a.x - c2.player.x, a.z - c2.player.z)
+      - Math.hypot(b.x - c2.player.x, b.z - c2.player.z))[0];
+  if (!second) { check('a third car well clear of the first is available to take', false); return; }
+  await page.evaluate(WARP_TO_CAR, second.i);
+  await page.waitForTimeout(120);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(150);
+  // Let the chase rig glide in — it lerps at 6.5/s from wherever it was, so a
+  // one-frame reading would score the transition, not the destination.
+  await page.waitForTimeout(1200);
+  const onSecond = await page.evaluate(CAR_STATE, second.i);
+  const oldCar = await page.evaluate(CAR_STATE, target.i);
+  const dNew = Math.hypot(onSecond.cam.x - onSecond.x, onSecond.cam.z - onSecond.z);
+  const dOld = Math.hypot(onSecond.cam.x - oldCar.x, onSecond.cam.z - oldCar.z);
+  const camMoved = Math.hypot(onSecond.cam.x - camOnFirst.x, onSecond.cam.z - camOnFirst.z);
+  const sep = Math.hypot(onSecond.x - oldCar.x, onSecond.z - oldCar.z);
+  check('taking a second car moves the chase camera onto it',
+    onSecond.driving && onSecond.heroIndex === second.i
+    && dNew < 12 && dOld > dNew + 6 && camMoved > 15,
+    `the two cars are ${sep.toFixed(0)} m apart; the camera ended ${dNew.toFixed(1)} m from `
+    + `the new car (index ${second.i}) and ${dOld.toFixed(1)} m from the one just abandoned `
+    + `(index ${target.i}), having travelled ${camMoved.toFixed(0)} m from where it sat `
+    + `behind the first`);
+  check('the first boosted car is left behind, still and driverless',
+    carDist(oldCar, firstCar) < 0.5 && !oldCar.hasDriver && Math.abs(oldCar.speed) < 0.01,
+    `it drifted ${carDist(oldCar, firstCar).toFixed(3)} m since being abandoned`);
+
+  /* ---- 6. heat decays, but not instantly ------------------------------- */
+  const heat = await page.evaluate(() => {
+    const h = window.__MIRAGE.registry.get('heat');
+    const start = h.level;
+    h.decay(1);                  // inside the grace window
+    const inGrace = h.level;
+    for (let i = 0; i < 40; i++) h.decay(1);   // 41 s total, well past it
+    return { start, inGrace, after: h.level, grace: h.grace, max: h.max };
+  });
+  check('heat holds through its grace window, then decays',
+    heat.inGrace === heat.start && heat.after < heat.start && heat.after >= 0,
+    `${heat.start} held at ${heat.inGrace} after 1 s (grace ${heat.grace} s), `
+    + `then fell to ${heat.after.toFixed(2)} by 41 s`);
+
+  /* Get out, so whatever runs after this starts on foot like it always did. */
+  const end = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
+  if (end === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(200); }
+}
+
 /* ------------------------------------------------------------------- suite -- */
 
 async function runPreset(browser, baseUrl, preset, timeout) {
@@ -2155,6 +2537,13 @@ async function runPreset(browser, baseUrl, preset, timeout) {
 
   /* ---- 10. camera ----------------------------------------------------- */
   await cameraSuite(page, check);
+
+  /* ---- 10b. possession ------------------------------------------------
+     Before navigation, because the moving half of it needs AI traffic that is
+     still where the world put it — navigationSuite steps 200 s of it — and
+     after everything above, because it permanently evicts two drivers and
+     leaves two cars abandoned wherever it finished with them. */
+  await possessionSuite(page, check);
 
   /* ---- 11. navigation --------------------------------------------------
      LAST, because it runs 200 s of traffic through `vehicles.advance()` and
