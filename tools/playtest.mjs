@@ -1444,6 +1444,273 @@ async function stationChecks(page, check) {
       : `${samples} kerb samples; the nearest drawn wall is a real building type at every one`);
 }
 
+/* --------------------------------------------------------- navigation -- */
+
+/**
+ * DOES THE TRAFFIC NAVIGATE, JUDGED FROM WHERE THE CARS ACTUALLY WENT.
+ *
+ * THE ORACLE RULE, AND IT IS THE WHOLE POINT OF THIS SUITE. This project has
+ * already shipped a collision suite in which every check asserted against the
+ * same footprint list the solver consumed, so a wall with no box could not fail
+ * a test. The navigator has exactly the same trap available: it writes
+ * `a.route`, `a.edge`, `a.pose()`, `v.yaw`, `a.lastAdvance` and a turn-kind
+ * histogram, and a driver that teleported down a rail while updating all of
+ * them would pass every one of those. So NOTHING here reads any of it.
+ * Positions and headings come off `v.group.matrixWorld` — the transform that
+ * was rendered — and every bound is a number this file owns:
+ *
+ *   • no step longer than VMAX * dt + 5 cm, with VMAX = 20 m/s, which is above
+ *     every posted limit in the district and above the hero's own cap. NOT
+ *     `speed * dt` (wrong on any accelerating or stop-clamped frame — it
+ *     reports 500x on a 4 cm step) and NOT `lastAdvance` (navigator-written:
+ *     a teleport that also set it would pass).
+ *   • the streets are the district's own geometry, from the constants at the
+ *     top of this file, not from the lane graph.
+ *
+ * AND THE WINDOW IS LONG, BECAUSE THE FAILURE IS SLOW. The bug this suite was
+ * written against — a car that stops behind a parked obstacle and never moves
+ * again — takes 60 s to start and 130 s to be obvious, and it is INVISIBLE to
+ * "no vehicle has net displacement under 5 m after 90 s": the cars drive
+ * normally first and only then die, so their whole-run displacement is fine.
+ * The discriminating measurement is the LONGEST WINDOW a car spends confined to
+ * a 5 m ball, which was 131 s on the broken build and is ~25 s (one signal
+ * cycle) now. 200 s of that is reached through `vehicles.advance()`, the
+ * module's own test hook, which runs the real traffic frame at 1/60 s.
+ */
+const NAV_LIVE = ({ vmax, secs }) => new Promise((resolve) => {
+  const M = window.__MIRAGE;
+  const V = M.registry.get('vehicles');
+  const list = V.moving.slice();
+  const read = (v) => { const m = v.group.matrixWorld.elements; return { x: m[12], z: m[14], yaw: Math.atan2(m[8], m[10]) }; };
+  const cls = (y) => { const a = ((y % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); return Math.round(a / (Math.PI / 2)) % 4; };
+  let prev = list.map(read), lastT = M.time.elapsed, t = 0, frames = 0;
+  let worst = 0, over = 0, worstDt = 0, maxYawRate = 0;
+  const seen = list.map((v) => new Set([cls(read(v).yaw)]));
+  const step = () => {
+    const now = M.time.elapsed;
+    const dt = now - lastT; lastT = now;
+    if (dt > 0) {
+      t += dt; frames++;
+      const bound = vmax * dt + 0.05;
+      for (let i = 0; i < list.length; i++) {
+        const p = read(list[i]), o = prev[i];
+        const s = Math.hypot(p.x - o.x, p.z - o.z);
+        if (s / bound > worst) { worst = s / bound; worstDt = dt; }
+        if (s > bound) over++;
+        let dy = Math.abs(p.yaw - o.yaw) % (2 * Math.PI);
+        if (dy > Math.PI) dy = 2 * Math.PI - dy;
+        if (dy / dt > maxYawRate) maxYawRate = dy / dt;
+        seen[i].add(cls(p.yaw));
+        prev[i] = p;
+      }
+    }
+    if (t < secs) requestAnimationFrame(step);
+    else resolve({ frames, t, worstRatio: worst, worstDt, over, maxYawRate, n: list.length });
+  };
+  requestAnimationFrame(step);
+});
+
+/**
+ * The long window. `vehicles.advance()` runs the real traffic frame; everything
+ * asserted is read back off the rendered transform between chunks.
+ */
+const NAV_LONG = ({ secs, ns, ew }) => {
+  const M = window.__MIRAGE;
+  const V = M.registry.get('vehicles');
+  const list = V.moving.slice();
+  const read = (v) => { const m = v.group.matrixWorld.elements; return { x: m[12], z: m[14], yaw: Math.atan2(m[8], m[10]) }; };
+  const cls = (y) => { const a = ((y % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); return Math.round(a / (Math.PI / 2)) % 4; };
+  const nodes = []; for (const x of ns) for (const z of ew) nodes.push({ x, z });
+  const nodeD = (x, z) => { let b = Infinity, n = null; for (const q of nodes) { const d = Math.hypot(x - q.x, z - q.z); if (d < b) { b = d; n = q; } } return { d: b, n }; };
+
+  const DT = 0.2;
+  const N = Math.round(secs / DT);
+  const st = list.map((v) => {
+    const p = read(v);
+    return { hist: [p], streets: new Set(), streets60: new Set(), classes: new Set([cls(p.yaw)]), trans: 0, last: cls(p.yaw), conf: 0, path: 0, stop: null, stops: [], worstStop: 0, approach: null };
+  });
+  let offStreet = 0, conflict = 0, samples = 0, resumed = 0;
+
+  for (let k = 0; k <= N; k++) {
+    const t = k * DT;
+    const box = new Map();                    // node -> Set of travel axes seen
+    for (let i = 0; i < list.length; i++) {
+      const s = st[i], p = read(list[i]), o = s.hist[s.hist.length - 1];
+      const v = k ? Math.hypot(p.x - o.x, p.z - o.z) / DT : 0;
+      if (k) s.path += v * DT;
+      samples++;
+      // heading classes and transitions — rails rotated give one class for ever
+      const c = cls(p.yaw);
+      s.classes.add(c);
+      if (c !== s.last) { s.trans++; s.last = c; }
+      // which street, ignoring the junctions where two of them meet
+      const { d, n } = nodeD(p.x, p.z);
+      if (d > 12) {
+        const onNS = ns.find((q) => Math.abs(p.x - q) < 8);
+        const onEW = ew.find((q) => Math.abs(p.z - q) < 8);
+        if (onNS !== undefined) { s.streets.add(`N${onNS}`); if (t <= 60) s.streets60.add(`N${onNS}`); }
+        else if (onEW !== undefined) { s.streets.add(`E${onEW}`); if (t <= 60) s.streets60.add(`E${onEW}`); }
+        else offStreet++;
+      }
+      // a car resting on an approach, and whether it ever gets going again
+      if (v < 0.3 && d > 8 && d < 24) { if (!s.stop) s.stop = t; }
+      else if (s.stop !== null && v > 3) {
+        const dur = t - s.stop;
+        if (dur > 1.5) { s.stops.push(+dur.toFixed(1)); s.worstStop = Math.max(s.worstStop, dur); resumed++; }
+        s.stop = null;
+      } else if (v > 3) s.stop = null;
+      /* CONFLICTING TRAVERSAL: two cars from CROSSING APPROACHES both moving
+         through one junction box at the same instant. That is the property a
+         phase clock exists to make impossible, asked of the trajectories
+         instead of the clock the driver reads.
+
+         BY THE APPROACH IT CAME IN ON, NOT BY WHERE ITS NOSE POINTS. A car
+         turning right out of a junction has already rotated onto the crossing
+         axis while it is still in the box, obeying the phase it entered on —
+         classifying by instantaneous heading calls that a conflict and reported
+         20 of them, every one a turner sharing a green with a car going
+         straight, none closer than 7.3 m. So each car carries the axis of the
+         street it was last seen on OUTSIDE any box, which is the phase it
+         actually obeyed, and turners land on the right side of it. */
+      const inBox = Math.abs(p.x - n.x) < 8 && Math.abs(p.z - n.z) < 8;
+      if (!inBox) {
+        const onNS = ns.some((q) => Math.abs(p.x - q) < 8);
+        const onEW = ew.some((q) => Math.abs(p.z - q) < 8);
+        if (onNS && !onEW) s.approach = 'z'; else if (onEW && !onNS) s.approach = 'x';
+      } else if (v > 2 && s.approach) {
+        const key = `${n.x},${n.z}`;
+        const had = box.get(key);
+        if (had && had !== s.approach) conflict++;
+        else box.set(key, s.approach);
+      }
+      s.hist.push(p);
+    }
+    if (k < N) V.advance(DT);
+  }
+
+  /* How far each car got over the LAST 35 s. A car that drove for three
+     minutes and then died has a fine whole-run displacement; what it does not
+     have is any movement at the end. */
+  const tail = Math.round(35 / DT);
+  const tailMove = st.map((s) => {
+    const h = s.hist, a = h[Math.max(0, h.length - 1 - tail)], b = h[h.length - 1];
+    let m = 0;
+    for (let k = Math.max(0, h.length - 1 - tail); k < h.length; k++) m = Math.max(m, Math.hypot(h[k].x - b.x, h[k].z - b.z));
+    return Math.max(m, Math.hypot(a.x - b.x, a.z - b.z));
+  });
+
+  // longest window inside a 5 m ball — the creep-proof confinement measure
+  for (const s of st) {
+    const h = s.hist; let best = 0, a = 0;
+    for (let b = 0; b < h.length; b++) {
+      while (Math.hypot(h[b].x - h[a].x, h[b].z - h[a].z) > 5) a++;
+      for (let k2 = a; k2 <= b; k2++) if (Math.hypot(h[k2].x - h[b].x, h[k2].z - h[b].z) > 5) a = k2 + 1;
+      if (h[b] && h[a]) best = Math.max(best, (b - a) * DT);
+    }
+    s.conf = best;
+  }
+  const q = (arr, p) => { const z = [...arr].sort((u, w) => u - w); return z[Math.min(z.length - 1, Math.floor(p * z.length))]; };
+  return {
+    n: list.length, secs, samples, offStreet, conflict, resumed,
+    confMax: Math.max(...st.map((s) => s.conf)),
+    confP50: q(st.map((s) => s.conf), 0.5),
+    streetsMin: Math.min(...st.map((s) => s.streets.size)),
+    streets60Min: Math.min(...st.map((s) => s.streets60.size)),
+    streets60P50: q(st.map((s) => s.streets60.size), 0.5),
+    streetsAll: [...new Set(st.flatMap((s) => [...s.streets]))].length,
+    streetsP50: q(st.map((s) => s.streets.size), 0.5),
+    transMin: Math.min(...st.map((s) => s.trans)),
+    transTotal: st.reduce((a, s) => a + s.trans, 0),
+    classesMin: Math.min(...st.map((s) => s.classes.size)),
+    pathMin: Math.min(...st.map((s) => s.path)),
+    worstStop: Math.max(...st.map((s) => s.worstStop)),
+    stopped: st.filter((s) => s.stops.length).length,
+    tailMin: Math.min(...tailMove),
+    tailDead: tailMove.filter((m) => m < 5).length,
+    streets60Ge3: st.filter((s) => s.streets60.size >= 3).length,
+  };
+};
+
+async function navigationSuite(page, check) {
+  const nMoving = await page.evaluate(() => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    return v && v.moving ? v.moving.length : 0;
+  });
+  if (nMoving < 4 || !(await page.evaluate(() => typeof window.__MIRAGE.registry.get('vehicles').advance === 'function'))) {
+    check('traffic navigates the district', false, `only ${nMoving} AI vehicles, or no advance() hook`);
+    return;
+  }
+
+  /* Park the hero across the northbound lane of the hero street and leave it
+     there. This is the reproduction, not housekeeping: with the car standing at
+     (3.375, -1.05) the first AI car to arrive behind it used to stop 1.9 m off
+     its bumper and never move again, and every car behind it queued and died
+     too. Whatever the drive runs above did with the car, every preset gets the
+     same obstacle from here on. */
+  await page.evaluate(() => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    v.hero.speed = 0;
+    v.place(3.375, -1.05, Math.PI);
+  });
+
+  /* ---- 1. the real-time regime: no frame moves a car further than 20 m/s -- */
+  const live = await page.evaluate(NAV_LIVE, { vmax: 20, secs: 8 });
+  check('no vehicle covers more ground in a frame than 20 m/s allows',
+    live.over === 0,
+    `${live.over} of ${live.frames * live.n} frame-steps over the bound; worst step was `
+    + `${(live.worstRatio * 100).toFixed(0)}% of what a ${live.worstDt.toFixed(4)} s frame permits`);
+  check('heading changes at a steering rate, not a snap',
+    live.maxYawRate < 3.5,
+    `peak ${(live.maxYawRate * 57.3).toFixed(0)} deg/s over ${live.frames} frames`);
+
+  /* ---- 2. the long window ------------------------------------------------ */
+  const L = await page.evaluate(NAV_LONG, { secs: 200, ns: NS_LINES, ew: EW_LINES });
+
+  /* The MEDIAN car, not the worst: a north-south street is 477 m end to end,
+     which is 43 s at the posted limit before a single red, so a car that spends
+     one minute on one street is driving normally rather than stuck. Rails would
+     put every car on exactly one street for ever, so the median is what tells
+     the two apart. */
+  check('AI vehicles drive three or more distinct streets',
+    L.streets60Ge3 >= L.n * 0.25 && L.streetsP50 >= 4 && L.streetsAll >= 10,
+    `${L.streets60Ge3} of ${L.n} cars touch 3+ streets inside 60 s (fleet median `
+    + `${L.streets60P50}, worst ${L.streets60Min}); over ${L.secs} s the median car touches `
+    + `${L.streetsP50} and the fleet covers ${L.streetsAll} of 10`);
+
+  /* Rails rotated ninety degrees give every car ONE heading for ever, which is
+     what a yaw histogram alone cannot tell from navigation. */
+  check('every vehicle turns: it takes more than one compass heading',
+    L.classesMin >= 2 && L.transMin >= 1,
+    `worst car visits ${L.classesMin} of 4 compass headings and changes heading `
+    + `${L.transMin} time(s); ${L.transTotal} heading changes across the fleet`);
+
+  /* THE CHECK THE BROKEN BUILD FAILED. Two bounds, both needed. The window is
+     what catches a car that dies: 131 s on the broken build against ~25-50 s
+     here, and a car CAN legitimately sit out two 27.6 s cycles behind a queue,
+     so the bar is 75 s rather than something tighter that would flake. The tail
+     is what catches the drives-then-dies shape a whole-run displacement test is
+     blind to: on the broken build one car was frozen for the last 130 s. */
+  check('no vehicle spends its life in one place, and none is dead at the end',
+    L.confMax < 75 && L.pathMin > 150 && L.tailDead === 0,
+    `longest window any car stays inside a 5 m ball: ${L.confMax.toFixed(1)} s `
+    + `(fleet median ${L.confP50.toFixed(1)} s, one signal cycle is 27.6 s); `
+    + `least distance driven by any car in ${L.secs} s: ${L.pathMin.toFixed(0)} m; `
+    + `${L.tailDead} car(s) moved under 5 m in the last 35 s (least ${L.tailMin.toFixed(1)} m)`);
+
+  check('cars stop on the approach to a junction and get going again',
+    L.stopped >= Math.min(6, L.n) && L.resumed > 0 && L.worstStop < 70,
+    `${L.stopped} of ${L.n} cars came to rest on an approach; ${L.resumed} of those `
+    + `episodes ended with the car driving off; longest was ${L.worstStop.toFixed(1)} s`);
+
+  check('no two cars from crossing approaches move through one junction at once',
+    L.conflict === 0,
+    `${L.conflict} conflicting traversals in ${L.samples} vehicle-samples, each car `
+    + `attributed to the street it entered the junction from`);
+
+  check('AI traffic never leaves the street',
+    L.offStreet === 0, `${L.offStreet} of ${L.samples} samples off every carriageway`);
+}
+
 async function districtSuite(page, check) {
   /* ---- 1. what is under and beside every reachable street ---------------- */
   await stationChecks(page, check);
@@ -1888,6 +2155,16 @@ async function runPreset(browser, baseUrl, preset, timeout) {
 
   /* ---- 10. camera ----------------------------------------------------- */
   await cameraSuite(page, check);
+
+  /* ---- 11. navigation --------------------------------------------------
+     LAST, because it runs 200 s of traffic through `vehicles.advance()` and
+     every check above wants the cars roughly where the world put them. It
+     first puts the hero back on its spawn lane, which is not tidying up: a
+     stationary car parked in a travel lane is exactly the obstacle that used
+     to kill every AI car that came up behind it, and pinning it there makes
+     every preset reproduce that case instead of testing wherever the drive
+     runs happened to leave the car. */
+  await navigationSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,
