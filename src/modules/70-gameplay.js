@@ -503,14 +503,21 @@ function seedActors() {
       // street furniture is at the kerb now, and a walker unstuck out of a wall
       // and straight into a utility pole gets a home lane it can never stand
       // in, which is a permanent oscillation rather than a one-off nudge.
+      //
+      // Searched on the lane's CROSS axis, and bounded by distance from the
+      // lane rather than by |x| < 30. That literal was the hero street's own
+      // half-width: with the crowd spread over the district it rejected every
+      // candidate for a walker on the x = ±88 streets, so a body stuck there
+      // could never be freed at all.
+      const ew = ewLane(ped);
+      const home = ped.lane ? ped.lane.c : (ew ? ped.z : ped.x);
       let moved = false;
       for (let k = 1; k <= 60 && !moved; k++) {
         for (const dir of [-1, 1]) {
-          const x = ped.x + dir * 0.15 * k;
-          if (Math.abs(x) > 30) continue;
-          if (w.overlaps(x, ped.z, PED_R, { dynamic: false })) continue;
-          ped.x = x;
-          ped.group.position.x = x;
+          const v = (ew ? ped.z : ped.x) + dir * 0.15 * k;
+          if (Math.abs(v - home) > 9) continue;
+          if (w.overlaps(ew ? ped.x : v, ew ? v : ped.z, PED_R, { dynamic: false })) continue;
+          if (ew) { ped.z = v; ped.group.position.z = v; } else { ped.x = v; ped.group.position.x = v; }
           S.unstuck++;
           moved = true;
           break;
@@ -662,6 +669,15 @@ function resolvePlayer(ctx, dt, nudgeCam) {
   p.x = g.position.x; p.z = g.position.z; p.valid = true;
 }
 
+/**
+ * Does this pedestrian walk an EAST-WEST street? 60-actors publishes each
+ * walker's lane as `{ axis, c, dir, from, to }`; `axis` is the axis the body
+ * travels ALONG, so an 'x' lane means the lane spring and the sidestep are both
+ * in z. Anything without a lane (or from an older publisher) reads as the
+ * north-south case, which is what this file assumed unconditionally before.
+ */
+const ewLane = (ped) => !!(ped.lane && ped.lane.axis === 'x');
+
 /** Same treatment for the crowd, plus a weak spring back to the lane. */
 function resolvePeds(dt) {
   const w = S.world;
@@ -698,6 +714,25 @@ function resolvePeds(dt) {
     if (ped.mode === 'cross') {
       if (dodging) wantZ += st.side * 0.6 * dt;
       else wantZ += (st.hz - wantZ) * k;
+    } else if (ewLane(ped)) {
+      /* An EAST-WEST street's walker travels in x, so its lane spring and its
+       * sidestep are both in z. Before the crowd was spread over the whole
+       * district every walker travelled in z and this was safe to assume; a
+       * walker seeded on the z = -318 sidewalk with the old code was sprung
+       * back toward its seeded x at 1.2/s against a 1.3 m/s walk and came to
+       * rest about a metre from where it started, permanently. */
+      if (dodging) {
+        if (st.stallSide === 0) {
+          const probe = (d) => !w.overlaps(ped.x + (ped.dir || 1) * 0.5, ped.z + d * 0.7, PED_R, { dynamic: false });
+          const wall = ped.z >= ped.lane.c ? 1 : -1;
+          st.stallSide = probe(wall) ? wall : (probe(-wall) ? -wall : wall);
+        }
+        const step = st.stallSide * 0.6 * dt;
+        if (Math.abs(wantZ + step - st.hz) < 1.2) wantZ += step;
+      } else {
+        st.stallSide = 0;
+        wantZ += (st.hz - wantZ) * k;
+      }
     } else if (dodging) {
       // Pick the side to step out to at the moment of the stall, by asking the
       // world which one is actually open 0.7 m away. The old rule — always
@@ -776,7 +811,7 @@ function resolvePeds(dt) {
         } else if (st.blocked >= 4) {
           st.blocked = 0;
           ped.dir = -(ped.dir || 1);
-          ped.group.rotation.y = ped.mode === 'cross'
+          ped.group.rotation.y = (ped.mode === 'cross' || ewLane(ped))
             ? (ped.dir > 0 ? -Math.PI / 2 : Math.PI / 2)
             : (ped.dir > 0 ? Math.PI : 0);
           st.stall = 0;

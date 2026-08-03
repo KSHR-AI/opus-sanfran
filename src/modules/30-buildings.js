@@ -810,10 +810,24 @@ function buildCity(ctx, terra) {
    * This is the fix for "turn the camera 90 degrees and the city is bare tan
    * ground". Twelve blocks, four edges each, minus the two the hero street
    * already owns: every reachable street now has a built face on both sides.
-   * Near the origin they are real typed buildings; past 210 m they drop to
-   * `fabric` shells, which is the same trade the hillside carpet always made
-   * and costs a fifth of the triangles. */
-  const NEAR = (x, z) => Math.hypot(x, z + 40) < 210;
+   *
+   * NO `fabric` IN THE DISTRICT. The previous cut here was
+   *   `NEAR = hypot(x, z + 40) < 210` -> farOpt `type: () => 'fabric'`,
+   * and the four blocks at j = -4 and j = -5 (centres 244 m and 320 m out)
+   * failed it. `fabric` is the backdrop primitive — one tiled window grid, no
+   * ground floor, no doors, no shopfronts, no cornice, meeting the sidewalk
+   * with no plinth. Standing on the z = -318 carriageway you were looking at
+   * the rim-house LOD from eleven metres away, on both sides of the street.
+   * That is the SAME defect the previous round was fixing, rotated ninety
+   * degrees: the density cliff moved from east-west to north-south rather than
+   * going away.
+   *
+   * So the district gets real typed buildings everywhere, and the gradient is
+   * one of CHARACTER, not of fidelity: the blocks near the origin are the
+   * painted-lady/storefront neighbourhood, and the northern blocks toward the
+   * water turn industrial — brick shops, warehouses, roll-up doors. Both have a
+   * ground floor and a roofline. `fabric` survives only where nothing reaches
+   * it: the rim carpet and the towers across the bay. */
   const nearOpt = {
     width: (q) => q.range(8, 14),
     depth: (q) => q.range(13, 19),
@@ -822,18 +836,24 @@ function buildCity(ctx, terra) {
     sign: true,
     lod: 1,
   };
-  const farOpt = {
-    width: (q) => q.range(10, 20),
-    depth: (q) => q.range(14, 22),
-    type: () => 'fabric',
-    h: (q) => q.range(9, 22),
-    col: FABRIC_TINT,
+  /* The waterfront end. Wider, shallower-detailed types on purpose — a brick
+   * shop or a warehouse is a fraction of a Victorian's triangle count and is
+   * what actually stands between a produce market and a seawall — but every one
+   * of them still has a shopfront, a door and a cornice at eye level. */
+  const northOpt = {
+    width: (q) => q.range(11, 21),
+    depth: (q) => q.range(16, 24),
+    type: (q) => q.pick(['brick', 'warehouse', 'brick', 'storefront', 'warehouse', 'flats']),
+    floors: (q) => q.int(2, 3),
+    sign: true,
     lod: 1,
   };
   let fillCount = 0;
   for (const b of BLOCKS) {
-    const mx = (b.x0 + b.x1) / 2, mz = (b.z0 + b.z1) / 2;
-    const opt = NEAR(mx, mz) ? nearOpt : farOpt;
+    const mz = (b.z0 + b.z1) / 2;
+    // The character line, not a fidelity line: south of it the neighbourhood,
+    // north of it the working waterfront. Both sides are real buildings.
+    const opt = mz > -230 ? nearOpt : northOpt;
     // south face (+Z) and north face (-Z) first: they are the long edges, so
     // letting them claim the corners keeps the short runs off the sidewalk.
     fillCount += frontage(b.x0, b.z1, b.x1, b.z1, 0, 1, opt);
@@ -869,28 +889,51 @@ function buildCity(ctx, terra) {
    * the hills the terrain raises east, west and south of the district — where
    * they are visible over every rooftop and unreachable behind the cap. */
   let carpet = 0;
+  /* STANDOFF — how far outside the district's own edge the carpet may start.
+   *
+   * South was `+26`, which put the nearest shell at z = 98: thirty metres
+   * behind a hoarding you can walk up and touch, 12.6 m tall, subtending some
+   * twenty-three degrees from the sidewalk. Shoulder to shoulder up the hill
+   * with no roads and no gaps, that is not a city receding into distance, it is
+   * a painted flat standing at arm's length behind a fence. Ninety metres of
+   * standoff puts the first roofline where atmosphere and the hoarding can do
+   * their job.
+   *
+   * East is the one that is not about looks: the east cap's own buildings run
+   * to x ≈ 128, and the shoulder used to start at 118 — inside them.
+   */
+  const SOUTH_STANDOFF = 92;
+  const WEST_SHOULDER = 116, EAST_SHOULDER = 142;
   for (let i = 0; i < 620; i++) {
-    let x, z;
+    let x, z, near;
     // Biased hard toward the district edge: `q*q` puts two thirds of them in
     // the first third of the shoulder, which is the band you actually see over
     // the retaining wall and the hoarding. Spread flat, the same houses land
     // one per 2400 m² and the hill reads as bare ground with a slab on it.
     const q = r.range(0, 1) ** 2;
     if (r.bool(0.66)) {                       // the east and west shoulders
-      x = r.sign() * (118 + q * 320);
+      const side = r.sign();
+      x = side * ((side > 0 ? EAST_SHOULDER : WEST_SHOULDER) + q * 300);
       z = r.range(DIST.minZ - 20, 230);
+      near = q;
     } else {                                  // the hill climbing away south
       x = r.range(-340, 340);
-      z = DIST.maxZ + 26 + q * 330;
+      z = DIST.maxZ + SOUTH_STANDOFF + q * 330;
+      near = q;
     }
     if (inDistrict(x, z, 20)) continue;
-    // Houses, not slabs. These used to be 9-24 m wide and up to 24 m tall,
-    // which at 300-900 m read as a residential carpet — but the rim brings
-    // them to within 120 m of the kerb, where a 24 m box reads as a downtown
-    // tower squatting on a hill behind a two-storey street.
-    const w = r.range(7.5, 14);
-    const depth = r.range(8, 15);
-    const h = r.range(5.5, 12);
+    // GAPS. A carpet with no holes in it reads as one object — a wall — however
+    // many boxes it is made of. Thinned hardest at the near edge, where the
+    // gaps are big enough to see ground and sky through.
+    if (r.bool(0.34 * (1 - near))) continue;
+    // Houses, not slabs, and GRADED: the near rank is single-storey, and the
+    // taller stuff only appears far enough back to read as distance rather than
+    // as a slab leaning over the fence. Flat, they all sat at 5.5-12 m and the
+    // nearest one was as tall as the ones on the skyline behind it, which is
+    // exactly what kills the depth cue.
+    const w = r.range(7.5, 14) * (0.8 + near * 0.5);
+    const depth = r.range(8, 15) * (0.8 + near * 0.5);
+    const h = r.range(4.2, 6.4) + near * r.range(2.0, 11.0);
     const baseY = groundAt(x, z);
     if (baseY < -60) continue;                // do not build in the bay
     const yaw = r.bool(0.5) ? 0 : Math.PI / 2;

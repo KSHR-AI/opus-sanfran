@@ -408,27 +408,59 @@ function buildCurbsAndWalks(B, rng) {
     }
   }
 
-  // --- corner pads: a fan from the outer corner to the radiused kerb line ----
+  /* --- corner pads: the quarter of ground inside every intersection ---------
+   *
+   * THE ARC WAS SWEPT TO THE WRONG SIDE OF THE CORNER, AND IT LEFT A HOLE IN
+   * THE WORLD AT ALL 84 CORNERS OF THE DISTRICT.
+   *
+   * `outer` is the outer corner of the pad and also the centre of the kerb
+   * radius, so the arc has to be swept back TOWARD the intersection from it.
+   * It was swept the other way:
+   *
+   *     const th = Math.PI + (k / N) * (Math.PI / 2);
+   *     ax = cx + sx * R * Math.cos(th + Math.PI);   // cos runs 1 -> 0
+   *     az = cz + sz * R * Math.sin(th + Math.PI);   // sin runs 0 -> 1
+   *
+   * puts every intermediate point between `outer` and `outer + R` — outside the
+   * corridor, in the middle of the block, under the buildings. Only k = 0 and
+   * k = N came out on the kerb, and only because the two lines below then
+   * overwrote them with the snapped values. So the fan drew a quarter-disc of
+   * pavement inside the block and nothing at the corner.
+   *
+   * Nothing else covers that square. The straight sidewalk runs stop at the
+   * crossing street's `halfCorridor` (see `spansOf`), the roadway ribbons stop
+   * at `halfRoad`, and the terrain sheet is cut away under the city — so a ray
+   * dropped on the kerb corner at (9.5, -23.5), seven metres from where the
+   * player spawns, fell through the district and hit the bay at y = -66. 1113
+   * of 59056 standable square metres were holes, in a regular pattern of four
+   * per intersection, which is why a probe that walked the perimeter read it as
+   * a "bare band at the retaining wall": the perimeter corners are simply the
+   * ones with a wall behind them.
+   *
+   * Two fans off the SAME arc now fill the square, which is what makes the kerb
+   * watertight: CONCRETE from the outer corner (the pavement), and ASPHALT from
+   * the inner corner (the rounded roadway corner that a radiused kerb implies
+   * and that the square-cut ribbons never drew). Their shared edge is the arc
+   * the red kerb face stands on.
+   */
   for (const it of F.intersections) {
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const R = F.SIDEWALK_W;
-        const cx = it.x + sx * (it.halfX + R);
-        const cz = it.z + sz * (it.halfZ + R);
+        const R = F.SIDEWALK_W;      // cornerX - halfX, by construction
         const outer = [it.x + sx * it.cornerX, it.z + sz * it.cornerZ];
+        const inner = [it.x + sx * it.halfX, it.z + sz * it.halfZ];
         const oy = walkY(outer[0], outer[1]);
         const arc = [];
         const N = 7;
         for (let k = 0; k <= N; k++) {
-          const th = Math.PI + (k / N) * (Math.PI / 2);
-          // parametrise so k=0 sits on the north-south kerb line
-          const ax = cx + sx * R * Math.cos(th + Math.PI);
-          const az = cz + sz * R * Math.sin(th + Math.PI);
-          arc.push([ax, az]);
+          const ph = (k / N) * (Math.PI / 2);
+          arc.push([outer[0] - sx * R * Math.cos(ph), outer[1] - sz * R * Math.sin(ph)]);
         }
-        // ends of the arc, snapped onto the two straight kerb lines
-        arc[0] = [it.x + sx * it.halfX, cz];
-        arc[N] = [cx, it.z + sz * it.halfZ];
+        // ends of the arc, snapped onto the two straight kerb lines. These are
+        // what the sweep already produces to within rounding; they are kept so
+        // the join with the straight kerb runs is exact rather than nearly.
+        arc[0] = [inner[0], outer[1]];
+        arc[N] = [outer[0], inner[1]];
         // sidewalk fan
         for (let k = 0; k < N; k++) {
           const p0 = arc[k], p1 = arc[k + 1];
@@ -442,10 +474,28 @@ function buildCurbsAndWalks(B, rng) {
              [p1[0] / CONCRETE_M, p1[1] / CONCRETE_M]],
           );
         }
+        /* the roadway's rounded corner — the lune between the arc and the two
+         * straight kerb lines. At road height, not walk height: this is the bit
+         * a car drives over when it turns, and it is the floor the kerb face
+         * below stands on. uv1 is [0, 0] — no wheel polish and no gutter —
+         * because a corner apron has neither, and because the asphalt shader
+         * reads uv1 as two 0..1 weights. */
+        const iy = F.heightAt(inner[0], inner[1]);
+        for (let k = 0; k < N; k++) {
+          const p0 = arc[k], p1 = arc[k + 1];
+          B.asphalt.tri(
+            [[inner[0], iy, inner[1]],
+             [p0[0], F.heightAt(p0[0], p0[1]), p0[1]],
+             [p1[0], F.heightAt(p1[0], p1[1]), p1[1]]],
+            [0, 1, 0],
+            [[inner[0], inner[1]], [p0[0], p0[1]], [p1[0], p1[1]]],
+            [[0, 0], [0, 0], [0, 0]],
+          );
+        }
         // corner kerb wall, painted red — SF paints every corner red
         for (let k = 0; k < N; k++) {
           const p0 = arc[k], p1 = arc[k + 1];
-          const nx = ((p0[0] + p1[0]) / 2 - cx), nz = ((p0[1] + p1[1]) / 2 - cz);
+          const nx = ((p0[0] + p1[0]) / 2 - outer[0]), nz = ((p0[1] + p1[1]) / 2 - outer[1]);
           const nl = Math.hypot(nx, nz) || 1;
           B.curbRed.quad(
             [[p0[0], walkY(p0[0], p0[1]), p0[1]],

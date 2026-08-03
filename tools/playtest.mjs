@@ -26,6 +26,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /* 'bare-url' is not a preset — it is `index.html` with no query string at all,
    which is what a reviewer actually opens. It has to be playable too. */
 const ALL_PRESETS = ['bare-url', 'onfoot-day', 'chase-day', 'dusk', 'overcast-combat'];
+/* 'cross-street' is the density instrument — same light as onfoot-day, camera
+   turned ninety degrees to look ACROSS the hero street and down a cross street.
+   It gets the frame and geometry checks but not the input suites: its rig is
+   framed 110 m down a street, which is a screenshot instrument, not a play
+   mode. Running the frame census on it is the check that would have caught
+   "turn the camera and the city is bare ground" — running it only on the four
+   presets that all look DOWN the hero street is how five rounds missed that. */
+const FRAME_ONLY_PRESETS = ['cross-street'];
 
 const normalisePw = (m) => (m && m.chromium ? m : (m && m.default) || m);
 async function loadPlaywright() {
@@ -276,6 +284,49 @@ async function hold(page, key, ms) {
   await page.waitForTimeout(120);
 }
 
+/**
+ * FULL THROTTLE UNTIL THE CAR HAS ACTUALLY STOPPED.
+ *
+ * The containment runs used to hold W+Shift for a flat 6 s. That is a distance
+ * budget disguised as a time budget, and it does not survive the district's own
+ * terrain: the south hoarding is 77.6 m from the start line UP THE HILL, the
+ * car covered 65.6 m of it in six seconds and was still doing 14.3 m/s when the
+ * key came up. The run reported a stop at z = 55.5 that was not a stop at all —
+ * a false failure that would have read as a hole in the south cap.
+ *
+ * So the key comes up when the CAR says it is done, not when a stopwatch does.
+ * Under the cap that also makes the suite faster than the fixed hold: the north
+ * run hits the seawall in about four seconds and no longer idles against it for
+ * two more.
+ *
+ * `GRACE` exists because a car at the start line is legitimately stationary; a
+ * stillness test that starts immediately would release the key before the
+ * clutch bit. Two consecutive still polls, not one, so a momentary scrub off a
+ * kerb cannot end the run early.
+ */
+async function throttleUntilStopped(page, capMs = 14000) {
+  const GRACE = 1400;
+  await page.keyboard.down('Shift');
+  await page.keyboard.down('w');
+  const t0 = Date.now();
+  let still = 0;
+  let last = 0;
+  while (Date.now() - t0 < capMs) {
+    await page.waitForTimeout(350);
+    last = await page.evaluate(() => {
+      const v = window.__MIRAGE.registry.get('vehicles');
+      return Math.abs((v && v.heroSpeed && v.heroSpeed()) || 0);
+    });
+    if (Date.now() - t0 < GRACE) continue;
+    if (last < 0.4) { still++; if (still >= 2) break; } else still = 0;
+  }
+  const held = Date.now() - t0;
+  await page.keyboard.up('w');
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(150);
+  return { held, stopped: still >= 2, speed: last };
+}
+
 /** Every corner of the hero car vs every building footprint. */
 const HERO_IN = () => {
   const M = window.__MIRAGE;
@@ -346,12 +397,33 @@ async function collisionSuite(page, check) {
     const M = window.__MIRAGE;
     const v = M.registry.get('vehicles');
     const h = v && v.hero ? v.hero.group.position : null;
-    return M.registry.get('actors').peds.map((p) => ({
-      x: p.x, z: p.z, s: p.speed,
-      // Distance to the hero car, which by this point in the suite is parked
-      // wherever the drive test abandoned it — sometimes across a pavement.
-      hero: h ? Math.hypot(p.x - h.x, p.z - h.z) : Infinity,
-    }));
+    return M.registry.get('actors').peds.map((p) => {
+      // What is standing closest to this body, and is it moving? A walker that
+      // never travels is either deadlocked with the crowd, pinned by a vehicle
+      // or walking into a wall, and those want different fixes — so the check
+      // says which, instead of only saying that somebody is stuck.
+      let car = null;
+      for (const o of (v && v.all) || []) {
+        const d = Math.hypot(o.group.position.x - p.x, o.group.position.z - p.z);
+        if (!car || d < car.d) car = { d, sp: o.speed || 0, ai: !!o.dynamic };
+      }
+      return {
+        x: p.x, z: p.z, s: p.speed, mode: p.mode || 'lane',
+        // Defensive about the lane shape on purpose: 60-actors publishes
+        // `{axis, c, ...}` now and `{x, dir}` before, and a DIAGNOSTIC that
+        // throws costs the whole preset's results. It threw exactly that way
+        // the first time this was run against the pre-fix modules — the A/B
+        // that is meant to prove these checks can fail reported 0/1 instead of
+        // the eight reds it had already found.
+        lane: p.lane
+          ? `${p.lane.axis || 'z'}@${Number(p.lane.c ?? p.lane.x ?? NaN).toFixed(1)}`
+          : 'crosswalk',
+        car: car || { d: Infinity, sp: 0, ai: false },
+        // Distance to the hero car, which by this point in the suite is parked
+        // wherever the drive test abandoned it — sometimes across a pavement.
+        hero: h ? Math.hypot(p.x - h.x, p.z - h.z) : Infinity,
+      };
+    });
   };
   const c0 = await page.evaluate(PEDS);
   await page.waitForTimeout(6000);
@@ -403,7 +475,18 @@ async function collisionSuite(page, check) {
     `closest pair ${minGap.toFixed(3)} m apart (bodies are 0.56 m wide), `
     + `${stuck}/${idx.length} walkers still going nowhere after 12 s `
     + `(${slow} were slow over the first 6 s and got moving; `
-    + `${boxedIn} boxed in by the hero car the drive test parked)`);
+    + `${boxedIn} boxed in by the hero car the drive test parked)`
+    // WHERE. Without this the check is a number with nowhere to go: it fired
+    // intermittently for two rounds and nobody could say which body, on which
+    // street, was standing still. A deadlock is a place before it is a count.
+    + (stuck
+      ? ` — stuck at ${frozen.filter((i) => c1[i].hero >= 3.0)
+        .map((i) => `(${c1[i].x.toFixed(1)}, ${c1[i].z.toFixed(1)}) ${c1[i].mode} on `
+          + `${c1[i].lane}, pace ${Math.max(c0[i].s, c1[i].s, c2[i].s).toFixed(2)} m/s, `
+          + `nearest vehicle ${c1[i].car.d.toFixed(2)} m doing ${c1[i].car.sp.toFixed(1)} m/s`
+          + `${c1[i].car.ai ? ' (AI)' : ' (parked)'}`)
+        .join(', ')}`
+      : ''));
 
   /* Everything from here on is about ARCHITECTURE, and pedestrians are solid
      to the player now — an oncoming walker in a 0.9 m lane genuinely stops you,
@@ -779,6 +862,696 @@ async function collisionSuite(page, check) {
  * INSIDE the shop, with the frame full of the back of a wall and the character
  * you are steering hidden behind it. Photographed before the fix existed.
  */
+/* ==================================================== the district suite ===
+ *
+ * Everything below is about the map as a PLACE: can you leave it, is there
+ * ground and a built street wherever you can stand, and is anything alive on
+ * the streets that are not the hero street.
+ *
+ * THE ORACLE PROBLEM, RESTATED
+ *   The obvious way to write all of this is to ask `terrain.roadNetwork` where
+ *   the district is, `buildings.boxes` what is built and `buildings.district`
+ *   where the edges are. Every one of those is a list the code under test
+ *   WROTE. A suite built on them passes the day somebody publishes a district
+ *   rectangle and draws nothing inside it. This project has already shipped
+ *   that suite once.
+ *
+ *   So nothing here reads a published bound:
+ *     - the containment literals below are typed in, measured from real drives,
+ *       and deliberately NOT `buildings.district` — if the district is quietly
+ *       enlarged, these go red and somebody has to look;
+ *     - "is there ground" and "is there frontage" are raycasts against the
+ *       RENDERED meshes, so a wall that was drawn and never published still
+ *       counts and a footprint that was published and never drawn does not;
+ *     - "is the frame bare" is a raycast census through the preset's OWN
+ *       camera — what the shot actually contains, not what the layout intends;
+ *     - the crowd and traffic spreads are read off the live scene-graph
+ *       positions of the actor and vehicle groups.
+ */
+
+/**
+ * Where a car driven flat out at each edge actually comes to rest, in metres,
+ * MEASURED off real key-input runs — see the note above.
+ *
+ * A ±3 m window, not "somewhere inside the published district". The loose form
+ * catches a total escape and nothing else: move the seawall thirty metres and
+ * the car would stop on bare hillside with the suite still green. These say
+ * where the wall IS, so a cap that quietly moves has to be looked at.
+ */
+const EDGE_STOP = { north: -399.6, south: 67.6, east: 95.9, west: -93.6 };
+const EDGE_TOL = 3.0;
+/** Absolute containment, the softer half of the same assertion. */
+const EDGE_LIMIT = { minX: -99.5, maxX: 99.5, minZ: -405.5, maxZ: 73.5 };
+
+/** Every street centreline in the district, typed in, not read from terrain. */
+const NS_LINES = [-88, 0, 88];
+const EW_LINES = [-394, -318, -242, -166, -90, -14, 62];
+
+/**
+ * MID-BLOCK stations on the carriageway of every street in the district — one
+ * per block face, plus the point the last probe named the worst place in the
+ * city, (62, -318). `a` is the axis of the street the station stands on, so
+ * the probe knows which way to look for that street's own frontage; a station
+ * inside an intersection is useless for that, because both perpendiculars look
+ * a hundred metres down a cross street.
+ */
+const STATIONS = [
+  // the hero street, one per block
+  [0, 24, 'z'], [0, -52, 'z'], [0, -128, 'z'], [0, -204, 'z'], [0, -280, 'z'], [0, -356, 'z'],
+  // the two perimeter north-south streets
+  [-88, -52, 'z'], [-88, -204, 'z'], [-88, -356, 'z'],
+  [88, -52, 'z'], [88, -204, 'z'], [88, -356, 'z'],
+  // both block faces of all seven east-west streets
+  [-44, 62, 'x'], [44, 62, 'x'], [-44, -14, 'x'], [44, -14, 'x'],
+  [-44, -90, 'x'], [44, -90, 'x'], [-44, -166, 'x'], [44, -166, 'x'],
+  [-44, -242, 'x'], [44, -242, 'x'], [-44, -318, 'x'], [62, -318, 'x'],
+  [-44, -394, 'x'], [44, -394, 'x'],
+  /* THE PERIMETER SEAM. The last probe walked to x = 97.8 and x = -95.5 at
+     z = -242 under its own steam and reported standing on a 1-3 m band of raw
+     olive terrain there, with the wall rising straight out of it and no kerb.
+     Every station above is a centreline, so not one of them is out at the seam
+     and the whole finding could have been closed on paper. These are the
+     coordinates the probe actually reached, typed in from its report. */
+  [97, -242, 'x'], [-95, -242, 'x'], [97, -90, 'x'], [-95, -90, 'x'],
+  [-95, -356, 'x'], [95, -394, 'x'], [-95, 62, 'x'], [95, 62, 'x'],
+];
+
+/**
+ * IS THERE A FLOOR AT EVERY KERB CORNER?
+ *
+ * The station list above is 34 hand-typed points and every one of them is on a
+ * street centreline or at a wall, which is exactly the shape of ground that was
+ * never in doubt. What WAS missing is smaller and far more regular: the 4.2 x
+ * 4.2 m pad inside each of the four corners of every intersection. The straight
+ * sidewalk runs stop at the crossing street's `halfCorridor`, the roadway
+ * ribbons stop at `halfRoad`, the terrain sheet is cut away under the city, and
+ * the corner fan that is supposed to bridge the two was swept to the wrong side
+ * of the corner and then half-culled by a winding bug. So the district had 84
+ * holes in it, four per intersection, and a ray dropped on the kerb corner
+ * seven metres from the player's spawn fell through the world into the bay.
+ *
+ * This walks the corner squares off `terrain.intersections` and asks the
+ * RENDERER what is drawn there. The coordinates come from the layout, but the
+ * answer does not: the defect being caught is geometry that was never built, so
+ * a layout that reports an intersection and draws no floor still fails.
+ */
+const CORNER_GROUND = () => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const t = M.registry.get('terrain');
+  const ground = [];
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible
+      && /asphalt|sidewalk|curb|lane-paint|block-pads|cablecar|sf-hillside|bay-water/.test(o.name || '')) ground.push(o);
+  });
+  const ray = new T.Raycaster();
+  const down = new T.Vector3(0, -1, 0);
+  const at = (x, z) => {
+    ray.set(new T.Vector3(x, 220, z), down);
+    ray.far = 700;
+    const h = ray.intersectObjects(ground, false)[0];
+    return h ? (h.object.name || '?') : 'MISS';
+  };
+  const bad = [];
+  let n = 0;
+  for (const it of t.intersections || []) {
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const x0 = it.x + sx * it.halfX, x1 = it.x + sx * it.cornerX;
+        const z0 = it.z + sz * it.halfZ, z1 = it.z + sz * it.cornerZ;
+        // 0.18 is nearest the roadway (the rounded corner apron), 0.82 nearest
+        // the outer corner (the pavement). Both were holes; sample both.
+        for (const u of [0.18, 0.5, 0.82]) {
+          for (const v of [0.18, 0.5, 0.82]) {
+            const x = x0 + (x1 - x0) * u, z = z0 + (z1 - z0) * v;
+            n++;
+            const m = at(x, z);
+            if (m === 'MISS' || /sf-hillside|bay-water/.test(m)) {
+              bad.push(`(${x.toFixed(1)}, ${z.toFixed(1)})=${m}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  return { n, nIt: (t.intersections || []).length, bad };
+};
+
+/**
+ * SOMEWHERE A BODY CAN STAND, CHOSEN WITHOUT A HUMAN PICKING IT.
+ *
+ * Every other ground check in this file asks about coordinates somebody typed
+ * in, which means it can only ever find the holes somebody already suspected.
+ * This one scatters points over the whole district, throws away the ones a
+ * player-radius body could not occupy (asked of the live collision world, not
+ * of a bounds list), and asserts the renderer drew a floor under every one that
+ * is left. Deterministic LCG, so a failure is reproducible and a fix is
+ * provable rather than a reshuffle.
+ */
+const STANDING_GROUND = (want) => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const t = M.registry.get('terrain');
+  const col = M.registry.get('collision');
+  if (!col || !col.ensure()) return { skipped: true };
+  const R = col.radii.player;
+  const D = t.district;
+  const ground = [];
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible
+      && /asphalt|sidewalk|curb|lane-paint|block-pads|cablecar|sf-hillside|bay-water/.test(o.name || '')) ground.push(o);
+  });
+  const ray = new T.Raycaster();
+  const down = new T.Vector3(0, -1, 0);
+  let s = 20260803;
+  const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  /* THE LAST 2.5 m AGAINST A CAP IS REPORTED, NOT ASSERTED.
+   *
+   * A body's centre can reach to within its own radius of the seawall, the
+   * retaining wall and the east cap's footing, and out there the paving edge,
+   * the wall's buried skirt and the terrain sheet's cut line all land within a
+   * few centimetres of each other. Measured over the whole district at 1 m,
+   * that band still holds 16 one-metre slivers of hillside out of 59,056
+   * standable cells — 0.03%, all of them under a wall you cannot see past.
+   * Asserting on them at 900 samples would fire about a quarter of the time,
+   * and a check that fails one run in four teaches people to re-run it. The
+   * band is covered instead by the eight explicit perimeter STATIONS above,
+   * which are fixed coordinates a probe actually walked to, and the count out
+   * there is printed every run so a real collapse of the edge cannot hide. */
+  const RIM = 2.5;
+  const bad = [], rim = [];
+  let free = 0, tried = 0;
+  while (tried < want) {
+    tried++;
+    const x = D.minX + rnd() * (D.maxX - D.minX);
+    const z = D.minZ + rnd() * (D.maxZ - D.minZ);
+    if (col.overlaps(x, z, R, { dynamic: false })) continue;
+    free++;
+    ray.set(new T.Vector3(x, 220, z), down);
+    ray.far = 700;
+    const h = ray.intersectObjects(ground, false)[0];
+    const m = h ? (h.object.name || '?') : 'MISS';
+    if (!(m === 'MISS' || /sf-hillside|bay-water/.test(m))) continue;
+    const edge = Math.min(x - D.minX, D.maxX - x, z - D.minZ, D.maxZ - z);
+    (edge < RIM ? rim : bad).push(`(${x.toFixed(1)}, ${z.toFixed(1)})=${m}`);
+  }
+  return { tried, free, bad, rim, RIM };
+};
+
+/** Is there paved ground drawn under every station? One ray each, cheap. */
+const GROUND_PROBE = (pts) => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const ground = [];
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible
+      && /asphalt|sidewalk|curb|lane-paint|block-pads|cablecar|sf-hillside|bay-water/.test(o.name || '')) ground.push(o);
+  });
+  const ray = new T.Raycaster();
+  const down = new T.Vector3(0, -1, 0);
+  return pts.map(([x, z]) => {
+    ray.set(new T.Vector3(x, 140, z), down);
+    ray.far = 420;
+    const g = ray.intersectObjects(ground, false)[0];
+    return { x, z, ground: g ? (g.object.name || '?') : 'MISS' };
+  });
+};
+
+/**
+ * Every street in the district, typed in — axis, line, the span to walk, and
+ * WHICH OF ITS TWO SIDES FACES OUT OF THE DISTRICT (0 = the +x/+z side,
+ * 1 = the -x/-z side, -1 = neither, both sides are interior).
+ *
+ * The outward flag is the difference between "what should be built here" and
+ * "what should stop me here", and getting it wrong in either direction is how
+ * this check goes soft. An interior kerb is judged on BUILDINGS alone — no
+ * wall ray at all, so a wooden pole 4 m away can never stand in for a block.
+ * An outward kerb is judged on whatever CAPS the district, nearest-wins.
+ */
+const STREET_RUNS = [
+  ['z', -88, -390, 58, 1], ['z', 0, -390, 58, -1], ['z', 88, -390, 58, 0],
+  ['x', 62, -92, 92, 0], ['x', -14, -92, 92, -1], ['x', -90, -92, 92, -1],
+  ['x', -166, -92, 92, -1], ['x', -242, -92, 92, -1], ['x', -318, -92, 92, -1],
+  ['x', -394, -92, 92, 1],
+];
+
+/**
+ * FRONTAGE, MEASURED AS COVERAGE ALONG THE STREET RATHER THAN AT A POINT.
+ *
+ * A single ray fired sideways from one spot is not a measurement of frontage:
+ * a real block has alleys, light wells and corner setbacks, and a ray that
+ * happens to line up with one reports "nothing built here" from a street with
+ * unbroken shopfronts either side of it. That is not a hypothetical — the first
+ * version of this check called seven perfectly good stations bare, and the
+ * photographs of those exact spots show a brick warehouse flank and a stucco
+ * three-flat with a garage.
+ *
+ * So it walks each street and scores each side per sample:
+ *   B  a 30-buildings mesh within 30 m
+ *   W  one of the three diegetic edge caps within 30 m (the retaining wall, the
+ *      hoarding, the seawall parapet — `street-props` wood and concrete, and
+ *      ONLY those; counting all of street-props would let a parking meter pass
+ *      for a city block and make this check unfailable)
+ *   C  a `buildings:curtain` — the batch key `fabric()` writes, the tiled-
+ *      window-grid shell with no ground floor, no doors and no cornice. Right
+ *      at 400 m on the rim, "back of the film set" at eleven metres.
+ *   .  nothing
+ * and what is asserted is the LONGEST RUN OF NOTHING, which is the quantity a
+ * player experiences as "this street is bare".
+ *
+ * TWO THINGS THIS GOT WRONG THE FIRST TIME, both found by running it:
+ *
+ * 1. A SINGLE LEVEL RAY IS NOT AN EYE. Fired dead level from 1.6 m at the north
+ *    kerb of z = -394 it reported 200 m of NOTHING — ten samples of `.`, the
+ *    worst score in the district. What is actually there is the seawall: the
+ *    ground falls 2.3 m over the ten metres between the kerb and the parapet,
+ *    so a level ray sails over a wall you are standing right in front of. The
+ *    photograph of that exact spot is a parapet, a pipe rail, a row of
+ *    red-and-white barricades and then the bay. So the probe fires a small
+ *    VERTICAL FAN — 0, -6, -14, -25 degrees — and the -25 leg finds the parapet
+ *    at 10.7 m. Physical fix to a physical mistake; it is not a lowered bar.
+ *
+ * 2. A RAY DOES NOT KNOW WHAT IS IN FRONT OF WHAT. Fired west from the x = -88
+ *    kerb it reported a `curtain` at 27.7 m — a rim shell on the hill — and
+ *    called it a backdrop standing at a reachable kerb. It is not reachable and
+ *    it is not visible: a 4.2 m retaining wall stands at 9.7 m, between. So an
+ *    OUTWARD-facing kerb takes the NEAREST of building and cap, and the wall
+ *    wins. An INTERIOR kerb ignores caps entirely and is judged on buildings
+ *    alone, which is what keeps a wooden pole at the kerb from ever passing for
+ *    a block of frontage.
+ */
+const FRONTAGE_PROBE = ([runs, step]) => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const b = M.registry.get('buildings');
+  const t = M.registry.get('terrain');
+  const built = [];
+  const walls = [];
+  if (b && b.group) b.group.traverse((o) => { if (o.isMesh && o.visible) built.push(o); });
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible && (o.name === 'street-props:wood' || o.name === 'street-props:concrete')) walls.push(o);
+  });
+  const ray = new T.Raycaster();
+  const PITCH = [0, -6, -14, -25];
+  const origin = new T.Vector3();
+  const dir = new T.Vector3();
+  /** Nearest hit on `objs` across the fan, as [distance, meshName].
+   *  The level leg is tried first and short-circuits: every surface this cares
+   *  about is vertical, so a pitched ray to the same wall is always the longer
+   *  path and cannot win. That makes the fan cost nothing on the ~90% of
+   *  samples that face a building, and it only fans out where the level ray
+   *  found nothing — which is the case it exists for. */
+  const nearest = (x, y, z, dx, dz, objs) => {
+    let best = [Infinity, null];
+    for (const deg of PITCH) {
+      if (best[0] < Infinity) break;
+      const p = (deg * Math.PI) / 180, c = Math.cos(p);
+      origin.set(x, y, z);
+      dir.set(dx * c, Math.sin(p), dz * c).normalize();
+      ray.set(origin, dir);
+      ray.far = 30;
+      const h = ray.intersectObjects(objs, false)[0];
+      if (h && h.distance < best[0]) best = [h.distance, h.object.name || '?'];
+    }
+    return best;
+  };
+  const out = [];
+  for (const [axis, line, from, to, outward] of runs) {
+    const dirs = axis === 'z' ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]];
+    const side = [[], []];
+    for (let a = from; a <= to; a += step) {
+      const x = axis === 'z' ? line : a;
+      const z = axis === 'z' ? a : line;
+      const y = t.heightAt(x, z) + 1.6;
+      for (let k = 0; k < 2; k++) {
+        const [db, nb] = nearest(x, y, z, dirs[k][0], dirs[k][1], built);
+        if (k !== outward) {                       // interior kerb: buildings only
+          side[k].push(db === Infinity ? '.' : (nb === 'buildings:curtain' ? 'C' : 'B'));
+          continue;
+        }
+        const [dw] = nearest(x, y, z, dirs[k][0], dirs[k][1], walls);
+        if (dw < db) { side[k].push('W'); continue; }
+        side[k].push(db === Infinity ? '.' : (nb === 'buildings:curtain' ? 'C' : 'B'));
+      }
+    }
+    const runLen = (arr, ch) => {
+      let m = 0, c = 0;
+      for (const s of arr) { if (ch.includes(s)) { c++; if (c > m) m = c; } else c = 0; }
+      return m;
+    };
+    out.push({
+      id: `${axis}=${line}`, n: side[0].length,
+      side: [side[0].join(''), side[1].join('')],
+      gap: [runLen(side[0], '.'), runLen(side[1], '.')],
+      curtain: side[0].filter((s) => s === 'C').length + side[1].filter((s) => s === 'C').length,
+      built: side[0].filter((s) => s === 'B').length + side[1].filter((s) => s === 'B').length,
+    });
+  }
+  return { out, step };
+};
+
+/**
+ * What is actually IN the frame, sampled through the preset's own camera.
+ * Categories are decided by the name of the mesh each ray hits, so this cannot
+ * be satisfied by a layout that publishes a city and draws a field.
+ */
+const FRAME_CENSUS = () => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const targets = [];
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible && o.name !== 'sky-dome') targets.push(o);
+  });
+  const ray = new T.Raycaster();
+  const v2 = new T.Vector2();
+  const c = { built: 0, ground: 0, bare: 0, backdrop: 0, sky: 0, other: 0, n: 0 };
+  const NX = 22, NY = 13;
+  for (let i = 0; i < NX; i++) {
+    for (let j = 0; j < NY; j++) {
+      v2.set(((i + 0.5) / NX) * 2 - 1, ((j + 0.5) / NY) * 2 - 1);
+      ray.setFromCamera(v2, M.camera);
+      ray.far = 2000;
+      c.n++;
+      const h = ray.intersectObjects(targets, false)[0];
+      if (!h) { c.sky++; continue; }
+      const n = h.object.name || '';
+      if (n === 'buildings:curtain') c.backdrop++;
+      else if (/^buildings:|^street-props:|^actor-/.test(n)) c.built++;
+      else if (/asphalt|sidewalk|curb|lane-paint|block-pads|cablecar/.test(n)) c.ground++;
+      else if (/sf-hillside|bay-water/.test(n)) c.bare++;
+      else c.other++;
+    }
+  }
+  return c;
+};
+
+/**
+ * Live world positions of the crowd and the traffic, bucketed by street AND by
+ * where along that street they stand.
+ *
+ * The "along" half is the whole point. "Every street has a car on it" was
+ * ALREADY TRUE before this round: the previous selection dealt each street a
+ * per-street cap of eight, sorted by distance from the origin, so every street
+ * had cars — all of them bunched on the one end nearest the middle of the map,
+ * and z = -394 carried zero over its entire 200 m. A check that only asks
+ * whether a street has anything on it is green on both trees and proves
+ * nothing. `far` counts what stands in the OUTER THIRD of each street, which is
+ * the quantity that was zero.
+ */
+const SPREAD = ([ns, ew]) => {
+  const M = window.__MIRAGE;
+  const a = M.registry.get('actors');
+  const v = M.registry.get('vehicles');
+  // Outer third: |z| beyond -280 on a north-south street (they run -404..72),
+  // |x| beyond 55 on an east-west one (they run -98..98). Literals, typed here.
+  const tally = (pts) => {
+    const on = new Set(), far = new Set();
+    for (const [x, z] of pts) {
+      for (const line of ns) {
+        if (Math.abs(x - line) >= 12) continue;
+        on.add(`ns${line}`);
+        if (z < -280) far.add(`ns${line}`);
+      }
+      for (const line of ew) {
+        if (Math.abs(z - line) >= 12) continue;
+        on.add(`ew${line}`);
+        if (Math.abs(x) > 55) far.add(`ew${line}`);
+      }
+    }
+    return { on: on.size, far: far.size, farList: [...far] };
+  };
+  const peds = (a && a.peds || []).map((p) => [p.group.position.x, p.group.position.z]);
+  const cars = (v && v.all || []).map((c) => [c.group.position.x, c.group.position.z]);
+  const movers = (v && v.all || []).filter((c) => c.dynamic).map((c) => [c.group.position.x, c.group.position.z]);
+  /* HOW MANY AI CARS ARE NOT ON THE HERO STREET AT ALL.
+   *
+   * `move.on` counts streets touched, and it is too generous to be the
+   * assertion: a hero-street car sitting in the z = -14 intersection is within
+   * 12 m of that street's centreline too, so it counts as traffic on it. Run
+   * against the pre-fix modules — where by construction every moving car was on
+   * the hero street — `move.on` came out as SIX of ten streets, and a check
+   * written on it passed a city with no cross traffic whatsoever.
+   *
+   * The hero street's own carriageway is |x| < 12, so a mover outside that is
+   * off it, full stop. Pre-fix that number is exactly zero. */
+  const off = movers.filter(([x]) => Math.abs(x) > 12).length;
+  return {
+    nPed: peds.length, ped: tally(peds),
+    nCar: cars.length, car: tally(cars),
+    nMove: movers.length, move: tally(movers), moveOff: off,
+  };
+};
+
+/**
+ * Drive at each edge of the district with real key input and check the car is
+ * still inside when it stops.
+ *
+ * The one thing that must not creep back in: calling `vehicles.drive()` in a
+ * loop instead of pressing keys. That bypasses 70-gameplay's resolveVehicle
+ * entirely and sails ~950 m through the architecture — a probe wrote exactly
+ * that harness, believed the map leaked, and was wrong.
+ */
+const EDGE_RUNS = [
+  { name: 'north (the seawall)', key: 'north', x: 3.4, z: -330, yaw: Math.PI, axis: 'z', dir: -1 },
+  { name: 'south (the hoarding)', key: 'south', x: -3.4, z: -10, yaw: 0, axis: 'z', dir: 1 },
+  { name: 'east (the cap frontage)', key: 'east', x: 40, z: -242, yaw: Math.PI / 2, axis: 'x', dir: 1 },
+  { name: 'west (the retaining wall)', key: 'west', x: -40, z: -242, yaw: -Math.PI / 2, axis: 'x', dir: -1 },
+];
+
+/**
+ * THE WALL IS WHERE EVERY LANE OF THE STREET ENDS. A PARKED CAR IS NOT.
+ *
+ * The containment runs stopped being time-boxed and started stopping when the
+ * car stops, which is the right question asked with a much sharper instrument:
+ * now ANY halt ends the run, including the correct one where the hero rear-ends
+ * the traffic this same round put on these streets. Two runs in two full passes
+ * hit it — `bare-url` north stopped dead at z = -366.5, 33 m short of a seawall
+ * four other presets reached in the same pass, and `overcast-combat` east at
+ * x = 89.5, 6.4 m short of a cap the other four reached.
+ *
+ * That is the city working, not the cap failing, and reporting them as the same
+ * thing would be a false alarm that trains people to re-run the suite.
+ *
+ * Identifying the obstacle was the obvious fix and it is the wrong one: it
+ * needs a classifier over parked cars, AI movers, wrecks and props, and every
+ * gap in that classifier is a containment hole the suite would wave through.
+ * The property being tested does not need it. A wall spans the whole street; a
+ * car occupies one lane of it. So the run is repeated on parallel lines across
+ * the carriageway, and what is asserted is that SOME line reaches the cap and
+ * none of them leaves the district. A street that only ends on three of its
+ * four lines still fails, because the run that got through is the one that
+ * proves where the wall is.
+ *
+ * Offsets stay inside the 6.2 m half-roadway of the narrowest street here.
+ */
+const EDGE_LANES = [0, 2.6, -2.6, 4.6];
+
+/**
+ * Points OUTSIDE the district, where there is no paving drawn — the hill, the
+ * bay, the ground behind the hoarding.
+ *
+ * `terrain.surfaceAt` used to answer `road` at every one of them, because
+ * `nearestNS`/`nearestEW` clamp to the outermost street and then measure the
+ * distance to it, so the perimeter carriageway ran on for ever: at z = -242 it
+ * called x = 140 a road, and it called the middle of the bay a road. Anything
+ * asking the surface what a body is standing on, what it sounds like or how wet
+ * it looks was told there was a street where there is water. Verified against
+ * the pre-fix module directly — field.js has no three.js dependency, so both
+ * copies import into one node process and disagree point by point.
+ */
+const OUTSIDE = [[120, -242], [-140, -90], [0, -460], [0, 200], [160, 60]];
+
+/** What the terrain contract SAYS versus what is actually drawn there. */
+const SURFACE_TRUTH = (pts) => {
+  const M = window.__MIRAGE;
+  const T = M.THREE;
+  const t = M.registry.get('terrain');
+  const ground = [];
+  M.scene.traverse((o) => {
+    if (o.isMesh && o.visible
+      && /asphalt|sidewalk|curb|lane-paint|block-pads|cablecar|sf-hillside|bay-water/.test(o.name || '')) ground.push(o);
+  });
+  const ray = new T.Raycaster();
+  return pts.map(([x, z]) => {
+    ray.set(new T.Vector3(x, 400, z), new T.Vector3(0, -1, 0));
+    ray.far = 900;
+    const h = ray.intersectObjects(ground, false)[0];
+    const s = t.surfaceAt(x, z);
+    return { x, z, says: s && s.kind, drawn: h ? (h.object.name || '?') : 'MISS' };
+  });
+};
+
+/** The station checks — shared by the gameplay presets and the frame-only pass. */
+async function stationChecks(page, check) {
+  const truth = await page.evaluate(SURFACE_TRUTH, OUTSIDE);
+  const lying = truth.filter((r) => r.says !== 'terrain' || /asphalt|sidewalk|curb|lane-paint|cablecar/.test(r.drawn));
+  check('the terrain contract does not claim paving where none is drawn',
+    lying.length === 0,
+    truth.map((r) => `(${r.x},${r.z}) says ${r.says} / drawn ${r.drawn}`).join('; '));
+
+  const rows = await page.evaluate(GROUND_PROBE, STATIONS);
+  const noGround = rows.filter((r) => r.ground === 'MISS' || /sf-hillside|bay-water/.test(r.ground));
+  check('every street station in the district has paved ground under it',
+    noGround.length === 0,
+    `${rows.length - noGround.length}/${rows.length} stations stand on drawn paving`
+    + (noGround.length ? ` — bare at ${noGround.map((r) => `(${r.x},${r.z})=${r.ground}`).join(', ')}` : ''));
+
+  const cg = await page.evaluate(CORNER_GROUND);
+  check('there is a floor drawn at every kerb corner in the district',
+    cg.bad.length === 0,
+    `${cg.n} samples across the four corner pads of all ${cg.nIt} intersections`
+    + (cg.bad.length
+      ? ` — ${cg.bad.length} fell through the world: ${cg.bad.slice(0, 6).join(', ')}`
+      : `; the roadway apron, the kerb radius and the pavement all draw`));
+
+  const sg = await page.evaluate(STANDING_GROUND, 900);
+  check('nowhere a body can stand is a hole in the ground',
+    !sg.skipped && sg.bad.length === 0,
+    sg.skipped ? 'collision world unavailable'
+      : `${sg.free} of ${sg.tried} scattered points are standable for a `
+        + `player-radius body; ${sg.free - sg.bad.length} of those have drawn ground under them `
+        + `(a further ${sg.rim.length} landed within ${sg.RIM} m of a cap footing and are `
+        + `reported rather than asserted — see the note)`
+        + (sg.bad.length ? ` — through the floor at ${sg.bad.slice(0, 6).join(', ')}` : ''));
+
+  const { out, step } = await page.evaluate(FRONTAGE_PROBE, [STREET_RUNS, 20]);
+  const samples = out.reduce((s, r) => s + r.n * 2, 0);
+  const totalBuilt = out.reduce((s, r) => s + r.built, 0);
+
+  // Two samples of nothing in a row is a 40 m hole — an intersection plus an
+  // alley. Three is a block face with no building on it.
+  const holed = out.filter((r) => Math.max(r.gap[0], r.gap[1]) > 2);
+  check('no street in the district has a bare stretch of frontage',
+    holed.length === 0,
+    `${out.length} streets walked at ${step} m, ${samples} kerb samples, `
+    + `${((totalBuilt / samples) * 100).toFixed(0)}% face a drawn building within 30 m; `
+    + `longest run of nothing is ${Math.max(...out.map((r) => Math.max(...r.gap)))} samples`
+    + (holed.length ? ` — holes on ${holed.map((r) => `${r.id} [${r.side.join('|')}]`).join(', ')}` : ''));
+
+  const oneSided = out.filter((r) => r.built < r.n * 0.5);
+  check('every street has real buildings along it, not only an edge cap',
+    oneSided.length === 0,
+    oneSided.length
+      ? `thin on ${oneSided.map((r) => `${r.id} (${r.built}/${r.n * 2} samples built) [${r.side.join('|')}]`).join(', ')}`
+      : `every one of ${out.length} streets has buildings on at least half of its ${out[0].n * 2}-odd kerb samples`);
+
+  const shells = out.filter((r) => r.curtain > 0);
+  check('no backdrop shell stands at a kerb the player can reach',
+    shells.length === 0,
+    shells.length
+      ? `fabric shells face ${shells.reduce((s, r) => s + r.curtain, 0)} kerb samples on `
+        + `${shells.map((r) => `${r.id} [${r.side.join('|')}]`).join(', ')}`
+      : `${samples} kerb samples; the nearest drawn wall is a real building type at every one`);
+}
+
+async function districtSuite(page, check) {
+  /* ---- 1. what is under and beside every reachable street ---------------- */
+  await stationChecks(page, check);
+
+  /* ---- 2. is anything alive off the hero street? ------------------------- */
+  const sp = await page.evaluate(SPREAD, [NS_LINES, EW_LINES]);
+  check('pedestrians walk more than one street',
+    sp.ped.on >= 8,
+    `${sp.nPed} pedestrians touch ${sp.ped.on} of the district's 10 streets`);
+  check('vehicles reach every street',
+    sp.car.on >= 10,
+    `${sp.nCar} vehicles touch ${sp.car.on} of 10 streets; `
+    + `${sp.nMove} of them are under AI control, across ${sp.move.on} streets`);
+  check('vehicles reach the FAR END of every street, not just the end nearest the middle',
+    sp.car.far >= 10,
+    `the outer third of ${sp.car.far} of 10 streets carries a vehicle `
+    + `(z < -280 on a north-south street, |x| > 55 on an east-west one)`);
+  check('moving traffic is not confined to the hero street',
+    sp.moveOff >= 8 && sp.move.on >= 6,
+    `${sp.moveOff} of ${sp.nMove} AI vehicles are off the hero street entirely `
+    + `(|x| > 12), across ${sp.move.on} of 10 streets, reaching the outer third of ${sp.move.far}`);
+
+  /* ---- 3. drive at each edge -------------------------------------------- */
+  const home = await page.evaluate(() => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    return { x: v.hero.x, z: v.hero.z, yaw: v.hero.yaw };
+  });
+  await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const p = M.registry.get('player'), a = M.registry.get('actors'), v = M.registry.get('vehicles');
+    p.actor.group.position.set(v.hero.x + 1.7, a.groundAt(v.hero.x + 1.7, v.hero.z + 1.0), v.hero.z + 1.0);
+  });
+  let seated = await page.evaluate(SNAP);
+  if (seated.mode !== 'car') {
+    await page.keyboard.press('e');
+    await page.waitForTimeout(200);
+    seated = await page.evaluate(SNAP);
+  }
+  check('the hero car is drivable for the containment runs', seated.mode === 'car', `mode=${seated.mode}`);
+  if (seated.mode !== 'car') return;
+
+  for (const e of EDGE_RUNS) {
+    let run = null, s = null, lane = 0, lanes = 0, escaped = false;
+    for (const off of EDGE_LANES) {
+      lanes++;
+      const sx = e.axis === 'x' ? e.x : e.x + off;
+      const sz = e.axis === 'x' ? e.z + off : e.z;
+      await page.evaluate(([x, z, yaw]) => {
+        const M = window.__MIRAGE;
+        M.registry.get('vehicles').place(x, z, yaw);
+        M.registry.get('gameplay').aim(yaw);
+      }, [sx, sz, e.yaw]);
+      await page.waitForTimeout(120);
+      run = await throttleUntilStopped(page);
+      s = await page.evaluate(SNAP);
+      lane = off;
+      const h0 = s.hero;
+      // Any lane that leaves the district ends the whole test then and there —
+      // it is the failure this check exists for and must not be retried away.
+      if (!(h0.x > EDGE_LIMIT.minX && h0.x < EDGE_LIMIT.maxX
+        && h0.z > EDGE_LIMIT.minZ && h0.z < EDGE_LIMIT.maxZ)) { escaped = true; break; }
+      const at0 = e.axis === 'x' ? h0.x : h0.z;
+      if (run.stopped && Math.abs(at0 - EDGE_STOP[e.key]) <= EDGE_TOL) break;
+    }
+    const h = s.hero;
+    const inside = !escaped;
+    const travelled = Math.hypot(h.x - (e.axis === 'x' ? e.x : e.x + lane),
+      h.z - (e.axis === 'x' ? e.z + lane : e.z));
+    const at = e.axis === 'x' ? h.x : h.z;
+    const off = Math.abs(at - EDGE_STOP[e.key]);
+    /* `run.stopped` is the part that makes this a containment assertion rather
+       than a distance one: the car has to have been brought to a halt WITH THE
+       THROTTLE STILL DOWN. A car that merely ran out of stopwatch would land
+       somewhere plausible and pass on position alone. */
+    check(`flat out at the ${e.name} the car stops at the wall, inside the district`,
+      inside && run.stopped && travelled > 12 && off <= EDGE_TOL,
+      `placed at (${e.x}, ${e.z})`
+      + (lanes > 1 ? `, ${lanes - 1} lane(s) met traffic first, cleared on lane `
+        + `${lane >= 0 ? '+' : ''}${lane}` : ' on the centre line')
+      + `, W+Shift held ${(run.held / 1000).toFixed(1)} s until the car `
+      + `${run.stopped ? 'stopped' : `was STILL MOVING at ${run.speed.toFixed(1)} m/s`} `
+      + `-> (${h.x.toFixed(1)}, ${h.z.toFixed(1)}), ${travelled.toFixed(1)} m travelled, `
+      + `${(s.heroSpeed || 0).toFixed(1)} m/s at rest; `
+      + `${e.axis}=${at.toFixed(1)} against the measured wall at ${EDGE_STOP[e.key]} `
+      + `(${off.toFixed(1)} m off, tolerance ${EDGE_TOL})`);
+
+    /* AND THERE IS PAVING WHERE IT STOPPED. The strongest station in the suite,
+       because its coordinate is not typed in by anybody: it is wherever the
+       car came to rest under real throttle. A district that contains you and
+       then leaves you parked on a band of raw hillside with the wall growing
+       out of it — which is what the last probe photographed at (97.8, -242) —
+       passes the containment half of this check and fails this half. */
+    const [g] = await page.evaluate(GROUND_PROBE, [[h.x, h.z]]);
+    check(`the ground the car stops on at the ${e.name} is paved, not raw terrain`,
+      !(g.ground === 'MISS' || /sf-hillside|bay-water/.test(g.ground)),
+      `at rest on (${h.x.toFixed(1)}, ${h.z.toFixed(1)}) the mesh under the car is ${g.ground}`);
+  }
+  // Put the car and the player back where the earlier suites left them, so the
+  // collision and camera suites after this one start from the same state they
+  // always did rather than from whichever edge the last run ended against.
+  await page.evaluate(([x, z, yaw]) => {
+    window.__MIRAGE.registry.get('vehicles').place(x, z, yaw);
+  }, [home.x, home.z, home.yaw]);
+  await page.waitForTimeout(120);
+  await page.keyboard.press('e');
+  await page.waitForTimeout(200);
+}
+
 async function cameraSuite(page, check) {
   const api = await page.evaluate(() => {
     const g = window.__MIRAGE.registry.get('gameplay');
@@ -931,6 +1704,18 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   check('control hint hidden before any input', !s0.hudShown);
   check('gameplay dormant before any input', s0.active === false);
 
+  /* ---- the frame itself, before any input has moved the camera ---------
+     This has to run here and not with the rest of the district suite: the
+     moment the harness clicks the canvas the rig wakes up, and after that the
+     camera is wherever the test drove it rather than where the preset framed
+     it. What is asserted is what a screenshot of this preset would contain. */
+  const f = await page.evaluate(FRAME_CENSUS);
+  const pc = (k) => ((f[k] / f.n) * 100).toFixed(0);
+  check('the preset frame is a city, not bare ground',
+    f.built >= f.n * 0.10 && f.bare <= f.n * 0.22 && f.backdrop <= f.n * 0.30,
+    `${f.n} rays through the preset's own camera: ${pc('built')}% built, ${pc('ground')}% paving, `
+    + `${pc('bare')}% raw terrain, ${pc('backdrop')}% backdrop shell, ${pc('sky')}% sky`);
+
   await page.click('#app canvas', { position: { x: 512, y: 320 } });
 
   if (s0.mode === 'foot') {
@@ -1010,20 +1795,37 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   check('chase camera follows the car', dist(sDrive.camera, sDrive.hero) > 3 && dist(sDrive.camera, sDrive.hero) < 20,
     `camera ${dist(sDrive.camera, sDrive.hero).toFixed(1)} m from the car`);
 
-  // overcast-combat parks a wreck 8.9 m in front of the hero's spawn, and since
-  // collision landed the car genuinely stops against it — steering a stationary
-  // car does nothing, because grip scales with speed. Back off the obstacle
-  // first so this check is still about the steering.
-  let backedOff = '';
-  if (Math.abs(sDrive.heroSpeed || 0) < 1.0) {
-    await hold(page, 's', 900);
-    backedOff = ', after reversing off the obstacle the car had stopped against';
-  }
+  /* STEER SOMEWHERE THERE IS ROOM TO STEER.
+   *
+   * This used to hold A from wherever the drive test left the car, which on the
+   * hero street means swerving out of the northbound kerb lane and across the
+   * centre line — into the southbound lane, where AI traffic runs at 16-17 m/s.
+   * When a car happened to be there the hero hit it, moved 0.3 m sideways
+   * instead of 3.8, and this went red. Intermittently, in whichever presets got
+   * unlucky: 2 of 6 in one full run, and it does the same thing on the pre-fix
+   * modules, so it is not a regression — it is a check that was measuring the
+   * traffic as much as the steering.
+   *
+   * `place` + `aim` onto a clear mid-block stretch of the hero street makes it
+   * measure only what it is named after. It is not a weakened assertion: the
+   * bar is still 0.3 m of real lateral travel under 700 ms of key input, and
+   * whether the street is busy is asserted by the district suite instead, where
+   * it belongs. It also retires the overcast-combat special case, which existed
+   * because that preset parks a wreck 8.9 m in front of the spawn. */
+  await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    M.registry.get('vehicles').place(2.8, -128, Math.PI);   // northbound, mid-block
+    M.registry.get('gameplay').aim(Math.PI);
+  });
+  await page.waitForTimeout(120);
+  await hold(page, 'w', 900);
   const sSteerFrom = await page.evaluate(SNAP);
   await hold(page, 'a', 700);
   const sSteer = await page.evaluate(SNAP);
   check('A steers', Math.abs(sSteer.hero.x - sSteerFrom.hero.x) > 0.3,
-    `lateral ${(sSteer.hero.x - sSteerFrom.hero.x).toFixed(2)} m${backedOff}`);
+    `lateral ${(sSteer.hero.x - sSteerFrom.hero.x).toFixed(2)} m from `
+    + `(${sSteerFrom.hero.x.toFixed(1)}, ${sSteerFrom.hero.z.toFixed(1)}) `
+    + `at ${(sSteerFrom.heroSpeed || 0).toFixed(1)} m/s`);
 
   await hold(page, ' ', 900);
   const sBrake = await page.evaluate(SNAP);
@@ -1075,10 +1877,16 @@ async function runPreset(browser, baseUrl, preset, timeout) {
     `moved ${walked.toFixed(2)} m in 900 ms, ${heading}`);
   check('the parked car stayed put while on foot', dist(sOut.hero, sWalk2.hero) < 0.5);
 
-  /* ---- 8. collision -------------------------------------------------- */
+  /* ---- 8. the district ------------------------------------------------
+     Before the collision suite, which walks the crowd 900 m off the block to
+     get it out of its own measurements — the pedestrian spread has to be read
+     while the pedestrians are still where the game put them. */
+  await districtSuite(page, check);
+
+  /* ---- 9. collision -------------------------------------------------- */
   await collisionSuite(page, check);
 
-  /* ---- 9. camera ------------------------------------------------------ */
+  /* ---- 10. camera ----------------------------------------------------- */
   await cameraSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
@@ -1089,9 +1897,45 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   return results;
 }
 
+/**
+ * Boot a preset, assert what its frame contains and what its streets are made
+ * of, and stop. No input: this is for a preset that exists to be photographed.
+ */
+async function runFramePreset(browser, baseUrl, preset, timeout) {
+  const results = [];
+  const check = (name, ok, detail = '') => {
+    results.push({ name, ok, detail });
+    process.stdout.write(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}\n`);
+  };
+  const context = await browser.newContext({ viewport: { width: 1024, height: 640 } });
+  const page = await context.newPage();
+  await page.goto(`${baseUrl}/index.html?preset=${preset}`, { waitUntil: 'domcontentloaded', timeout });
+  await page.waitForFunction('window.__READY === true', null, { timeout });
+  await page.waitForTimeout(200);
+
+  const s0 = await page.evaluate(SNAP);
+  check('world booted with no module errors', s0.errors === 0, `errors=${s0.errors}`);
+
+  const f = await page.evaluate(FRAME_CENSUS);
+  const pc = (k) => ((f[k] / f.n) * 100).toFixed(0);
+  check('the preset frame is a city, not bare ground',
+    f.built >= f.n * 0.10 && f.bare <= f.n * 0.22 && f.backdrop <= f.n * 0.30,
+    `${f.n} rays through the preset's own camera: ${pc('built')}% built, ${pc('ground')}% paving, `
+    + `${pc('bare')}% raw terrain, ${pc('backdrop')}% backdrop shell, ${pc('sky')}% sky`);
+
+  await stationChecks(page, check);
+  await context.close();
+  return results;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const presets = args.presets || ALL_PRESETS;
+  // `--preset cross-street` has to reach the frame-only path, not the input
+  // suite: routing it by "did the user name a preset" sent it to runPreset,
+  // which drives a rig this preset frames 110 m down a street.
+  const asked = args.presets || [...ALL_PRESETS, ...FRAME_ONLY_PRESETS];
+  const presets = asked.filter((p) => !FRAME_ONLY_PRESETS.includes(p));
+  const framePresets = asked.filter((p) => FRAME_ONLY_PRESETS.includes(p));
   const { chromium } = await loadPlaywright();
 
   const server = await startStaticServer({ root: PROJECT_ROOT, port: 0 });
@@ -1117,12 +1961,25 @@ async function main() {
       total += res.length;
       failed += res.filter((r) => !r.ok).length;
     }
+    for (const p of framePresets) {
+      process.stdout.write(`\n=== ${p} (frame only) ===\n`);
+      let res;
+      try {
+        res = await runFramePreset(browser, server.url, p, args.timeout);
+      } catch (err) {
+        process.stdout.write(`  FAIL  harness threw — ${(err && err.message) || err}\n`);
+        failed++; total++;
+        continue;
+      }
+      total += res.length;
+      failed += res.filter((r) => !r.ok).length;
+    }
   } finally {
     await browser.close().catch(() => {});
     await server.close().catch(() => {});
   }
 
-  process.stdout.write(`\n${total - failed}/${total} checks passed across ${presets.length} preset(s)\n`);
+  process.stdout.write(`\n${total - failed}/${total} checks passed across ${presets.length + framePresets.length} preset(s)\n`);
   process.exit(failed ? 1 : 0);
 }
 

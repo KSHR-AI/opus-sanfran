@@ -455,11 +455,24 @@ for (const it of intersections) {
 
 /* -------------------------------------------------------------- queries --- */
 
+/**
+ * NOTHING IS PAVED OUTSIDE THE DISTRICT.
+ *
+ * `nearestNS`/`nearestEW` clamp to the outermost street, so without this every
+ * query below answered as if that street's carriageway ran on forever: at
+ * z = -242 `surfaceAt` reported `kind: 'road'` out to x = 112 and beyond, while
+ * the asphalt mesh stops at x = 98.4 and collision stops the player at 97.8.
+ * Anything reading the surface to decide where a body stands, what it sounds
+ * like or what it reflects was being told there was a street where there is a
+ * hillside. The mesh is the truth; these queries now agree with it.
+ */
 export function isRoad(x, z) {
+  if (!inDistrict(x, z, 0)) return false;
   const ns = nearestNS(x), ew = nearestEW(z);
   return Math.abs(x - ns.line) <= ns.halfRoad || Math.abs(z - ew.line) <= ew.halfRoad;
 }
 export function isSidewalk(x, z) {
+  if (!inDistrict(x, z, 0)) return false;
   const ns = nearestNS(x), ew = nearestEW(z);
   const dx = Math.abs(x - ns.line), dz = Math.abs(z - ew.line);
   if (dx <= ns.halfRoad || dz <= ew.halfRoad) return false;      // roadway wins
@@ -475,9 +488,22 @@ export function inCity(x, z) {
  * `y` already includes the curb rise where relevant.
  */
 export function surfaceAt(x, z) {
+  const y = heightAt(x, z);
+  // Outside the district there is no kerb to stand on and no paving to stand
+  // on it — that is the hillside, the bay shore or the construction site. The
+  // kerb rise fades out over two metres rather than stepping off, because the
+  // props that CAP the district (retaining wall, hoarding, seawall parapet) sit
+  // on its edge and sample a hair outside it, and a 155 mm cliff exactly there
+  // opens daylight under their footings.
+  if (!inDistrict(x, z, 0)) {
+    const d = Math.max(
+      DISTRICT.minX - x, x - DISTRICT.maxX,
+      DISTRICT.minZ - z, z - DISTRICT.maxZ,
+    );
+    return { kind: 'terrain', y: y + CURB_H * Math.max(0, 1 - d / 2) };
+  }
   const ns = nearestNS(x), ew = nearestEW(z);
   const dx = Math.abs(x - ns.line), dz = Math.abs(z - ew.line);
-  const y = heightAt(x, z);
   if (dx <= ns.halfRoad || dz <= ew.halfRoad) return { kind: 'road', y };
   if (dx <= ns.halfCorridor || dz <= ew.halfCorridor) return { kind: 'sidewalk', y: y + CURB_H };
   return { kind: 'block', y: y + CURB_H };

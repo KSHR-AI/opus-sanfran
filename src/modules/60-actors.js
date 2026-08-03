@@ -282,36 +282,68 @@ function makePistol(ctx) {
 
 /* ------------------------------------------------------------------ paths -- */
 
+/**
+ * A WALKING LANE.
+ *
+ *   { axis, c, dir, from, to, hero }
+ *
+ * `axis` is the axis the walker travels ALONG — 'z' for a north-south street,
+ * 'x' for an east-west one — and `c` is the fixed coordinate on the other axis,
+ * i.e. which of the four sidewalk lines of that street this is. `from`..`to` is
+ * the walkable span of that street, and the walker wraps inside it.
+ *
+ * The axis used to be implicit: every lane was `{ x, dir }`, the update loop
+ * only ever integrated z, and it wrapped at the hard-coded literals 22 and
+ * -150. That is why all thirty pedestrians in the city lived in one 22 x 113 m
+ * box on the hero street — seeding one anywhere else made it walk the wrong
+ * way down the wrong axis and then teleport back to the hero block.
+ */
 function defaultPaths() {
   // Fallback only — used if no terrain module ever publishes a street grid.
   return [
-    { x: -12.4, dir: 1 }, { x: -10.9, dir: -1 },
-    { x: 10.9, dir: 1 }, { x: 12.4, dir: -1 },
+    { axis: 'z', c: -12.4, dir: 1, from: -150, to: 22, hero: true },
+    { axis: 'z', c: -10.9, dir: -1, from: -150, to: 22, hero: true },
+    { axis: 'z', c: 10.9, dir: 1, from: -150, to: 22, hero: true },
+    { axis: 'z', c: 12.4, dir: -1, from: -150, to: 22, hero: true },
   ];
 }
 
 /**
- * Walking lanes down the sidewalks of the hero street. Derived from the terrain
- * contract so pedestrians never end up strolling down the middle of the road:
- * `halfRoad` is the kerb line and `halfCorridor` the back of the sidewalk.
+ * Walking lanes down BOTH sidewalks of EVERY street in the district. Derived
+ * from the terrain contract so pedestrians never end up strolling down the
+ * middle of the road: `halfRoad` is the kerb line and `halfCorridor` the back
+ * of the sidewalk.
+ *
+ * This used to pick the single street nearest x = 0 and return four lanes on
+ * it. Ten streets, forty lanes now; `hero` marks the four that the on-foot
+ * preset actually frames, so the seeder can still keep the camera's own block
+ * populated instead of averaging the crowd away to nothing.
  */
 function pathsFromTerrain(terrain) {
   const list = terrain && terrain.streets;
   if (!Array.isArray(list) || !list.length) return null;
-  let hero = null;
+  let heroLine = Infinity;
   for (const s of list) {
-    if (s.axis !== 'z') continue;
-    if (!hero || Math.abs(s.line) < Math.abs(hero.line)) hero = s;
+    if (s.axis === 'z' && Math.abs(s.line) < Math.abs(heroLine)) heroLine = s.line;
   }
-  if (!hero) return null;
-  const inner = hero.halfRoad + 1.15;
-  const outer = hero.halfRoad + (hero.halfCorridor - hero.halfRoad) * 0.72;
-  return [
-    { x: hero.line - outer, dir: 1 },
-    { x: hero.line - inner, dir: -1 },
-    { x: hero.line + inner, dir: 1 },
-    { x: hero.line + outer, dir: -1 },
-  ];
+  const out = [];
+  for (const s of list) {
+    if (!Number.isFinite(s.line) || !Number.isFinite(s.halfRoad)) continue;
+    const halfC = Number.isFinite(s.halfCorridor) ? s.halfCorridor : s.halfRoad + 4.2;
+    const inner = s.halfRoad + 1.15;
+    const outer = s.halfRoad + (halfC - s.halfRoad) * 0.72;
+    // The axis the walker travels along is the street's own axis; 8 m of inset
+    // keeps them off the seawall parapet, the retaining wall and the hoarding.
+    const axis = s.axis === 'z' ? 'z' : 'x';
+    const from = (Number.isFinite(s.from) ? s.from : -150) + 8;
+    const to = (Number.isFinite(s.to) ? s.to : 22) - 8;
+    if (to - from < 30) continue;
+    const hero = axis === 'z' && s.line === heroLine;
+    for (const [off, dir] of [[-outer, 1], [-inner, -1], [inner, 1], [outer, -1]]) {
+      out.push({ axis, c: s.line + off, dir, from, to, hero });
+    }
+  }
+  return out.length ? out : null;
 }
 
 /**
@@ -336,17 +368,86 @@ function crossingsFromTerrain(terrain) {
   return out.slice(0, 3);
 }
 
+/** Optional `sidewalkPaths` publisher support, normalised to the lane shape. */
 function adoptPaths(list) {
   if (!Array.isArray(list) || !list.length) return;
   const out = [];
   for (const p of list) {
     if (!p) continue;
-    if (typeof p.x === 'number') { out.push({ x: p.x, dir: p.dir || 1 }); continue; }
+    if (typeof p.x === 'number') {
+      out.push({ axis: 'z', c: p.x, dir: p.dir || 1, from: -150, to: 22, hero: true });
+      continue;
+    }
     if (Array.isArray(p.a) && Array.isArray(p.b)) {
-      out.push({ x: (p.a[0] + p.b[0]) * 0.5, dir: (p.b[1] ?? 0) < (p.a[1] ?? 0) ? 1 : -1 });
+      const [ax, az] = p.a, [bx, bz] = p.b;
+      // Longer span decides the axis the walker travels along.
+      if (Math.abs(bz - az) >= Math.abs(bx - ax)) {
+        out.push({
+          axis: 'z', c: (ax + bx) * 0.5, dir: bz < az ? 1 : -1,
+          from: Math.min(az, bz), to: Math.max(az, bz), hero: true,
+        });
+      } else {
+        out.push({
+          axis: 'x', c: (az + bz) * 0.5, dir: bx > ax ? 1 : -1,
+          from: Math.min(ax, bx), to: Math.max(ax, bx), hero: false,
+        });
+      }
     }
   }
   if (out.length) S.paths = out;
+}
+
+/**
+ * Seat one pedestrian on a lane at along-coordinate `a`.
+ * The lane's axis decides which world coordinate `a` is.
+ */
+function seatPed(ped, lane, a) {
+  ped.lane = lane;
+  ped.dir = lane.dir;
+  const along = Math.max(lane.from, Math.min(lane.to, a));
+  if (lane.axis === 'x') { ped.x = along; ped.z = lane.c + (ped.jitter || 0); }
+  else { ped.z = along; ped.x = lane.c + (ped.jitter || 0); }
+}
+
+/**
+ * The seating plan: which lane each of `count` pedestrians walks, and where on
+ * it. Two constituencies, and the previous code only served the first:
+ *
+ *   - the ON-FOOT CAMERA, which frames ~120 m down the hero street and needs
+ *     bodies at a readable size in that window;
+ *   - the OTHER NINE STREETS, which had literally zero pedestrians, so 19 of
+ *     the district's 21 intersections had never seen a person.
+ *
+ * So a fixed share stays on the hero street's four lanes spread down the
+ * camera's block, and the rest are dealt round-robin across every other lane in
+ * the district, spread along that lane's whole length.
+ */
+function seatingPlan(paths, count, heroShare, rng) {
+  const hero = paths.filter((p) => p.hero);
+  const rest = paths.filter((p) => !p.hero);
+  const plan = [];
+  const nHero = rest.length ? Math.min(count, heroShare) : count;
+  for (let i = 0; i < nHero; i++) {
+    const lane = hero.length ? hero[i % hero.length] : paths[i % paths.length];
+    // Deterministic spread down the camera's block rather than uniform
+    // sampling: pure random leaves gaps, and the gap that matters is the first
+    // 25 m, the only stretch where a pedestrian is more than four pixels tall.
+    const a = 9 - ((i + 0.5) / nHero) * 118 + rng.range(-4.5, 4.5);
+    plan.push({ lane, a });
+  }
+  // STRIDE, not `i % rest.length`. There are 36 non-hero lanes and 18 walkers
+  // to deal out; modulo hands all 18 to the first 18 lanes, which is four
+  // whole streets populated and five with nobody on them — the same cliff in
+  // miniature. Striding puts one on every other lane instead, so every street
+  // in the district gets somebody on it.
+  const nRest = count - nHero;
+  for (let i = 0; i < nRest; i++) {
+    const lane = rest[Math.floor((i * rest.length) / nRest) % rest.length];
+    const span = lane.to - lane.from;
+    const a = lane.from + span * ((i % 3) + 0.5) / 3 + rng.range(-span * 0.14, span * 0.14);
+    plan.push({ lane, a });
+  }
+  return plan;
 }
 
 /* ------------------------------------------------------------------ input -- */
@@ -404,6 +505,10 @@ function makeRig(ctx, anchor) {
 export function install(ctx) {
   const { THREE, scene, registry, preset } = ctx;
   const rng = ctx.rng.fork('60-actors');
+  // relaneP() re-runs the seating plan when a street grid arrives late, and the
+  // plan wants jitter; give it its own stream so re-seating cannot shift the
+  // draws every other generator downstream of `rng` depends on.
+  S.rng2 = ctx.rng.fork('60-actors-relane');
   S.THREE = THREE;
   S.scene = scene;
   S.kind = preset.kind || 'onfoot';
@@ -466,10 +571,15 @@ export function install(ctx) {
     S.input = makeInput(ctx);
   }
 
-  /* ---- pedestrians ---- */
-  const count = 24;
+  /* ---- pedestrians, across the whole district ----------------------------
+   * 30 lane walkers: 12 on the hero street's four lanes down the camera's own
+   * block, 18 dealt round-robin over the other nine streets' 36 lanes. A body
+   * is seven meshes, so this budget is deliberately flat against the 24 it
+   * replaces plus six: the fix here is WHERE they are, not how many. */
+  const count = 30;
+  const HERO_SHARE = 12;
+  const plan = seatingPlan(S.paths, count, HERO_SHARE, rng);
   for (let i = 0; i < count; i++) {
-    const lane = S.paths[i % S.paths.length];
     const outfit = OUTFITS[1 + (i % (OUTFITS.length - 1))];
     const ped = createActor(ctx, kit, M, outfit);
     ped.group.name = `ped-${i}`;
@@ -477,14 +587,9 @@ export function install(ctx) {
     ped.group.scale.setScalar(h);
     ped.anim.seed = rng.range(0, 12);
     ped.anim.phase = rng.range(0, 1);
-    ped.lane = lane;
-    ped.dir = lane.dir;
     ped.jitter = rng.range(-0.55, 0.55);
-    ped.x = lane.x + ped.jitter;
-    // Spread deterministically down the block rather than sampling uniformly:
-    // pure random leaves gaps, and the gap that matters is the first 25 m, which
-    // is the only stretch where a pedestrian is more than four pixels tall.
-    ped.z = 9 - ((i + 0.5) / count) * 118 + rng.range(-4.5, 4.5);
+    ped.planIndex = i;
+    seatPed(ped, plan[i].lane, plan[i].a);
     ped.speed = rng.bool(0.15) ? 0 : rng.range(1.05, 1.62);
     scene.add(ped.group);
     attachContacts(ctx, ped, h);
@@ -590,13 +695,12 @@ function reportSunShadow(ctx) {
 
 /** Re-seat sidewalk pedestrians if a street grid shows up after they were created. */
 function relaneP() {
-  S.peds.forEach((ped, i) => {
-    if (ped.mode === 'cross') return;   // crossers are bound to a crosswalk, not a lane
-    const lane = S.paths[i % S.paths.length];
-    ped.lane = lane;
-    ped.dir = lane.dir;
-    ped.x = lane.x + (ped.jitter || 0);
-  });
+  const walkers = S.peds.filter((p) => p.mode !== 'cross');
+  if (!walkers.length || !S.paths || !S.paths.length) return;
+  // Same plan the seeder used, so a late terrain publish reproduces the layout
+  // rather than dropping every walker back onto lane 0.
+  const plan = seatingPlan(S.paths, walkers.length, Math.min(12, walkers.length), S.rng2);
+  walkers.forEach((ped, i) => seatPed(ped, plan[i].lane, plan[i].a));
 }
 
 function placePlayer(ctx) {
@@ -657,12 +761,31 @@ export function update(ctx, dt) {
       if (ped.x < ped.cw.x0) ped.x = ped.cw.x1;
       ped.group.rotation.y = ped.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
     } else {
-      if (ped.speed > 0.05) {
-        ped.z += ped.dir * ped.speed * dt;
-        if (ped.z > 22) ped.z = -150;
-        if (ped.z < -150) ped.z = 22;
+      // Walk along the lane's OWN axis and wrap inside the lane's OWN span.
+      // This used to be `ped.z += ...` with the literals 22 and -150 — one
+      // street's worth of corridor, hard-coded, which is what confined every
+      // pedestrian in the city to the hero block no matter where it was seeded.
+      //
+      // Only the ALONG axis is written here. The cross axis belongs to
+      // 70-gameplay, which owns the dodge and the lane spring; writing it back
+      // from the lane every frame would erase the crowd solver's work.
+      const lane = ped.lane;
+      const span = lane.to - lane.from;
+      if (lane.axis === 'x') {
+        if (ped.speed > 0.05) {
+          ped.x += ped.dir * ped.speed * dt;
+          if (ped.x > lane.to) ped.x -= span;
+          else if (ped.x < lane.from) ped.x += span;
+        }
+        ped.group.rotation.y = ped.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+      } else {
+        if (ped.speed > 0.05) {
+          ped.z += ped.dir * ped.speed * dt;
+          if (ped.z > lane.to) ped.z -= span;
+          else if (ped.z < lane.from) ped.z += span;
+        }
+        ped.group.rotation.y = ped.dir > 0 ? Math.PI : 0;
       }
-      ped.group.rotation.y = ped.dir > 0 ? Math.PI : 0;
     }
     ped.group.position.set(ped.x, S.groundAt(ped.x, ped.z), ped.z);
     driveActor(ped, dt, t);

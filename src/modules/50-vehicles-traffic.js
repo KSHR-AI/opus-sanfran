@@ -42,7 +42,10 @@ const S = {
   lightsOn: false,
   night: false,
   vehicles: [],      // every vehicle in the world
-  moving: [],        // the subset the AI ticks
+  moving: [],        // the subset the AI ticks, on the hero street's z lanes
+  movingCross: [],   // the AI subset on every other street — see tickCross
+  nsLines: null,     // the avenues east-west movers give way to — see yieldStop
+  heroTrack: null,   // the hero's position last cross tick — see yieldStop
   wheels: null,      // instanced tyre/rim pool
   fires: [],
   hero: null,
@@ -655,13 +658,16 @@ function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
   // where spawnParked already put cars: the hero kerbs from z=-7 to z=-150
   const heroDone = (x, z) => Math.abs(x - S.lanes.centerX) < 12 && z < 36 && z > -158;
 
-  const slots = [];
+  // One bucket of candidate kerb slots PER STREET, in along-street order.
+  const perStreetSlots = new Map();
   for (const s of streets) {
     if (!Number.isFinite(s.line) || !Number.isFinite(s.halfRoad)) continue;
     const isNS = s.axis === 'z';
     const parkEdge = Number.isFinite(s.parkEdge) ? s.parkEdge : s.halfRoad - 2.4;
     const off = parkEdge + 1.15;
     const a0 = s.from + 14, a1 = s.to - 14;
+    const id = s.id || `${s.axis}${s.index}`;
+    const bucket = [];
     for (const sd of [-1, 1]) {
       for (let a = a0 + r() * 14; a < a1; a += 15 + r() * 16) {
         const x = isNS ? s.line + sd * off : a;
@@ -670,26 +676,67 @@ function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
         // Parked with the flow: +X half of a NS street heads north (-Z), the
         // +Z half of an EW street heads east (+X).
         const yaw = isNS ? (sd > 0 ? Math.PI : 0) : (sd > 0 ? Math.PI / 2 : -Math.PI / 2);
-        slots.push({ x, z, yaw, id: s.id || `${s.axis}${s.index}`, d: x * x + (z + 40) * (z + 40) });
+        bucket.push({ x, z, yaw, a, id });
       }
     }
+    // Sorted ALONG the street, not by side: the floor below strides this list,
+    // and a list ordered side-then-along makes that stride cover each side's
+    // first half and neither side's far end.
+    bucket.sort((a, b) => a.a - b.a);
+    if (bucket.length) perStreetSlots.set(id, bucket);
   }
-  slots.sort((a, b) => a.d - b.d);
 
-  // Nearest first, but capped per street. A car is ~10 draw calls — measured,
-  // not guessed: 127 vehicles cost 1247 of a 1829-call frame — so this budget
-  // is the whole reason the district does not simply get hero-street parking
-  // everywhere. Nearest-first ALONE spends the entire budget on the two blocks
-  // around the origin and leaves the perimeter empty, which is the density
-  // cliff again in a different coordinate; the per-street cap is what buys
-  // every street a few cars for the same total cost.
+  /* A GUARANTEED FLOOR PER STREET, SPREAD ALONG THE WHOLE STREET.
+   *
+   * This used to sort every slot in the district by distance from the origin
+   * and take them nearest-first under a per-street cap. The cap bought each
+   * street some cars — but nearest-first spent all of them on the one end of
+   * the street closest to the origin, so z = -394 ended up with zero vehicles
+   * over its entire 200 m and z = -318 with one. A street is not "served" by
+   * cars parked on its far corner.
+   *
+   * So: deal `floor` slots to every street, STRIDED across that street's own
+   * slot list, before anything is dealt twice. Whatever budget is left over
+   * then goes nearest-the-origin-first, which keeps the camera's own blocks
+   * dense. A car is ~2 meshes and the kerb length of the district is 5.5 km,
+   * which at hero-street density would be six hundred of them — hence a
+   * budget at all. */
+  const chosen = [];
+  const taken = new Set();
+  const ids = [...perStreetSlots.keys()];
+  const floor = Math.max(1, Math.min(perStreet, Math.floor(budget / Math.max(1, ids.length))));
+  for (const id of ids) {
+    const bucket = perStreetSlots.get(id);
+    const k = Math.min(floor, bucket.length);
+    for (let i = 0; i < k; i++) {
+      const idx = Math.floor(((i + 0.5) * bucket.length) / k);
+      const key = `${id}#${Math.min(idx, bucket.length - 1)}`;
+      if (taken.has(key)) continue;
+      taken.add(key);
+      chosen.push(bucket[Math.min(idx, bucket.length - 1)]);
+    }
+  }
+  const rest = [];
+  for (const id of ids) {
+    const bucket = perStreetSlots.get(id);
+    for (let i = 0; i < bucket.length; i++) {
+      if (taken.has(`${id}#${i}`)) continue;
+      rest.push({ ...bucket[i], key: `${id}#${i}`, d: bucket[i].x ** 2 + (bucket[i].z + 40) ** 2 });
+    }
+  }
+  rest.sort((a, b) => a.d - b.d);
   const used = new Map();
-  let n = 0;
-  for (const p of slots) {
-    if (n >= budget) break;
+  for (const id of ids) used.set(id, floor);
+  for (const p of rest) {
+    if (chosen.length >= budget) break;
     const k = used.get(p.id) || 0;
     if (k >= perStreet) continue;
     used.set(p.id, k + 1);
+    chosen.push(p);
+  }
+
+  let n = 0;
+  for (const p of chosen) {
     const key = pickArchetype(r);
     const hex = PAINT[Math.floor(r() * PAINT.length)];
     const v = makeVehicle(key, hex, { parked: true, variant: r() < 0.25 ? 'matte' : null });
@@ -698,8 +745,185 @@ function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
     n++;
   }
   console.log(`${TAG} ${n} parked vehicle(s) on the rest of the district `
-    + `(${slots.length} kerb slots offered)`);
+    + `(floor ${floor}/street over ${ids.length} streets)`);
   return n;
+}
+
+/**
+ * MOVING traffic on the streets that are not the hero street.
+ *
+ * `spawnTraffic` above drives `S.lanes`, which `adoptStreets` fills from the
+ * ONE street nearest x = 0 — so by construction every moving car in the city
+ * was on the hero street, and the six east-west streets and two perimeter
+ * north-south streets were paved corridors with nothing alive on them. These
+ * cars are ticked by `tickCross`, which is the same car-following rule written
+ * against an arbitrary axis instead of z.
+ *
+ * Deliberately sparse: two per street, one each way. A quiet cross street with
+ * two cars moving on it reads as a city; the same street with twelve reads as a
+ * freeway, and every car is real geometry the frame has to pay for.
+ */
+function spawnCrossTraffic(ctx, perStreet = 2) {
+  const t = S.terrain;
+  const streets = t && Array.isArray(t.streets) ? t.streets : null;
+  if (!streets) return 0;
+  const r = S.rng;
+  const heroX = S.lanes.centerX;
+  // The north-south streets are the avenues; east-west movers give way to them
+  // at every crossing. See `yieldStop`.
+  S.nsLines = streets
+    .filter((s) => s.axis === 'z' && Number.isFinite(s.line))
+    .map((s) => ({ line: s.line, half: (s.halfCorridor ?? s.halfRoad ?? 7) }));
+  let n = 0;
+  for (const s of streets) {
+    if (!Number.isFinite(s.line) || !Array.isArray(s.lanes) || s.lanes.length < 2) continue;
+    if (s.axis === 'z' && Math.abs(s.line - heroX) < 1) continue;   // hero street is spawnTraffic's
+    const axis = s.axis === 'z' ? 'z' : 'x';
+    const from = s.from + 16, to = s.to - 16;
+    if (to - from < 60) continue;
+    for (let i = 0; i < perStreet; i++) {
+      const l = s.lanes[i % s.lanes.length];
+      if (!Number.isFinite(l.offset)) continue;
+      const key = pickArchetype(r);
+      const hex = PAINT[Math.floor(r() * PAINT.length)];
+      const v = makeVehicle(key, hex, {});
+      // `dir` is the sign of travel along `axis`; a lane on the +offset side of
+      // a NS street runs south (+z) and of an EW street runs west (-x), which
+      // is what keeps oncoming cars on the correct halves of the carriageway.
+      const dir = axis === 'z' ? (l.side === 1 ? 1 : -1) : (l.side === 1 ? -1 : 1);
+      v.route = { axis, c: s.line + l.offset, dir, from, to };
+      v.dynamic = true;
+      v.speed = 9.5 + r() * 4.5;
+      v.desired = v.speed;
+      v.jitter = (r() - 0.5) * 0.3;
+      const a = from + (to - from) * ((i + 0.5) / perStreet) + (r() - 0.5) * 40;
+      v.along = Math.max(from, Math.min(to, a));
+      placeCross(v);
+      S.scene.add(v.group);
+      S.movingCross.push(v);
+      n++;
+    }
+  }
+  console.log(`${TAG} ${n} moving vehicle(s) on the cross streets`);
+  return n;
+}
+
+/** Put a cross-street mover at its current `along` on its route. */
+function placeCross(v) {
+  const rt = v.route;
+  if (rt.axis === 'z') {
+    placeVehicle(v, rt.c + v.jitter, v.along, rt.dir > 0 ? 0 : Math.PI);
+  } else {
+    placeVehicle(v, v.along, rt.c + v.jitter, rt.dir > 0 ? -Math.PI / 2 : Math.PI / 2);
+  }
+}
+
+/**
+ * GIVE WAY AT THE AVENUE.
+ *
+ * Nothing in this file resolves vehicle-vehicle collision — `tickTraffic` only
+ * does car-following WITHIN a lane — so before this existed an east-west mover
+ * drove straight through every north-south street it met. Two things came out
+ * of that, and the first is the one that matters: a cross-street car T-boned
+ * the hero car at the z = -14 intersection ten metres from where the player
+ * spawns, every run, which is what the 'A steers' playtest check was actually
+ * failing on. The second is cosmetic — two AI cars interpenetrating in an
+ * intersection.
+ *
+ * The rule is the city's own: the north-south streets are the avenues (the hero
+ * street carries the cable-car tracks), east-west traffic gives way. Returns
+ * the along-coordinate to hold at, or null to proceed.
+ */
+function yieldStop(v) {
+  const rt = v.route;
+  if (rt.axis !== 'x' || !S.nsLines) return null;      // avenues have priority
+  for (const ns of S.nsLines) {
+    const stopAt = ns.line - rt.dir * (ns.half + 2.6);
+    const gap = (stopAt - v.along) * rt.dir;
+    if (gap < -0.5 || gap > 20) continue;              // not approaching this one
+    // Anything MOVING through the crossing, or anything at all standing in it.
+    const busy = (x, z, sp) => {
+      const dx = Math.abs(x - ns.line), dz = Math.abs(z - rt.c);
+      if (dx < 7 && dz < 5.5) return true;             // sitting in the box
+      return Math.abs(sp) > 0.5 && dx < 9 && dz < 24;  // coming through it
+    };
+    /* THE HERO GETS A LONGER LOOK THAN THAT, AND A DIRECTION.
+     *
+     * 24 m was not enough and the arithmetic says so: a car crossing a 22 m
+     * corridor at 10 m/s is in the box for about 2.7 s, and the hero covers
+     * 24 m in 2.4. So a car that entered legally, one frame before the hero
+     * came inside 24 m, was still in the box when the hero arrived — and since
+     * `gap < -0.5` skips a crossing already begun, nothing stopped it. That is
+     * a T-bone at the z = -14 intersection, seven metres from where the player
+     * spawns, and it is what the 'A steers' check kept catching: the hero was
+     * at 9.6 m/s, hit the car during the steering window, and moved 0.3 m
+     * sideways instead of 3.8. Reproduced with a real-key drive and a 50 ms
+     * trace before it was touched.
+     *
+     * 44 m gives the hero 4.4 s at that speed against the crossing's 2.7, so a
+     * car that has not started cannot start. CLOSING, because holding cross
+     * traffic for a hero that is driving AWAY from the crossing would stall a
+     * street behind a player who has already gone. */
+    const heroBusy = () => {
+      const h = S.hero;
+      if (!h) return false;
+      const dx = Math.abs(h.x - ns.line), dz = Math.abs(h.z - rt.c);
+      if (dx < 7 && dz < 5.5) return true;             // sitting in the box
+      if (Math.abs(h.speed || 0) < 0.5 || dx > 9 || dz > 44) return false;
+      const p = S.heroTrack;
+      if (!p) return true;
+      return Math.hypot(h.x - ns.line, h.z - rt.c) < Math.hypot(p.x - ns.line, p.z - rt.c);
+    };
+    if (heroBusy()) return stopAt;
+    for (const o of S.moving) if (busy(o.x, o.z, o.speed)) return stopAt;
+    for (const o of S.movingCross) {
+      if (o === v || o.route.axis !== 'z') continue;
+      if (busy(o.x, o.z, o.speed)) return stopAt;
+    }
+  }
+  return null;
+}
+
+/** tickTraffic's rule, written against the route's own axis. */
+function tickCross(dt) {
+  const h = S.hero;
+  for (const v of S.movingCross) {
+    const rt = v.route;
+    let gapAhead = 1e9;
+    for (const o of S.movingCross) {
+      if (o === v || o.route.c !== rt.c || o.route.axis !== rt.axis) continue;
+      const d = (o.along - v.along) * rt.dir;
+      if (d > 0 && d < gapAhead) gapAhead = d;
+    }
+    /* The hero is traffic too. `yieldStop` only covers the CROSSING case — the
+     * hero coming down an avenue — and nothing here covered the hero standing
+     * on this car's own street, which is where the containment drives leave it
+     * and where a player waiting at a kerb sits. Without this an AI car drives
+     * through the parked hero from behind. Same car-following rule, no special
+     * case: the hero is just the thing in front. */
+    if (h) {
+      const off = rt.axis === 'z' ? Math.abs(h.x - rt.c) : Math.abs(h.z - rt.c);
+      if (off < 3.2) {
+        const d = ((rt.axis === 'z' ? h.z : h.x) - v.along) * rt.dir;
+        if (d > 0 && d < gapAhead) gapAhead = d;
+      }
+    }
+    const hold = yieldStop(v);
+    if (hold !== null) gapAhead = Math.min(gapAhead, Math.max(0, (hold - v.along) * rt.dir) + 6);
+    const want = gapAhead < 16 ? v.desired * clamp((gapAhead - 6) / 10, 0, 1) : v.desired;
+    v.speed += clamp(want - v.speed, -9 * dt, 3 * dt);
+    if (v.speed < 0.02) v.speed = 0;
+    v.along += rt.dir * v.speed * dt;
+    // Never coast past the stop line while held.
+    if (hold !== null && (v.along - hold) * rt.dir > 0) { v.along = hold; v.speed = 0; }
+    const span = rt.to - rt.from;
+    if (v.along > rt.to) v.along -= span;
+    else if (v.along < rt.from) v.along += span;
+    v.spin -= (rt.dir * v.speed * dt) / v.spec.tyre;
+    placeCross(v);
+  }
+  // Last, so every car this tick compared against the same previous frame.
+  if (h) S.heroTrack = { x: h.x, z: h.z };
 }
 
 function tickTraffic(dt) {
@@ -966,6 +1190,7 @@ export function install(ctx) {
   spawnTraffic(ctx);
   spawnParked(ctx);
   spawnDistrictParked(ctx);
+  spawnCrossTraffic(ctx);
   if (preset.kind === 'combat') spawnWrecks(ctx);
 
   if (preset.kind === 'chase') S.rig = makeChaseRig(ctx);
@@ -1013,6 +1238,7 @@ export function update(ctx, dt) {
   if (!S.installed) return;
   const d = Math.min(dt, 0.05);
   tickTraffic(d);
+  tickCross(d);
   tickChase(ctx, d);
   if (S.rig && S.rig.engaged) writeWheels(S.hero);
   S.wheels.flush();

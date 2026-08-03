@@ -11,6 +11,28 @@
  * different directions along different axes.
  */
 
+/**
+ * ONE NORMAL, OR ONE PER VERTEX?
+ *
+ * Both builders below accept either, and both used to decide by COUNTING —
+ * `nr.length === 4` in `quad`, `nr.length === 3` in `tri`. That is right for a
+ * quad and wrong for a triangle, because a single normal is itself three
+ * numbers: `tri(p, [0, 1, 0], uv)` read `[0, 1, 0]` as three per-vertex normals
+ * and took `nr[0]`, the number `0`, as the face normal. Two things followed,
+ * and the second is the one that showed:
+ *
+ *   - every vertex got `nrm[0..2]` off a number — `undefined`, i.e. NaN
+ *     normals, so the triangle shaded as garbage;
+ *   - the winding test dotted against `undefined` and came out NaN, and
+ *     `NaN < 0` is false, so the flip NEVER fired. Half of every fan therefore
+ *     wound backwards and was culled — invisible, and skipped by the raycaster
+ *     too, which is why the district's intersection corners read as holes in
+ *     the ground on exactly two of their four quadrants.
+ *
+ * Ask what the thing IS instead of how long it is.
+ */
+const perVertex = (nr) => Array.isArray(nr[0]);
+
 export class Builder {
   constructor(withUv2 = false) {
     this.pos = [];
@@ -37,7 +59,8 @@ export class Builder {
    * @param {number[][]} uv  four uvs
    */
   quad(p, nr, uv, uv2) {
-    const n0 = nr.length === 4 ? nr[0] : nr;
+    const per = perVertex(nr);
+    const n0 = per ? nr[0] : nr;
     const ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2];
     const bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
     const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
@@ -45,20 +68,31 @@ export class Builder {
     const order = flip ? [0, 3, 2, 1] : [0, 1, 2, 3];
     const base = this.n;
     for (const k of order) {
-      this.vertex(p[k], nr.length === 4 ? nr[k] : nr, uv[k], uv2 ? uv2[k] : null);
+      this.vertex(p[k], per ? nr[k] : nr, uv[k], uv2 ? uv2[k] : null);
     }
     this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
 
-  tri(p, nr, uv) {
-    const n0 = nr.length === 3 ? nr[0] : nr;
+  /**
+   * `uv2` matters on the asphalt builder and nowhere else: that material reads
+   * uv1 as [wheel polish, gutter darkness], both 0..1, so a triangle that falls
+   * back to its uv0 — world metres — asks the shader for a gutter three hundred
+   * units dark. Anything drawing loose asphalt triangles (the rounded roadway
+   * corner at an intersection) has to be able to say "neither", and before this
+   * `tri` had no way to.
+   */
+  tri(p, nr, uv, uv2) {
+    const per = perVertex(nr);
+    const n0 = per ? nr[0] : nr;
     const ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2];
     const bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
     const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
     const flip = (cx * n0[0] + cy * n0[1] + cz * n0[2]) < 0;
     const order = flip ? [0, 2, 1] : [0, 1, 2];
     const base = this.n;
-    for (const k of order) this.vertex(p[k], nr.length === 3 ? nr[k] : nr, uv[k]);
+    for (const k of order) {
+      this.vertex(p[k], per ? nr[k] : nr, uv[k], uv2 ? uv2[k] : null);
+    }
     this.idx.push(base, base + 1, base + 2);
   }
 
