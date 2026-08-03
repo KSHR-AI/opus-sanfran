@@ -519,13 +519,27 @@ async function collisionSuite(page, check) {
      the body stopped on the near side, and it is not standing inside anything
      the city draws. A mesh with no footprint fails both. */
   await page.evaluate(INSTALL_SOLID);
+  // Six routes inside the DISTRICT. Two of the originals aimed at geometry
+  // that has since moved outside it — the hillside carpet is up the rim behind
+  // a retaining wall and the towers are across the bay — and a route that
+  // finds nothing is silently skipped, which would leave this check passing on
+  // four live probes while pretending to run six. They are replaced by the two
+  // classes of geometry that took their place: the cross-street block frontage
+  // and the district's own edge cap.
   const ROUTES = [
     { name: 'cross-street corner row', x: 46, z: -84, dx: 0, dz: -1 },
     { name: 'the street past z=-352', x: 4, z: -360, dx: 1, dz: 0 },
-    { name: 'the hillside carpet', x: 60, z: -528, dx: 1, dz: 0 },
-    { name: 'a downtown tower', x: 24, z: -700, dx: -1, dz: 0 },
-    { name: 'the kerbside prop line', x: 7.8, z: -8, dx: 0, dz: -1 },
-    { name: 'the kerbside prop line, far side', x: -7.8, z: -8, dx: 0, dz: -1 },
+    { name: 'the block frontage one street over', x: 44, z: -60, dx: 0, dz: 1 },
+    { name: 'the east cap that ends the district', x: 60, z: -166, dx: 1, dz: 0 },
+    // `post`: the first thing drawn on this heading is a 40 cm pole, not a
+    // wall, and a 68 cm body sprinting at a 40 cm post SLIDES AROUND IT. That
+    // is correct behaviour, so "did it get past" is the wrong question here —
+    // the right one is "did it ever end up inside the post", which is the
+    // `embedded` half of this pair and still counts these routes. Marking them
+    // is not softening the audit: before street props had any footprint at all
+    // the body walked straight THROUGH the pole and `embedded` caught it.
+    { name: 'the kerbside prop line', x: 7.8, z: -8, dx: 0, dz: -1, post: true },
+    { name: 'the kerbside prop line, far side', x: -7.8, z: -8, dx: 0, dz: -1, post: true },
   ];
   const solidReport = [];
   let probed = 0, through = 0, embedded = 0;
@@ -547,11 +561,12 @@ async function collisionSuite(page, check) {
     const end = await page.evaluate(WHERE);
     const progress = (end.x - sx) * rt.dx + (end.z - sz) * rt.dz;    // metres advanced
     const back = await page.evaluate(([x, z]) => window.__solid.inside(x, z), [end.x, end.z]);
-    const wentThrough = progress > 6;      // 6 m is where the drawn surface is
+    const wentThrough = !rt.post && progress > 6;   // 6 m is where the surface is
     if (wentThrough) through++;
     if (back >= 8) embedded++;
     solidReport.push(`${rt.name}: surface ${hit.d.toFixed(1)} m out (${hit.name}), `
-      + `sprint advanced ${progress.toFixed(2)} m, ${back}/8 rays hit a back face`);
+      + `sprint advanced ${progress.toFixed(2)} m${rt.post ? ' (post — sliding past is correct)' : ''}, `
+      + `${back}/8 rays hit a back face`);
   }
   check('sprinting at anything the city draws stops on the near side of it',
     probed >= 4 && through === 0,
@@ -598,33 +613,92 @@ async function collisionSuite(page, check) {
       : 'street-props published no through zone');
 
   /* ---- and no invisible walls in the road ------------------------------
-     The other half of making 300+ new footprints solid: 210 of them are houses
-     standing tens of metres up the hillside and 27 are towers sitting off the
-     grid. Get either wrong — an infinite column under a hillside house, a
-     bounding box round a rotated tower — and the result is a wall across a road
-     with nothing drawn on it. This sweeps the carriageway to z=-620, which is
-     as far as 30-buildings promises to keep the downtown corridor open
-     (`if (Math.abs(x) < 26 && z > -620) continue`); past that the towers stand
-     in the street on purpose and being stopped by one is correct. */
+     600+ footprints now stand outside the carriageway — block-edge frontage on
+     every cross street, the east cap, the rim carpet. Get one wrong — an
+     infinite column under a hillside house, a bounding box round a rotated
+     tower, a frontage run that overshoots onto the asphalt — and the result is
+     a wall across a road with nothing drawn on it.
+
+     The sweep is the DISTRICT's carriageway, and it now sweeps BOTH axes: a
+     check that only ever walked the hero street was the reason the cross
+     streets could be paved and unfurnished for five rounds without anything
+     going red. It stops 13 m short of the district edge on every side, because
+     that is where the seawall, the retaining wall and the hoarding stand and
+     being stopped by those is the entire point of them. */
   const road = await page.evaluate(() => {
     const M = window.__MIRAGE;
     const c = M.registry.get('collision');
     const a = M.registry.get('actors');
+    const t = M.registry.get('terrain');
+    const D = t.district;
     c.ensure();
     let n = 0; const hits = [];
-    for (let z = 20; z > -620; z -= 1) {
-      for (const x of [-5, -3, 0, 3, 5]) {
-        n++;
-        const y = a.groundAt(x, z);
-        if (c.overlaps(x, z, 0.34, { dynamic: false, yLo: y - 0.6, yHi: y + 1.85 })) hits.push([x, z]);
+    const probe = (x, z) => {
+      n++;
+      const y = a.groundAt(x, z);
+      if (c.overlaps(x, z, 0.34, { dynamic: false, yLo: y - 0.6, yHi: y + 1.85 })) hits.push([+x.toFixed(1), +z.toFixed(1)]);
+    };
+    const M0 = 13;
+    for (const s of t.streets) {
+      const isNS = s.axis === 'z';
+      const a0 = Math.max(s.from + M0, (isNS ? D.minZ : D.minX) + M0);
+      const a1 = Math.min(s.to - M0, (isNS ? D.maxZ : D.maxX) - M0);
+      for (let u = a0; u < a1; u += 1.5) {
+        for (const o of [-5, -2.5, 0, 2.5, 5]) {
+          if (isNS) probe(s.line + o, u); else probe(u, s.line + o);
+        }
       }
     }
-    return { n, blocked: hits.length, where: hits.slice(0, 4) };
+    return { n, blocked: hits.length, where: hits.slice(0, 6) };
   });
   check('no footprint puts an invisible wall on the open carriageway',
     road.blocked === 0,
-    `${road.n} points across 640 m of roadway, ${road.blocked} inside a static`
+    `${road.n} points across every street in the district, ${road.blocked} inside a static`
     + (road.where.length ? ` at ${JSON.stringify(road.where)}` : ''));
+
+  /* ---- the district is CLOSED ------------------------------------------
+     The defect this phase exists to fix: the player could walk out of the road
+     network onto bare ground with buildings standing on it. Drive/walk at each
+     of the four edges and require something solid on the near side of the
+     boundary — and require it to be something the city DRAWS, not a footprint
+     with no mesh, which is what an invisible wall is. */
+  const edges = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const c = M.registry.get('collision');
+    const a = M.registry.get('actors');
+    const t = M.registry.get('terrain');
+    const D = t.district;
+    c.ensure();
+    const out = [];
+    // walk a ray outward along the middle of each perimeter street and find
+    // the first static it meets; it must be inside the district, not beyond it.
+    const cast = (name, x0, z0, dx, dz, limit) => {
+      for (let d = 0; d < limit; d += 0.25) {
+        const x = x0 + dx * d, z = z0 + dz * d;
+        const y = a.groundAt(x, z);
+        if (c.overlaps(x, z, 0.34, { dynamic: false, yLo: y - 0.6, yHi: y + 2.0 })) {
+          out.push({ name, x: +x.toFixed(1), z: +z.toFixed(1), stopped: true });
+          return;
+        }
+      }
+      out.push({ name, stopped: false });
+    };
+    for (const s of t.streets) {
+      if (s.axis === 'z') {
+        cast(`north end of ${s.id}`, s.line, D.minZ + 40, 0, -1, 60);
+        cast(`south end of ${s.id}`, s.line, D.maxZ - 40, 0, 1, 60);
+      } else {
+        cast(`west end of ${s.id}`, D.minX + 40, s.line, -1, 0, 60);
+        cast(`east end of ${s.id}`, D.maxX - 40, s.line, 1, 0, 60);
+      }
+    }
+    return out;
+  });
+  const openEdges = edges.filter((e) => !e.stopped);
+  check('every street runs into something solid before it leaves the district',
+    edges.length >= 16 && openEdges.length === 0,
+    `${edges.length} street ends probed, ${openEdges.length} left open`
+    + (openEdges.length ? `: ${JSON.stringify(openEdges.slice(0, 6))}` : ''));
 
   /* ---- a pedestrian is a body, not a ghost -----------------------------
      One pedestrian is PINNED for the duration — held at a fixed point by a rAF

@@ -182,6 +182,40 @@ const PRESETS = {
     streetlights: false,
   },
 
+  /* THE CROSS-STREET INSTRUMENT.
+     Deliberately NOT a lighting variant: sun, sky, fog and exposure are copied
+     from onfoot-day verbatim so the only thing this preset can tell you about
+     is CONTENT. It stands in the westbound lane of the east-west street at
+     z = -90, one block north of the character, and looks east — across the
+     hero street, through the intersection, down a full block of cross-street
+     frontage, through the next intersection at x = 88, and into whatever caps
+     the district's east edge.
+
+     Every other preset looks DOWN the hero street. Five rounds of critics
+     therefore never saw that the city was one street wide: turn 90 degrees and
+     it was bare tan ground to the fog. This frame is the only one that fails
+     when that is true, which is the entire reason it exists. */
+  'cross-street': {
+    name: 'cross-street',
+    kind: 'onfoot',
+    camera: { position: [-22.0, -7.01, -87.2], lookAt: [88, -4.34, -87.2], fov: 50, near: 0.1, far: 4000 },
+    timeOfDay: 12.6,
+    sunElevation: 57,
+    sunAzimuth: 152,
+    sunColor: 0xfff2dc,
+    sunIntensity: 3.6,
+    skyColor: 0x7ab4e8,
+    horizonColor: 0xbfd4e4,
+    groundColor: 0x8a8378,
+    ambientIntensity: 0.42,
+    environmentIntensity: 0.6,
+    exposure: 1.0,
+    fog: { color: 0xbcd2e2, near: 90, far: 1450, density: 0.00035 },
+    overcast: 0,
+    wetness: 0,
+    streetlights: false,
+  },
+
   /* Ref 04 — golden hour behind a vehicle. Sun low and near frame centre so it
      blooms through the windscreen line; long shadows raking across the lanes. */
   'chase-day': {

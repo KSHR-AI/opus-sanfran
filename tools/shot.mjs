@@ -5,7 +5,12 @@
  *   node tools/shot.mjs --preset onfoot-day --out shots/foo.png
  *
  * Options
- *   --preset <name>   onfoot-day | chase-day | dusk | overcast-combat   (default onfoot-day)
+ *   --preset <name>   onfoot-day | chase-day | dusk | overcast-combat | cross-street
+ *                     (default onfoot-day). `cross-street` is the density
+ *                     instrument: same light as onfoot-day, camera turned 90
+ *                     degrees to look ACROSS the hero street and down a cross
+ *                     street. If that frame is bare ground, the city is one
+ *                     street wide and every other preset is lying to you.
  *   --out <path>      output PNG (default shots/<preset>.png). Dirs auto-created.
  *   --t <hours>       optional ?t= time-of-day override
  *   --seed <string>   optional ?seed= override
@@ -33,7 +38,7 @@ import { startStaticServer, PROJECT_ROOT } from './static-server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const VALID_PRESETS = ['onfoot-day', 'chase-day', 'dusk', 'overcast-combat'];
+const VALID_PRESETS = ['onfoot-day', 'chase-day', 'dusk', 'overcast-combat', 'cross-street'];
 
 function parseArgs(argv) {
   const out = {

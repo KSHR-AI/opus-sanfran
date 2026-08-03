@@ -318,7 +318,11 @@ function buildRoads(B, M) {
   for (const s of F.streetsNS) {
     const hr = s.halfRoad;
     const oList = roadOffsets(s);
-    const sList = samples(F.streetZ(F.J_MIN) - 30, F.streetZ(F.J_MAX) + 30, 4.8);
+    // s.from / s.to are the district's outer kerb lines. This used to overrun
+    // them by 30 m, which laid an asphalt stub past the last intersection with
+    // nothing on either side of it — a road to nowhere is a hole in the world
+    // just as surely as a building outside the grid is.
+    const sList = samples(s.from, s.to, 4.8);
     strip(B.asphalt, s, sList, oList,
       (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1NS(s));
   }
@@ -330,7 +334,9 @@ function buildRoads(B, M) {
       const prev = i > F.I_MIN ? F.roadNetwork.nearestNS(F.streetX(i - 1)) : null;
       const next = i < F.I_MAX ? F.roadNetwork.nearestNS(F.streetX(i + 1)) : null;
       // span to the west of this crossing
-      const w0 = prev ? F.streetX(i - 1) + prev.halfRoad : F.streetX(i) - 60;
+      // Same clamp as the NS ribbons: an east-west street runs from the
+      // district's west kerb line to its east one and stops dead there.
+      const w0 = prev ? F.streetX(i - 1) + prev.halfRoad : s.from;
       const w1 = F.streetX(i) - here.halfRoad;
       if (w1 > w0) {
         strip(B.asphalt, s, samples(w0, w1, 5.2), oList,
@@ -338,8 +344,10 @@ function buildRoads(B, M) {
       }
       if (!next) {
         const e0 = F.streetX(i) + here.halfRoad;
-        strip(B.asphalt, s, samples(e0, e0 + 60, 6), oList,
-          (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1EW(s));
+        if (s.to > e0) {
+          strip(B.asphalt, s, samples(e0, s.to, 5.2), oList,
+            (x, z, o) => roadY(x, z, o, hr), uvA, nrm, uv1EW(s));
+        }
       }
     }
   }
@@ -528,7 +536,7 @@ function buildMarkings(B, rng) {
 function buildTracks(B) {
   const street = F.streetsNS.find((s) => s.tracks);
   if (!street) return;
-  const s0 = F.streetZ(F.J_MIN) - 20, s1 = F.streetZ(F.J_MAX) + 20;
+  const s0 = street.from, s1 = street.to;
   const sList = samples(s0, s1, 4.5);
   const g = F.TRACK_GAUGE / 2;
   const railW = 0.075;
@@ -575,9 +583,21 @@ function buildTerrain(ctx, mats, group) {
   for (let a = 0; a <= N; a++) axis[a] = coord(a / N * 2 - 1);
 
   const b = new Builder();
-  const bx = F.roadNetwork.bounds;
-  const inside = (x, z) => x > bx.minX - 16 && x < bx.maxX + 16 && z > bx.minZ - 16 && z < bx.maxZ + 16;
-  const sink = (x, z) => (inside(x, z) ? 0.55 : 0);
+  // The hole punched in the hillside is now the DISTRICT rectangle exactly —
+  // the paved extent — instead of bounds+16 m. At the old grid size that 16 m
+  // ring sat at x = ±368 where nobody stood; on a 197 m district it would be a
+  // 16 m gash of missing ground right where the player walks up to the edge.
+  //
+  // The sink that keeps the hillside from z-fighting the pavement is a RAMP,
+  // not a step, for the same reason: a step drops 0.55 m across whichever quad
+  // happens to straddle the boundary and tears the ground open there.
+  const D = F.roadNetwork.district;
+  const inset = (x, z) => Math.min(
+    x - D.minX, D.maxX - x, z - D.minZ, D.maxZ - z,
+  );
+  const inside = (x, z) => inset(x, z) > 0;
+  const sm = (t) => { const s = Math.max(0, Math.min(1, t)); return s * s * (3 - 2 * s); };
+  const sink = (x, z) => 0.55 * sm(inset(x, z) / 8);
   const y = (x, z) => F.heightAt(x, z) - sink(x, z);
   const uv = (x, z) => [x / 26, z / 26];
 
@@ -634,6 +654,10 @@ export function install(ctx) {
     isSidewalk: F.isSidewalk,
     isWater: F.isWater,
     inCity: F.inCity,
+    /** The playable district: the outer kerb rectangle. Nothing renders
+     *  outside it that the player can reach. */
+    district: F.DISTRICT,
+    inDistrict: F.inDistrict,
     blocks: F.blocks,
     intersections: F.intersections,
     streets: F.streets,

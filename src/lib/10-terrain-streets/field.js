@@ -36,8 +36,29 @@ export const SX = 88;    // spacing of the north-south streets
 export const SZ = 76;    // spacing of the east-west streets
 export const GX0 = 0;    // a north-south street passes through x = 0
 export const GZ0 = -14;  // an east-west street passes through z = -14
-export const I_MIN = -4, I_MAX = 4;    // x = -352 .. 352
-export const J_MIN = -9, J_MAX = 5;    // z = -698 .. 366
+
+/**
+ * THE DISTRICT.
+ *
+ * The grid used to run i -4..4, j -9..5 — 135 intersections, 112 blocks, a
+ * 704 x 1064 m rectangle of asphalt. Only the hero street was ever BUILT on;
+ * one street over the city became bare tan ground running to the horizon, and
+ * geometry (the hillside carpet, the downtown towers) stood outside the grid
+ * entirely, on ground the player could walk to.
+ *
+ * So the grid is now cut to the corridor that is actually built, plus one
+ * block of margin on every side: 3 north-south streets, 7 east-west, 12
+ * blocks. Everything inside is furnished; everything outside is either water
+ * or on a hill the player cannot reach.
+ *
+ * The PROFILE control points are untouched south of z = -394 because the
+ * corner set IS the control set — `cornerH` samples `profileZ` exactly at
+ * `streetZ(j)`, which is why the hand-authored crest / terrace / rise survives
+ * the drape. Changing SZ would interpolate that curve off-phase and smooth the
+ * terrace away.
+ */
+export const I_MIN = -1, I_MAX = 1;    // x = -88 .. 88
+export const J_MIN = -5, J_MAX = 1;    // z = -394 .. 62
 
 export const SIDEWALK_W = 4.2;   // constant everywhere — the corner-arc geometry
                                  // is only watertight because this is global.
@@ -60,21 +81,55 @@ function halfRoadNS(i) {
 }
 /** Half-width of the roadway for the east-west street with index j. */
 function halfRoadEW(j) {
-  if (j === 0 || j === -4 || j === -7) return 7.4;
+  if (j === 0 || j === -4) return 7.4;
   return 6.2;
 }
 
 export const streetX = (i) => GX0 + i * SX;
 export const streetZ = (j) => GZ0 + j * SZ;
 
+const halfCorridorNS = (i) => halfRoadNS(i) + SIDEWALK_W;
+const halfCorridorEW = (j) => halfRoadEW(j) + SIDEWALK_W;
+
+/**
+ * The district: the outer kerb rectangle, and the only ground the player is
+ * ever meant to stand on. Everything that renders is either inside this, or
+ * across the water, or up a hill behind a solid frontage.
+ */
+export const DISTRICT = {
+  minX: streetX(I_MIN) - halfCorridorNS(I_MIN),
+  maxX: streetX(I_MAX) + halfCorridorNS(I_MAX),
+  minZ: streetZ(J_MIN) - halfCorridorEW(J_MIN),
+  maxZ: streetZ(J_MAX) + halfCorridorEW(J_MAX),
+};
+/** Is (x, z) inside the district, with an optional margin (negative = inset)? */
+export function inDistrict(x, z, m = 0) {
+  return x >= DISTRICT.minX - m && x <= DISTRICT.maxX + m
+      && z >= DISTRICT.minZ - m && z <= DISTRICT.maxZ + m;
+}
+
 /* --------------------------------------------------------------- profile -- */
 
-/** Height of the hero street (x = 0) as a function of z, in raw metres. */
+/**
+ * Height of the hero street (x = 0) as a function of z, in raw metres.
+ *
+ * Every control point from z = +900 down to z = -394 is byte-identical to what
+ * five rounds tuned — those z values ARE the grid corners the drape samples,
+ * so moving one moves the hero street's grade.
+ *
+ * North of -394 the curve is new. The last cross street is at -394 and the
+ * district's outer kerb at -404.4; the ground now falls off a bluff there and
+ * is under the bay by z = -437. The far shore climbs back out at -675 and
+ * carries the downtown skyline. Subtract H0 (60.27) for world height: sea
+ * level is -66, i.e. raw -5.7.
+ */
 const PROFILE = [
   [900, 118], [600, 100], [400, 94], [320, 88], [170, 76],
   [62, 63], [-14, 60], [-90, 51], [-166, 43], [-242, 40],
-  [-318, 41], [-394, 34], [-470, 24], [-546, 15], [-622, 7],
-  [-698, 1], [-800, -8], [-1000, -24], [-1400, -44], [-2400, -62],
+  [-318, 41], [-394, 34],
+  [-418, 16], [-452, -18], [-540, -46], [-620, -44],   // the bluff and the bay
+  [-680, -10], [-720, 18], [-800, 44],                 // the far shore
+  [-1000, 58], [-1500, 66], [-2400, 70],
 ];
 
 function profileZ(z) {
@@ -110,9 +165,38 @@ function lateral(x, z) {
   return h * mask;
 }
 
+const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
+const smooth01 = (t) => { const s = clamp01(t); return s * s * (3 - 2 * s); };
+
+/**
+ * THE RIM. Hills that close the district off to the east, west and south.
+ *
+ * The bay caps the north for free; these three edges had nothing behind them
+ * but flat tan ground running 1500 m to the fog, which is what made a street
+ * one over from the hero read as the end of the world. The rim raises the
+ * land beyond the district into Russian-Hill / Telegraph-Hill shoulders that
+ * carry the relocated residential carpet, so from inside the district the city
+ * visibly continues upward in every direction you cannot drive.
+ *
+ * It starts at |x| = 150 and z = +150 — a full grid cell OUTSIDE the district's
+ * outer kerb (98.4 / 72.4) — and not at the district edge. `rawDrape` blends
+ * the four surrounding grid corners, so a rim that lifted the corner at
+ * x = 88 or 176 would lay a cross-slope on the perimeter roadway, which is the
+ * exact failure `lateral()`'s x-mask exists to prevent. At x = 176 the rim is
+ * 1.7 m and reaches the kerb at 98.4 attenuated to 6 cm.
+ *
+ * The east/west shoulders fade out north of z = -340 so the bay opens up
+ * instead of running north as a canal between two ridges.
+ */
+function rim(x, z) {
+  const rx = smooth01((Math.abs(x) - 150) / 250) * smooth01((z + 560) / 220);
+  const rz = smooth01((z - 150) / 270);
+  return 58 * (1 - (1 - rx) * (1 - rz));
+}
+
 /** Raw (undraped, un-offset) terrain height. */
 export function terrainRaw(x, z) {
-  return profileZ(z) + lateral(x, z);
+  return profileZ(z) + lateral(x, z) + rim(x, z);
 }
 
 /* ---------------------------------------------------------------- drape --- */
@@ -211,8 +295,11 @@ function makeStreet(axis, index) {
     halfCorridor: halfRoad + SIDEWALK_W,
     tracks,
     arterial: halfRoad >= 8.0,
-    from: isNS ? streetZ(J_MIN) - 40 : streetX(I_MIN) - 40,
-    to: isNS ? streetZ(J_MAX) + 40 : streetX(I_MAX) + 40,
+    // The street ENDS at the district's outer kerb line. It used to run 40 m
+    // past the last intersection, which drew asphalt stubs poking out of the
+    // city into open ground — the same defect as a building outside the grid.
+    from: isNS ? streetZ(J_MIN) - halfCorridorEW(J_MIN) : streetX(I_MIN) - halfCorridorNS(I_MIN),
+    to: isNS ? streetZ(J_MAX) + halfCorridorEW(J_MAX) : streetX(I_MAX) + halfCorridorNS(I_MAX),
     ...L,
     /** Centreline point at arc-length parameter s (world z for NS, world x for EW). */
     pointAt(s, offset = 0) {
@@ -380,8 +467,7 @@ export function isSidewalk(x, z) {
 }
 /** Is (x, z) inside the built city footprint (roads + sidewalks + block pads)? */
 export function inCity(x, z) {
-  return x >= streetX(I_MIN) - 10 && x <= streetX(I_MAX) + 10
-      && z >= streetZ(J_MIN) - 10 && z <= streetZ(J_MAX) + 10;
+  return inDistrict(x, z, 0);
 }
 
 /**
@@ -419,9 +505,11 @@ for (let i = I_MIN; i < I_MAX; i++) {
 export const roadNetwork = {
   grid: { SX, SZ, GX0, GZ0, iMin: I_MIN, iMax: I_MAX, jMin: J_MIN, jMax: J_MAX, sidewalkWidth: SIDEWALK_W, curbHeight: CURB_H },
   streets, streetsNS, streetsEW, intersections, blocks,
-  nearestNS, nearestEW, isRoad, inCity, blockRect,
+  nearestNS, nearestEW, isRoad, inCity, blockRect, inDistrict,
   bounds: {
     minX: streetX(I_MIN), maxX: streetX(I_MAX),
     minZ: streetZ(J_MIN), maxZ: streetZ(J_MAX),
   },
+  /** Outer kerb rectangle — the playable district. See DISTRICT. */
+  district: DISTRICT,
 };

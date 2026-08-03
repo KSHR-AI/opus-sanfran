@@ -506,7 +506,28 @@ function buildAll(ctx, terrain, noMask = false) {
   //      gives the Muni span wires something to cross between.
   const poleSpacing = 37;
   const poleRuns = { '-1': [], 1: [] };
-  for (let z = zNear - 8; z > zFar; z -= poleSpacing) {
+  for (let z0 = zNear - 8; z0 > zFar; z0 -= poleSpacing) {
+    // The 37 m stride lands on a cross-street mouth roughly every third pole,
+    // and this loop used to plant one there anyway — a utility pole standing
+    // in the middle of the east-west carriageway, 38 cm off the hero kerb.
+    // Nothing caught it for five rounds because every audit only ever swept
+    // the hero street, where the pole is correctly on the pavement.
+    //
+    // Nudged, not skipped: the Muni span wires need an unbroken run of poles,
+    // so the pole walks up to 9 m along the kerb to find pavement and only
+    // gives up if the whole window is carriageway.
+    let z = z0;
+    if (!walkOK(standX(1, POLE_R), z) || !walkOK(standX(-1, POLE_R), z)) {
+      let found = null;
+      for (let d = 1; d <= 9 && found === null; d += 1) {
+        for (const s of [1, -1]) {
+          const cand = z0 + s * d;
+          if (walkOK(standX(1, POLE_R), cand) && walkOK(standX(-1, POLE_R), cand)) { found = cand; break; }
+        }
+      }
+      if (found === null) continue;
+      z = found;
+    }
     for (const side of SIDES) {
       const x = standX(side, POLE_R);
       const y0 = gy(x, z);
@@ -857,6 +878,292 @@ function buildAll(ctx, terrain, noMask = false) {
       P.trashBags(x + side * 0.6, z + 2.4, gy(x, z + 2.4), 3 + ((rng() * 3) | 0));
       P.litter(x, z + 3.4, y0, 2.4, 3.0, 14);
     }
+  }
+
+  /* ===================================================== THE REST OF THE CITY
+   *
+   * Everything above this line furnishes ONE street: a band along x = 0 from
+   * z = +26 to z = -250. That is why the props layer occupied 5 of the road
+   * network's grid cells — turn the camera ninety degrees and the pavement
+   * was bare concrete with nothing standing on it for four hundred metres.
+   *
+   * This pass furnishes every other street in the district: lights, poles,
+   * trees, hydrants, meters, bins and signs on both kerbs of all ten streets.
+   * It is deliberately thinner than the hero street (46 m between lamps rather
+   * than 33, 15 m between trees rather than 9.6) — the brief is that density
+   * must not COLLAPSE one street over, not that every street is Chinatown.
+   */
+  const districtRect = terrain && (terrain.district
+    || (terrain.roadNetwork && terrain.roadNetwork.district));
+  const allStreets = (terrain && Array.isArray(terrain.streets)) ? terrain.streets : null;
+  let districtCount = 0;
+
+  if (districtRect && allStreets && allStreets.length) {
+    /* --- a quarter turn, so the same factories serve east-west streets ------
+     * `Props` was written for a north-south street: streetlight() and
+     * utilityPole() reach their mast arms along X and take a `side`, not a
+     * yaw. Rather than fork nine factories, the batcher is proxied and a
+     * second Props emits through a -90 degree rotation about world Y. A source
+     * point (x, z) lands at world (-z, x), so a prop wanted at world (X, Z) is
+     * asked for at (Z, -X) — and the arms, glow quads and contact shadows all
+     * come out pointing the right way for free.
+     *
+     * lampHeads is the one thing the proxy cannot fix: streetlight() records
+     * it in SOURCE coordinates before any matrix exists, so it is mapped by
+     * hand below. Miss that and every east-west light pool at dusk is painted
+     * ninety degrees away from the lamp casting it. */
+    const ewRot = new T.Matrix4().makeRotationY(-Math.PI / 2);
+    const ewBatch = {
+      buckets: B.buckets,
+      add(geom, bucket, matrix, o) {
+        B.add(geom, bucket, matrix ? ewRot.clone().multiply(matrix) : ewRot, o);
+      },
+    };
+    const PE = new Props(ewBatch, rng, state.art, { lightLevel });
+    /** world (X, Z) -> the source point that lands there after the rotation */
+    const src = (X, Z) => [Z, -X];
+
+    // The hero-street band this module already furnished, in full.
+    const heroDone = (x, z) => Math.abs(x) < 15.5 && z < zNear + 5 && z > zFar - 5;
+    /** Nothing may be planted inside anything already standing. */
+    const clearOf = (x, z, rad) => {
+      for (const q of solids) {
+        const qr = (q.r ?? Math.hypot(q.hx, q.hz)) + rad + 0.35;
+        const dx = q.x - x, dz = q.z - z;
+        if (dx * dx + dz * dz < qr * qr) return false;
+      }
+      return true;
+    };
+    const canStand = (x, z, rad) => {
+      if (x < districtRect.minX + 0.4 || x > districtRect.maxX - 0.4) return false;
+      if (z < districtRect.minZ + 0.4 || z > districtRect.maxZ - 0.4) return false;
+      if (heroDone(x, z)) return false;
+      if (insideWalk && !insideWalk(x, z)) return false;    // roadway / intersection
+      return clearOf(x, z, rad);
+    };
+
+    const SPECIES = ['plane', 'plane', 'ficus', 'cypress', 'plane', 'ficus'];
+    for (const s of allStreets) {
+      const isNS = s.axis === 'z' || s.axis === 'ns';
+      const line = s.line;
+      const hrS = s.halfRoad;
+      const a0 = s.from + 6, a1 = s.to - 6;
+      if (!(a1 > a0)) continue;
+      // Where furniture stands: just outside the kerb face, the same
+      // kerb-hugging furnishing zone `standX` enforces on the hero street.
+      const off = hrS + 0.95;
+      const at = (sd, a) => (isNS ? [line + sd * off, a] : [a, line + sd * off]);
+
+      for (const sd of [-1, 1]) {
+        // streetlights, the two kerbs interleaved half a span apart
+        for (let a = a0 + (sd > 0 ? 6 : 29); a < a1; a += 46) {
+          const [X, Z] = at(sd, a);
+          if (!canStand(X, Z, LAMP_R)) continue;
+          const y0 = gy(X, Z);
+          if (isNS) P.streetlight(X, Z, y0, sd);
+          else { const [sx, sz] = src(X, Z); PE.streetlight(sx, sz, y0, sd); }
+          solidCyl(X, Z, y0, LAMP_R, 9.5);
+          districtCount++;
+        }
+        // wooden utility poles — SF hangs its wires on these, not on the lamps
+        for (let a = a0 + (sd > 0 ? 20 : 52); a < a1; a += 74) {
+          const [X, Z] = at(sd, a);
+          if (!canStand(X, Z, POLE_R)) continue;
+          const y0 = gy(X, Z);
+          if (isNS) P.utilityPole(X, Z, y0, sd);
+          else { const [sx, sz] = src(X, Z); PE.utilityPole(sx, sz, y0, sd); }
+          solidCyl(X, Z, y0, POLE_R, 13);
+          districtCount++;
+        }
+        // street trees
+        let sp = SPECIES[(rng() * SPECIES.length) | 0], left = 3 + ((rng() * 4) | 0);
+        for (let a = a0 + (sd > 0 ? 11 : 4); a < a1; a += 15 + rng() * 4) {
+          if (left-- <= 0) { sp = SPECIES[(rng() * SPECIES.length) | 0]; left = 3 + ((rng() * 4) | 0); }
+          const [X, Z] = at(sd, a);
+          if (!canStand(X, Z, TRUNK_R * 1.2)) continue;
+          const y0 = gy(X, Z);
+          const sc = 0.9 + rng() * 0.3;
+          P.treeWell(X, Z, y0, rng() < 0.4);
+          tree(B, rng, { species: sp, x: X, z: Z, y0, scale: sc, lean: 0.8 });
+          solidCyl(X, Z, y0, TRUNK_R * sc, 2.2);
+          districtCount++;
+        }
+        // the small stuff — one item every ~19 m, drawn from the same kit
+        for (let a = a0 + 8 + rng() * 9; a < a1; a += 15 + rng() * 9) {
+          const [X, Z] = at(sd, a);
+          const y0 = gy(X, Z);
+          const ry = isNS ? (sd < 0 ? Math.PI / 2 : -Math.PI / 2) : (sd < 0 ? Math.PI : 0);
+          const roll = rng();
+          if (roll < 0.26) {
+            if (!canStand(X, Z, HYDRANT_R)) continue;
+            P.hydrant(X, Z, y0); solidCyl(X, Z, y0, HYDRANT_R, 1.0);
+          } else if (roll < 0.50) {
+            if (!canStand(X, Z, METER_R)) continue;
+            P.parkingMeter(X, Z, y0, ry); solidCyl(X, Z, y0, METER_R, 1.75);
+          } else if (roll < 0.68) {
+            if (!canStand(X, Z, BIN_R)) continue;
+            P.trashCan(X, Z, y0); solidCyl(X, Z, y0, BIN_R, 1.15);
+          } else if (roll < 0.86) {
+            if (!canStand(X, Z, REGSIGN_R)) continue;
+            P.regulationSign(X, Z, y0, ry, rng() < 0.5 ? 'noPark' : 'oneWay');
+            solidCyl(X, Z, y0, REGSIGN_R, 2.5);
+          } else {
+            if (!canStand(X, Z, UBOX_HZ)) continue;
+            P.utilityBox(X, Z, y0, ry); solidBox(X, Z, y0, UBOX_HX, UBOX_HZ, 1.6);
+          }
+          districtCount++;
+        }
+      }
+    }
+
+    // lamp heads from the rotated batch, mapped back into world space
+    for (const l of PE.lampHeads) {
+      P.lampHeads.push({ x: -l.z, y: l.y, z: l.x, y0: l.y0, dir: 0 });
+    }
+  }
+
+  /* ========================================================= THE EDGE CAP ==
+   *
+   * Three of the district's four sides are capped here; the fourth (east) is
+   * an unbroken row of buildings and needs nothing. Everything below is a
+   * `solidBox`, so it goes to collision through the same seam as a hydrant —
+   * which matters, because `registry.collision.addStaticBox` is thrown away
+   * whenever buildings or props republish, and a cap that stops nothing is an
+   * invisible wall with extra steps.
+   *
+   *   NORTH  the bay. The ground falls off a bluff past the last cross street
+   *          and is under water 30 m out, so the cap is a seawall parapet with
+   *          a pipe rail, and end-of-road barrier boards where the three
+   *          north-south streets arrive at it head-on.
+   *   WEST   the hill. A concrete retaining wall with a rail on top, the rim
+   *          rising behind it carrying houses, and a barricade at each of the
+   *          seven east-west streets that dead-ends into it.
+   *   SOUTH  a construction site. Plywood hoarding the length of the frontage,
+   *          and ROAD CLOSED barricades where the three north-south streets
+   *          run into it.
+   */
+  if (districtRect) {
+    const D = districtRect;
+    const BOXG = new T.BoxGeometry(1, 1, 1);
+    const bx = (x, y, z, hx, hy, hz, bucket, o) => {
+      const m = new T.Matrix4().makeScale(hx * 2, hy * 2, hz * 2);
+      m.setPosition(x, y, z);
+      B.add(BOXG, bucket, m, o);
+    };
+    /** A run of wall along an axis, following the ground under it. */
+    const wallRun = (axis, line, a0, a1, h, thick, bucket, o) => {
+      const step = 6;
+      for (let a = a0; a < a1 - 0.01; a += step) {
+        const b = Math.min(a + step, a1);
+        const mid = (a + b) / 2;
+        const X = axis === 'x' ? mid : line;
+        const Z = axis === 'x' ? line : mid;
+        const g = gy(X, Z);
+        const hx = axis === 'x' ? (b - a) / 2 : thick / 2;
+        const hz = axis === 'x' ? thick / 2 : (b - a) / 2;
+        // sunk 1.2 m so a dip in the ground cannot open a gap under it
+        bx(X, g + h / 2 - 0.6, Z, hx, (h + 1.2) / 2, hz, bucket, o);
+        solids.push({ x: X, z: Z, hx: hx + 0.04, hz: hz + 0.04, y0: g - 1.2, y1: g + h });
+      }
+    };
+    /** Two-bar pipe rail along the top of a wall, on 3 m stanchions. */
+    const railRun = (axis, line, a0, a1, y) => {
+      for (const dy of [1.02, 0.62]) {
+        for (let a = a0; a < a1 - 0.01; a += 24) {
+          const b = Math.min(a + 24, a1);
+          const A = axis === 'x' ? [a, y(a) + dy, line] : [line, y(a) + dy, a];
+          const Bp = axis === 'x' ? [b, y(b) + dy, line] : [line, y(b) + dy, b];
+          P.wire(A, Bp, 0, 0.035, 0x6f7a72);
+        }
+      }
+      for (let a = a0; a <= a1 + 0.01; a += 3.0) {
+        const X = axis === 'x' ? a : line;
+        const Z = axis === 'x' ? line : a;
+        bx(X, y(a) + 0.55, Z, 0.035, 0.55, 0.035, 'paint', { color: 0x6f7a72, grime: 0.4, grimeH: 0.6 });
+      }
+    };
+    /** A Type-III barricade: two reflective boards on legs, across a road end. */
+    const barricade = (X, Z, along, half) => {
+      const g = gy(X, Z);
+      const hx = along === 'x' ? half : 0.11;
+      const hz = along === 'x' ? 0.11 : half;
+      // Two rails of alternating white and orange, drawn as segments rather
+      // than one board with the sign atlas on it: the atlas is shop lettering,
+      // and mapping it across a barricade paints a rainbow smear where the
+      // reflective stripes should be.
+      const seg = 0.55;
+      const n = Math.max(2, Math.round((half * 2) / seg));
+      for (const [y, h] of [[0.72, 0.145], [1.18, 0.145]]) {
+        for (let k = 0; k < n; k++) {
+          const c = (-half + (k + 0.5) * (half * 2 / n));
+          const shx = along === 'x' ? (half / n) * 0.94 : 0.115;
+          const shz = along === 'x' ? 0.115 : (half / n) * 0.94;
+          bx(X + (along === 'x' ? c : 0), g + y, Z + (along === 'x' ? 0 : c),
+            shx, h, shz, 'paint',
+            { color: k % 2 ? 0xd8592c : 0xe8e4da, grime: 0.34, grimeH: 0.5, noise: 0.03 });
+        }
+      }
+      for (const e of [-1, 1]) {
+        const lx = X + (along === 'x' ? e * (half - 0.25) : 0);
+        const lz = Z + (along === 'x' ? 0 : e * (half - 0.25));
+        bx(lx, g + 0.66, lz, 0.06, 0.66, 0.06, 'paint', { color: 0xd8592c, grime: 0.45, grimeH: 0.7 });
+      }
+      // amber lamp on top
+      P.glowQuad(X, g + 1.45, Z, 0.9, 0xffa022, 0.5);
+      solids.push({ x: X, z: Z, hx: hx + 0.1, hz: hz + 0.1, y0: g - 0.4, y1: g + 1.4 });
+    };
+
+    const streets = allStreets || [];
+    const nsLines = streets.filter((s) => s.axis === 'z' || s.axis === 'ns');
+    const ewLines = streets.filter((s) => s.axis === 'x' || s.axis === 'ew');
+
+    // ---- NORTH: the seawall -------------------------------------------------
+    const zSea = D.minZ + 0.35;
+    wallRun('x', zSea, D.minX, D.maxX, 1.05, 0.62, 'concrete',
+      { color: 0xb9b4a8, grime: 0.55, grimeH: 1.1, uvRepeat: [2, 0.4] });
+    railRun('x', zSea, D.minX, D.maxX, (a) => gy(a, zSea) + 1.05);
+    // +1.9, not -1.9: the barricade stands on the DISTRICT side of the wall,
+    // where a driver meets it. Behind the wall is the bluff and then the bay.
+    for (const s of nsLines) {
+      barricade(s.line, zSea + 1.9, 'x', s.halfRoad - 0.4);
+    }
+
+    // ---- WEST: the retaining wall into the hill -----------------------------
+    const xCut = D.minX + 0.4;
+    wallRun('z', xCut, D.minZ, D.maxZ, 4.2, 0.7, 'concrete',
+      { color: 0xa8a49a, grime: 0.7, grimeH: 2.4, uvRepeat: [0.6, 1.6] });
+    railRun('z', xCut, D.minZ, D.maxZ, (a) => gy(xCut, a) + 4.2);
+    for (const s of ewLines) {
+      barricade(xCut + 1.9, s.line, 'z', s.halfRoad - 0.4);
+    }
+
+    // ---- EAST: a party wall behind the building cap -------------------------
+    // 30-buildings caps this side with an unbroken row of frontage, which is
+    // the cap you can see. This is the one you cannot: 55 cm behind the facade
+    // line, so it shows only in the party gaps between buildings, where it
+    // reads as the flank of the next building along. Its job is to make
+    // containment a property of the geometry rather than of the RNG — a run
+    // that happens to reject a building at a street mouth would otherwise leave
+    // a 10 m hole in the side of the world.
+    wallRun('z', D.maxX + 0.55, D.minZ, D.maxZ, 9.0, 0.5, 'concrete',
+      { color: 0x9d998f, grime: 0.6, grimeH: 2.6, uvRepeat: [0.6, 2.2] });
+
+    // ---- SOUTH: the hoarding ------------------------------------------------
+    const zHoard = D.maxZ - 0.4;
+    wallRun('x', zHoard, D.minX, D.maxX, 2.6, 0.24, 'wood',
+      { color: 0xcfc3a8, grime: 0.5, grimeH: 1.4, uvRepeat: [3, 0.9] });
+    // scaffold posts every 3 m, the way a real site hoarding is braced
+    for (let x = D.minX; x <= D.maxX; x += 3.0) {
+      const g = gy(x, zHoard + 0.3);
+      bx(x, g + 1.35, zHoard + 0.28, 0.06, 1.35, 0.06, 'wood',
+        { color: 0x9a8a6c, grime: 0.6, grimeH: 1.0 });
+    }
+    for (const s of nsLines) {
+      barricade(s.line, zHoard - 1.9, 'x', s.halfRoad - 0.4);
+    }
+    console.log(`[40-street-props] district pass: ${districtCount} props on `
+      + `${(allStreets || []).length} streets; edge cap N=seawall W=retaining wall S=hoarding `
+      + `(east is building frontage)`);
   }
 
   // ---- litter + gutter debris ---------------------------------------------

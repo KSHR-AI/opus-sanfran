@@ -571,7 +571,11 @@ function spawnTraffic(ctx) {
   const lanes = S.lanes.lanes;
   // Nothing moving inside 30m: ref 04 has clear road around the hero and a car
   // running alongside the camera at frame-zero just crowds the composition.
-  const zNear = -30, zFar = -300;
+  // Moving traffic fills the hero street's whole reachable length, not a fixed
+  // 270 m window: the street now ends at the seawall and a car has to be able
+  // to be anywhere on it. Still nothing inside 30 m — ref 04 wants clear road
+  // around the hero at frame zero.
+  const zNear = -30, zFar = (S.wrap ? S.wrap.far : -300) + 14;
 
   for (let li = 0; li < lanes.length; li++) {
     const lane = lanes[li];
@@ -626,8 +630,85 @@ function spawnParked(ctx) {
   console.log(`${TAG} ${n} parked vehicle(s)`);
 }
 
+/**
+ * Parked cars on every OTHER street in the district.
+ *
+ * `spawnParked` above fills the two hero-street kerbs and nothing else, which
+ * is why 59 vehicles all sat inside x -6..6. One street over there was not a
+ * car in the city. This walks the terrain's own street list and parks a capped
+ * budget of cars along the remaining kerbs, nearest the origin first — a cap,
+ * because a car is a real mesh group and the kerb length of the district is
+ * 5.5 km, which at hero-street density would be six hundred of them.
+ */
+function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
+  const t = S.terrain;
+  const streets = t && Array.isArray(t.streets) ? t.streets : null;
+  if (!streets) {
+    // Loud, because the failure mode is silent and looks like a design choice:
+    // 59 cars on the hero street and not one anywhere else in the district.
+    console.warn(`${TAG} no terrain street list at spawn time — the rest of the `
+      + 'district gets no parked cars. (Terrain sorts first alphabetically, so this '
+      + 'means it published late or published a different shape.)');
+    return 0;
+  }
+  const r = S.rng;
+  // where spawnParked already put cars: the hero kerbs from z=-7 to z=-150
+  const heroDone = (x, z) => Math.abs(x - S.lanes.centerX) < 12 && z < 36 && z > -158;
+
+  const slots = [];
+  for (const s of streets) {
+    if (!Number.isFinite(s.line) || !Number.isFinite(s.halfRoad)) continue;
+    const isNS = s.axis === 'z';
+    const parkEdge = Number.isFinite(s.parkEdge) ? s.parkEdge : s.halfRoad - 2.4;
+    const off = parkEdge + 1.15;
+    const a0 = s.from + 14, a1 = s.to - 14;
+    for (const sd of [-1, 1]) {
+      for (let a = a0 + r() * 14; a < a1; a += 15 + r() * 16) {
+        const x = isNS ? s.line + sd * off : a;
+        const z = isNS ? a : s.line + sd * off;
+        if (heroDone(x, z)) continue;
+        // Parked with the flow: +X half of a NS street heads north (-Z), the
+        // +Z half of an EW street heads east (+X).
+        const yaw = isNS ? (sd > 0 ? Math.PI : 0) : (sd > 0 ? Math.PI / 2 : -Math.PI / 2);
+        slots.push({ x, z, yaw, id: s.id || `${s.axis}${s.index}`, d: x * x + (z + 40) * (z + 40) });
+      }
+    }
+  }
+  slots.sort((a, b) => a.d - b.d);
+
+  // Nearest first, but capped per street. A car is ~10 draw calls — measured,
+  // not guessed: 127 vehicles cost 1247 of a 1829-call frame — so this budget
+  // is the whole reason the district does not simply get hero-street parking
+  // everywhere. Nearest-first ALONE spends the entire budget on the two blocks
+  // around the origin and leaves the perimeter empty, which is the density
+  // cliff again in a different coordinate; the per-street cap is what buys
+  // every street a few cars for the same total cost.
+  const used = new Map();
+  let n = 0;
+  for (const p of slots) {
+    if (n >= budget) break;
+    const k = used.get(p.id) || 0;
+    if (k >= perStreet) continue;
+    used.set(p.id, k + 1);
+    const key = pickArchetype(r);
+    const hex = PAINT[Math.floor(r() * PAINT.length)];
+    const v = makeVehicle(key, hex, { parked: true, variant: r() < 0.25 ? 'matte' : null });
+    placeVehicle(v, p.x + (r() - 0.5) * 0.2, p.z, p.yaw + (r() - 0.5) * 0.04);
+    S.scene.add(v.group);
+    n++;
+  }
+  console.log(`${TAG} ${n} parked vehicle(s) on the rest of the district `
+    + `(${slots.length} kerb slots offered)`);
+  return n;
+}
+
 function tickTraffic(dt) {
-  const zNear = 34, zFar = -320;
+  // The wrap window is the hero street's own extent now. It used to be a
+  // 354 m band bolted to the camera, so traffic vanished at z=-320 while the
+  // street ran on to -404: cars popped out of existence in open sight of a
+  // player driving north.
+  const zNear = S.wrap ? S.wrap.near : 34;
+  const zFar = S.wrap ? S.wrap.far : -320;
   for (const v of S.moving) {
     // crude car-following: slow for whatever is close ahead in the same lane
     let gapAhead = 1e9;
@@ -843,6 +924,11 @@ export function install(ctx) {
   // synchronously, before anything is spawned. If it ever fires late we still
   // re-ground everything; only the lane layout would already be committed.
   registry.on('terrain', (t) => {
+    S.terrain = t;
+    const D = t && (t.district || (t.roadNetwork && t.roadNetwork.district));
+    // 24 m clear of the kerb line at each end, so a car never wraps out of
+    // existence on top of the barricade that closes the street.
+    if (D && Number.isFinite(D.minZ)) S.wrap = { near: D.maxZ - 24, far: D.minZ + 24 };
     const hadGround = S.ground.adopt(t);
     let lanesOk = false;
     try { lanesOk = adoptStreets(t, S.lanes); } catch (err) {
@@ -879,6 +965,7 @@ export function install(ctx) {
 
   spawnTraffic(ctx);
   spawnParked(ctx);
+  spawnDistrictParked(ctx);
   if (preset.kind === 'combat') spawnWrecks(ctx);
 
   if (preset.kind === 'chase') S.rig = makeChaseRig(ctx);

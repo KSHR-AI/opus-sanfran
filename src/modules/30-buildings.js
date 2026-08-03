@@ -50,14 +50,50 @@ const ROAD_HALF = 6.4;
 /** Front building line. Chosen so the facade bites the frame edge ~9 m ahead. */
 const FACADE_X = 8.9;
 
-/** Main-street blocks (z ranges); the gaps between them are cross streets. */
-const BLOCKS = [
-  { z0: -2, z1: -74, kind: 'commercial' },
-  { z0: -92, z1: -164, kind: 'residential' },
-  { z0: -182, z1: -254, kind: 'industrial' },
-  { z0: -272, z1: -344, kind: 'mixed' },
+/**
+ * The character of each hero-street block row, walking north from the camera.
+ * The ROWS themselves are no longer stated here — they come from the terrain
+ * piece's block table, because a block row invented locally is a block row
+ * that lands on somebody else's carriageway.
+ */
+const ROW_KINDS = [
+  // The row the on-foot camera stands IN — it did not exist before, because
+  // the old layout put its first row ON the cross street at z = -14 instead of
+  // on the block behind it.
+  'commercial',
+  // From here north these are exactly the four runs the old hard-coded BLOCKS
+  // list had, in the same order, plus one more row of margin at the top: the
+  // character of the hero street is unchanged, only its z extents are honest.
+  'commercial', 'residential', 'industrial', 'mixed', 'mixed',
 ];
-const CROSS_Z = [-83, -173, -263];
+
+/**
+ * Fallback block table, used only when no terrain piece published one. Mirrors
+ * the field grid: NS streets every 88 m through x = 0, EW every 76 m through
+ * z = -14, i -1..1, j -5..1, 4.2 m sidewalks.
+ */
+function syntheticGrid() {
+  const SX = 88, SZ = 76, GZ0 = -14, W = 4.2;
+  const hrNS = (i) => (i === 0 ? 7.4 : 6.2);
+  const hrEW = (j) => (j === 0 || j === -4 ? 7.4 : 6.2);
+  const blocks = [];
+  for (let i = -1; i < 1; i++) {
+    for (let j = -5; j < 1; j++) {
+      blocks.push({
+        i, j,
+        x0: i * SX + hrNS(i) + W, x1: (i + 1) * SX - hrNS(i + 1) - W,
+        z0: GZ0 + j * SZ + hrEW(j) + W, z1: GZ0 + (j + 1) * SZ - hrEW(j + 1) - W,
+      });
+    }
+  }
+  return {
+    blocks,
+    district: {
+      minX: -SX - hrNS(-1) - W, maxX: SX + hrNS(1) + W,
+      minZ: GZ0 - 5 * SZ - hrEW(-5) - W, maxZ: GZ0 + SZ + hrEW(1) + W,
+    },
+  };
+}
 
 /* --------------------------------------------------------------- palette -- */
 
@@ -196,8 +232,26 @@ function adaptTerrain(t) {
     if (Number.isFinite(cand) && cand > 5 && cand < 18) facadeX = cand;
   }
 
-  console.log(`[30-buildings] ground = ${source}, facade line x = ${facadeX.toFixed(2)}`);
-  return { heightAt: fn, facadeX, source };
+  // The DISTRICT and the block table. Before these existed this module laid
+  // its own private grid (four hard-coded z ranges, cross streets at -83/-173/
+  // -263) that did not line up with the roads the terrain piece actually drew:
+  // the hero-street frontage stood across the east-west carriageway at z=-14,
+  // and the corner rows stood in the middle of the one at z=-90. Now the
+  // terrain's own block rectangles are the layout, so a building can only ever
+  // land on a block.
+  let blocks = null, district = null;
+  if (t && typeof t === 'object') {
+    const rn = t.roadNetwork || {};
+    const bl = t.blocks || rn.blocks;
+    if (Array.isArray(bl) && bl.length && Number.isFinite(bl[0].x0)) blocks = bl;
+    const d = t.district || rn.district;
+    if (d && Number.isFinite(d.minX) && d.maxX > d.minX) district = d;
+  }
+
+  console.log(`[30-buildings] ground = ${source}, facade line x = ${facadeX.toFixed(2)}, `
+    + `${blocks ? blocks.length : 0} block(s), district = ${district
+      ? `x ${district.minX}..${district.maxX} z ${district.minZ}..${district.maxZ}` : 'unknown'}`);
+  return { heightAt: fn, facadeX, source, blocks, district };
 }
 
 /** Synthetic grade: the street climbs away from camera at a real SF pitch. */
@@ -559,21 +613,68 @@ function buildCity(ctx, terra) {
     return SCHEMES[i];
   }
 
-  /* --- the four main-street blocks --------------------------------------- */
-  for (let bi = 0; bi < BLOCKS.length; bi++) {
-    const blk = BLOCKS[bi];
+  /* ======================================================= the district ===
+   *
+   * Everything below places geometry against ONE rectangle and ONE block
+   * table, both handed over by the terrain piece. Before this the module had
+   * its own private idea of where the city was: 210 houses scattered to
+   * x = ±430, towers to z = -1101, a strip of fabric blocks running to
+   * z = -640 — all of it outside the road network, all of it walkable, and
+   * none of it lining up with a single street the terrain actually drew.
+   */
+  const grid = (terra.blocks && terra.district)
+    ? { blocks: terra.blocks, district: terra.district }
+    : syntheticGrid();
+  const DIST = grid.district;
+  const BLOCKS = grid.blocks;
+  /** Half-width of the frontage band a facade may occupy on a block edge. */
+  const inDistrict = (x, z, m = 0) => x >= DIST.minX - m && x <= DIST.maxX + m
+    && z >= DIST.minZ - m && z <= DIST.maxZ + m;
+
+  /**
+   * Placed footprints in XZ, for overlap rejection. Block corners are claimed
+   * twice — once by the run along the north edge and once by the run down the
+   * west edge — and without this the two interpenetrate at every corner of
+   * every block. First come, first served, which is why the hero street runs
+   * before the fill.
+   */
+  const claims = [];
+  function claim(x0, z0, x1, z1) {
+    claims.push([Math.min(x0, x1), Math.min(z0, z1), Math.max(x0, x1), Math.max(z0, z1)]);
+  }
+  function free(x0, z0, x1, z1, pad = 0.4) {
+    const a0 = Math.min(x0, x1) - pad, a1 = Math.max(x0, x1) + pad;
+    const b0 = Math.min(z0, z1) - pad, b1 = Math.max(z0, z1) + pad;
+    for (const c of claims) {
+      if (a0 < c[2] && a1 > c[0] && b0 < c[3] && b1 > c[1]) return false;
+    }
+    return true;
+  }
+
+  /* --- the hero street ---------------------------------------------------
+   * Unchanged in every respect that shows: same type mix, same widths, same
+   * facade line at x = ±facadeX. The only thing that moved is the z EXTENT of
+   * each run, which is now the block rectangle instead of a hand-typed range
+   * that overhung the cross streets at both ends. */
+  const heroRows = BLOCKS.filter((b) => b.i === 0 || b.i === -1)
+    .filter((b, i, a) => a.findIndex((q) => q.j === b.j) === i)
+    .sort((a, b) => b.z1 - a.z1);            // south (nearest the camera) first
+  for (let bi = 0; bi < heroRows.length; bi++) {
+    const row = heroRows[bi];
+    const kind = ROW_KINDS[bi % ROW_KINDS.length];
     for (const side of [1, -1]) {
-      let z = blk.z0;
+      let z = row.z1;
       let first = true;
-      while (z > blk.z1 + 4) {
-        const pick = pickType(r, blk.kind, bi);
-        const w = Math.min(pick.w(r), Math.abs(z - blk.z1));
+      while (z > row.z0 + 4) {
+        const pick = pickType(r, kind, bi);
+        const w = Math.min(pick.w(r), Math.abs(z - row.z0));
         if (w < 5.2) break;
         const zc = z - w / 2;
         const isFirst = first;
-        const isLast = z - w <= blk.z1 + 8;
+        const isLast = z - w <= row.z0 + 8;
+        const dep = pick.depth(r);
         place({
-          side, zc, w, depth: pick.depth(r), type: pick.type,
+          side, zc, w, depth: dep, type: pick.type,
           floors: pick.floors ? pick.floors(r) : undefined,
           sign: pick.sign ? r.int(0, SIGN_COUNT - 1) : undefined,
           blade: pick.type === 'storefront' && r.bool(0.28),
@@ -582,97 +683,247 @@ function buildCity(ctx, terra) {
           lod: 0,
           exposedSide: isFirst ? (side > 0 ? 1 : -1) : (isLast ? (side > 0 ? -1 : 1) : 0),
         });
+        claim(side > 0 ? facadeX : -facadeX, zc - w / 2,
+          side > 0 ? facadeX + dep : -facadeX - dep, zc + w / 2);
         z -= w + r.range(0.05, 0.14);
         first = false;
       }
     }
   }
 
-  /* --- corner rows down the cross streets, seen through the gaps ---------- */
-  for (const cz of CROSS_Z) {
-    for (const side of [1, -1]) {
-      let x = 22 * side;
-      for (let i = 0; i < 4; i++) {
-        const w = r.range(7.5, 12.5);
-        const depth = r.range(12, 17);
-        const zFace = cz - 9.2;                       // far side of the cross street
-        const wx = x + (side > 0 ? w / 2 : -w / 2);
-        const cy = [
-          groundAt(wx - w / 2, zFace), groundAt(wx + w / 2, zFace),
-          groundAt(wx - w / 2, zFace - depth), groundAt(wx + w / 2, zFace - depth),
-        ];
-        const baseY = Math.max(...cy), minY = Math.min(...cy);
-        const m = new THREE.Matrix4().makeRotationY(0);
-        m.setPosition(wx, baseY, zFace);
-        const o = {
-          w, depth,
-          ...(() => { const q = r.pick(SCHEMES); return { body: C(q[0]), trim: C(q[1]), accent: C(q[2]) }; })(),
-          brick: C(r.pick(BRICK_TINT)), garage: C(r.pick(ROLLUP)),
-          rollup: (rr) => C(rr.pick(ROLLUP)),
-          awning: C(r.pick(SCHEMES)[2], 0.95),
-          glassFn, lit: litFn, lod: 1, skirt: minY - baseY - 6,
-          floors: r.int(2, 3),
-        };
-        B.with(m, () => {
-          if (r.bool(0.55)) victorian(B, THREE, r, o); else flats(B, THREE, r, o);
-        });
-        footprint(wx, zFace, 0, -w / 2, -depth, w / 2, 0, baseY - 6, baseY + 14);
-        x += side * (w + r.range(0.2, 0.5));
+  /* --- one building on any block edge, facing any of the four ways --------
+   * `place()` above only knows how to stand beside a north-south street. This
+   * is the general form: a front point, an outward normal, and the same local
+   * draw rect every type function uses (x -w/2..w/2 across the frontage,
+   * z -depth..0 into the lot). yaw = atan2(n.x, n.z) reproduces `place()`
+   * exactly for n = (∓1, 0), which is the check that this is the same
+   * convention and not a second one. */
+  function placeAt(o) {
+    const { fx, fz, nx, nz, w, depth, type } = o;
+    const yaw = Math.atan2(nx, nz);
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    // world position of a local (lx, lz) — makeRotationY, verbatim
+    const wx = (lx, lz) => fx + lx * c + lz * s;
+    const wz = (lx, lz) => fz - lx * s + lz * c;
+    const cy = [];
+    for (const lx of [-w / 2, w / 2]) for (const lz of [0, -depth]) cy.push(groundAt(wx(lx, lz), wz(lx, lz)));
+    const baseY = Math.max(...cy), minY = Math.min(...cy);
+    const m = new THREE.Matrix4().makeRotationY(yaw);
+    m.setPosition(fx, baseY, fz);
+    const sc = pickScheme(r, o.side ?? 1);
+    const opt = {
+      w, depth,
+      body: C(sc[0], r.range(0.92, 1.08)),
+      trim: C(sc[1], r.range(0.95, 1.04)),
+      accent: C(sc[2]),
+      brick: C(r.pick(BRICK_TINT)),
+      garage: C(r.pick(ROLLUP), r.range(0.85, 1.1)),
+      rollup: (rr) => C(rr.pick(ROLLUP), rr.range(0.8, 1.12)),
+      awning: C(sc[2], 0.95),
+      metalCol: C(0xd8dcda, r.range(0.85, 1.0)),
+      glassFn: (rr) => glassFn(rr),
+      lit: litFn,
+      lod: o.lod ?? 1,
+      floors: o.floors,
+      skirt: Math.min(minY - baseY - 6, -6),
+      stoopBase: 0,
+      sign: o.sign,
+      h: o.h,
+      col: o.col,
+      bodyKey: o.bodyKey,
+    };
+    B.with(m, () => {
+      switch (type) {
+        case 'victorian': victorian(B, THREE, r, opt); break;
+        case 'flats': flats(B, THREE, r, opt); break;
+        case 'storefront': storefront(B, THREE, r, opt); break;
+        case 'brick': brickShop(B, THREE, r, opt); break;
+        case 'warehouse': warehouse(B, THREE, r, opt); break;
+        case 'fabric': fabric(B, THREE, r, opt); break;
+        default: flats(B, THREE, r, opt); break;
       }
-    }
+      // The flank a corner building shows to the cross street. Without this
+      // every one of the district's 21 intersections is framed by four blank
+      // slabs — which is exactly what the block fill looked like on its first
+      // run, and why `sideWall` was written for the hero street in round 3.
+      if (o.exposedSide && type !== 'fabric') {
+        sideWall(B, THREE, r, { ...opt, dir: o.exposedSide });
+      }
+    });
+    const top = type === 'fabric' ? (o.h ?? 14) + 0.4 : 16;
+    footprint(fx, fz, yaw, -w / 2, -depth - 0.2, w / 2, 0.2, baseY - 6, baseY + top);
+    claim(wx(-w / 2, 0), wz(-w / 2, 0), wx(w / 2, -depth), wz(w / 2, -depth));
   }
 
-  /* --- the street continuing into the haze -------------------------------- */
-  for (const side of [1, -1]) {
-    let z = -352;
-    while (z > -640) {
-      const w = r.range(10, 22);
-      const h = r.range(9, 26);
-      const depth = r.range(16, 30);
-      const zc = z - w / 2;
-      const fx = side > 0 ? facadeX + r.range(0, 4) : -(facadeX + r.range(0, 4));
-      const baseY = groundAt(fx, zc);
-      const yaw = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-      const m = new THREE.Matrix4().makeRotationY(yaw);
-      m.setPosition(fx, baseY, zc);
-      B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
-      // fabric() draws x -w/2..w/2, z -depth..0, y -3..h+0.35 (roof overhang 0.2)
-      footprint(fx, zc, yaw, -w / 2, -depth - 0.2, w / 2, 0.2, baseY - 3, baseY + h + 0.4);
-      z -= w + r.range(1, 6);
+  /**
+   * Fill one block edge with a frontage.
+   *
+   * (ax, az) -> (bx, bz) is the edge, walked in order; (nx, nz) is the
+   * outward normal, i.e. which way the shopfronts face. Everything is
+   * rejected against `claims`, so a run that reaches a corner another run
+   * already took simply stops there instead of growing through it.
+   */
+  function frontage(ax, az, bx, bz, nx, nz, opt) {
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 8) return 0;
+    const ux = (bx - ax) / len, uz = (bz - az) / len;
+    // Which way local +x points along the run, so the first and last building
+    // of the row can be told which flank of theirs is exposed to the corner.
+    const yaw0 = Math.atan2(nx, nz);
+    const sgn = (ux * Math.cos(yaw0) - uz * Math.sin(yaw0)) > 0 ? 1 : -1;
+    let placed = 0;
+    let t = 0.2;
+    while (t < len - 7) {
+      const w = Math.min(opt.width(r), len - t - 0.2);
+      if (w < 6.5) break;
+      const depth = opt.depth(r);
+      const cx = ax + ux * (t + w / 2), cz = az + uz * (t + w / 2);
+      // The lot this candidate would occupy: w along the edge, `depth` back
+      // along -n. Every edge here is axis-aligned, so this is exact.
+      const gx = cx - nx * depth / 2, gz = cz - nz * depth / 2;
+      const hx = Math.abs(ux) * w / 2 + Math.abs(nx) * depth / 2;
+      const hz = Math.abs(uz) * w / 2 + Math.abs(nz) * depth / 2;
+      // 5 cm of pad, not 30: neighbours down a run are separated by ~20 cm of
+      // party-wall gap, and a pad wider than that rejects every second
+      // building in the row for touching the one before it.
+      if (free(gx - hx, gz - hz, gx + hx, gz + hz, 0.05)) {
+        const type = opt.type(r);
+        const isFirst = placed === 0;
+        const isLast = t + w > len - 20;
+        placeAt({
+          fx: cx, fz: cz, nx, nz, w, depth, type,
+          lod: opt.lod, h: opt.h ? opt.h(r) : undefined,
+          col: opt.col ? C(r.pick(opt.col)) : undefined,
+          floors: opt.floors ? opt.floors(r) : undefined,
+          sign: opt.sign && r.bool(0.5) ? r.int(0, SIGN_COUNT - 1) : undefined,
+          bodyKey: type === 'brick' ? 'brick' : undefined,
+          exposedSide: isFirst ? -sgn : (isLast ? sgn : 0),
+        });
+        placed++;
+      }
+      t += w + r.range(0.16, 0.55);
     }
+    return placed;
   }
 
-  /* --- residential carpet on the hills behind -----------------------------*/
-  for (let i = 0; i < 210; i++) {
-    const side = r.sign();
-    const x = side * r.range(38, 430);
-    const z = -r.range(300, 900);
-    const w = r.range(9, 24);
-    const depth = r.range(10, 22);
-    const h = r.range(7, 24);
+  /* --- every other block edge in the district ----------------------------
+   * This is the fix for "turn the camera 90 degrees and the city is bare tan
+   * ground". Twelve blocks, four edges each, minus the two the hero street
+   * already owns: every reachable street now has a built face on both sides.
+   * Near the origin they are real typed buildings; past 210 m they drop to
+   * `fabric` shells, which is the same trade the hillside carpet always made
+   * and costs a fifth of the triangles. */
+  const NEAR = (x, z) => Math.hypot(x, z + 40) < 210;
+  const nearOpt = {
+    width: (q) => q.range(8, 14),
+    depth: (q) => q.range(13, 19),
+    type: (q) => q.pick(['victorian', 'flats', 'flats', 'storefront', 'brick', 'victorian']),
+    floors: (q) => q.int(2, 4),
+    sign: true,
+    lod: 1,
+  };
+  const farOpt = {
+    width: (q) => q.range(10, 20),
+    depth: (q) => q.range(14, 22),
+    type: () => 'fabric',
+    h: (q) => q.range(9, 22),
+    col: FABRIC_TINT,
+    lod: 1,
+  };
+  let fillCount = 0;
+  for (const b of BLOCKS) {
+    const mx = (b.x0 + b.x1) / 2, mz = (b.z0 + b.z1) / 2;
+    const opt = NEAR(mx, mz) ? nearOpt : farOpt;
+    // south face (+Z) and north face (-Z) first: they are the long edges, so
+    // letting them claim the corners keeps the short runs off the sidewalk.
+    fillCount += frontage(b.x0, b.z1, b.x1, b.z1, 0, 1, opt);
+    fillCount += frontage(b.x1, b.z0, b.x0, b.z0, 0, -1, opt);
+    // west face; skipped on i = 0 blocks, whose west face IS the hero street
+    if (b.i !== 0) fillCount += frontage(b.x0, b.z0, b.x0, b.z1, -1, 0, opt);
+    // east face; skipped on i = -1 blocks for the same reason
+    if (b.i !== -1) fillCount += frontage(b.x1, b.z1, b.x1, b.z0, 1, 0, opt);
+  }
+
+  /* ======================================================== the edge cap ===
+   * WEST is a hillside and SOUTH is a construction site — both are capped by
+   * 40-street-props, which owns retaining walls, hoarding and barricades.
+   * EAST is capped here, because the honest cap for a city street is another
+   * city block: an unbroken frontage on the far side of the perimeter street,
+   * so all seven east-west streets simply T-junction into it the way a street
+   * against a hill does. It is solid for free — these are `boxes` like any
+   * other building. */
+  let capCount = 0;
+  capCount += frontage(DIST.maxX, DIST.minZ + 2, DIST.maxX, DIST.maxZ - 2, -1, 0, {
+    width: (q) => q.range(9, 16),
+    depth: (q) => q.range(18, 30),
+    type: (q) => q.pick(['flats', 'brick', 'warehouse', 'flats', 'storefront']),
+    floors: (q) => q.int(2, 4),
+    sign: true,
+    lod: 1,
+  });
+
+  /* ================================================ outside the district ===
+   * The residential carpet. Same 210 houses, same look; they used to be
+   * scattered from x = ±38 (in the middle of the road network) out to ±430
+   * with nothing between them and the player. Now they stand on the RIM —
+   * the hills the terrain raises east, west and south of the district — where
+   * they are visible over every rooftop and unreachable behind the cap. */
+  let carpet = 0;
+  for (let i = 0; i < 620; i++) {
+    let x, z;
+    // Biased hard toward the district edge: `q*q` puts two thirds of them in
+    // the first third of the shoulder, which is the band you actually see over
+    // the retaining wall and the hoarding. Spread flat, the same houses land
+    // one per 2400 m² and the hill reads as bare ground with a slab on it.
+    const q = r.range(0, 1) ** 2;
+    if (r.bool(0.66)) {                       // the east and west shoulders
+      x = r.sign() * (118 + q * 320);
+      z = r.range(DIST.minZ - 20, 230);
+    } else {                                  // the hill climbing away south
+      x = r.range(-340, 340);
+      z = DIST.maxZ + 26 + q * 330;
+    }
+    if (inDistrict(x, z, 20)) continue;
+    // Houses, not slabs. These used to be 9-24 m wide and up to 24 m tall,
+    // which at 300-900 m read as a residential carpet — but the rim brings
+    // them to within 120 m of the kerb, where a 24 m box reads as a downtown
+    // tower squatting on a hill behind a two-storey street.
+    const w = r.range(7.5, 14);
+    const depth = r.range(8, 15);
+    const h = r.range(5.5, 12);
     const baseY = groundAt(x, z);
+    if (baseY < -60) continue;                // do not build in the bay
     const yaw = r.bool(0.5) ? 0 : Math.PI / 2;
     const m = new THREE.Matrix4().makeRotationY(yaw);
     m.setPosition(x, baseY, z);
     B.with(m, () => fabric(B, THREE, r, { w, depth, h, col: C(r.pick(FABRIC_TINT)) }));
     footprint(x, z, yaw, -w / 2, -depth - 0.2, w / 2, 0.2, baseY - 3, baseY + h + 0.4);
+    carpet++;
   }
 
-  /* --- downtown, receding into the haze ---------------------------------- */
+  /* --- downtown, across the water ----------------------------------------
+   * The towers used to stand on the same ground the player walks on, from
+   * z = -430 to -1101, with a corridor cut through them so the road could get
+   * past. Now the bay is between them and the district: the shoreline is at
+   * z ≈ -437 and the far shore climbs out at ≈ -675, so downtown sits on the
+   * far side of the water where a skyline belongs and no footpath reaches. */
   const towers = [];
-  for (let i = 0; i < 26; i++) {
-    const x = r.gauss(-15, 145);
-    const z = -r.range(430, 1080);
-    if (Math.abs(x) < 26 && z > -620) continue;      // keep the near corridor open
-    const w = r.range(22, 48);
-    const d = r.range(22, 46);
-    const h = r.range(42, 158) * (1 - Math.min(0.45, Math.abs(x) / 520));
+  for (let i = 0; i < 30; i++) {
+    // Kept inside |x| < 240 on purpose. Spread wider they climb the rim
+    // shoulders, and a skyline standing on the hilltops either side of a
+    // two-storey neighbourhood is not a skyline, it is a mistake.
+    const x = Math.max(-240, Math.min(240, r.gauss(-20, 118)));
+    const z = -r.range(730, 1180);
+    const w = r.range(24, 50);
+    const d = r.range(24, 48);
+    const h = r.range(58, 175) * (1 - Math.min(0.42, Math.abs(x) / 620));
     towers.push({ x, z, w, d, h });
   }
   // the pyramid — one silhouette that says San Francisco and nothing else
-  towers.push({ x: -36, z: -700, w: 52, d: 52, h: 178, taper: 0.80 });
+  towers.push({ x: -40, z: -790, w: 52, d: 52, h: 190, taper: 0.80 });
   for (const tw of towers) {
     const baseY = groundAt(tw.x, tw.z);
+    if (baseY < -40) continue;                 // in the water — skip it
     const yaw = r.range(-0.25, 0.25);
     const m = new THREE.Matrix4().makeRotationY(yaw);
     m.setPosition(tw.x, baseY, tw.z);
@@ -688,6 +939,10 @@ function buildCity(ctx, terra) {
     const z1 = tw.taper ? tw.d / 2 : 0;
     footprint(tw.x, tw.z, yaw, -tw.w / 2, z0, tw.w / 2, z1, baseY - 2, baseY + tw.h + 6);
   }
+
+  console.log(`[30-buildings] district x ${DIST.minX}..${DIST.maxX} z ${DIST.minZ}..${DIST.maxZ}; `
+    + `${BLOCKS.length} blocks, ${fillCount} block-edge frontage, ${capCount} east cap, `
+    + `${carpet} rim houses, ${towers.length} towers across the water`);
 
   /* --- flush ------------------------------------------------------------- */
   const mats = makeMaterials(THREE, renderer, nightMode);
@@ -713,7 +968,11 @@ function buildCity(ctx, terra) {
   ctx.registry.set('buildings', {
     group, boxes,
     facadeX, roadHalfWidth: ROAD_HALF,
-    blocks: BLOCKS, crossStreets: CROSS_Z,
+    blocks: BLOCKS, district: DIST,
+    // Centreline z of every east-west street the hero-street frontage leaves a
+    // gap for. Derived from the block table now, not from three numbers typed
+    // here that missed the actual carriageways by 7 m.
+    crossStreets: heroRows.slice(0, -1).map((b, k) => (b.z0 + heroRows[k + 1].z1) / 2),
     groundSource: terra.source,
   });
 
