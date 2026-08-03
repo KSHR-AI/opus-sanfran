@@ -328,9 +328,13 @@ export class Driver {
 /**
  * The traffic system: every agent, stepped together so they can see each other.
  *
- * `opts.sensor(agent, x, z, yaw)` — optional, returns extra metres-to-obstacle
- * (peds, the player, anything the collision world knows about). `opts.signals`
- * — optional, `.colorFor(node, axis)`.
+ * `step(dt, others, extra)`:
+ *   others        every solid vehicle in the world; the cone reads it directly
+ *   extra.hero    the player's car, which obeys no signal and is never timed out
+ *   extra.sensor  (agent, pose) -> metres to the nearest thing the collision
+ *                 world knows about that is not a vehicle: a pedestrian, the
+ *                 player on foot, a static footprint in the carriageway
+ * `opts.signals` — optional, `.colorFor(node, axis)`.
  */
 export function createTraffic(graph, opts = {}) {
   const agents = [];
@@ -425,7 +429,7 @@ export function createTraffic(graph, opts = {}) {
       // rows 3 m off the lane.
       if (Math.abs(lat) > halfW + fwd * 0.055) continue;
       const gap = fwd - a.half - (o.spec ? o.spec.len * 0.5 : 2.2);
-      if (gap < best) { best = gap; a.blockedBy = o; }
+      if (gap < best) { best = gap; a.blockedBy = o; }   // blockedBy: for debugging jams
     }
     return best;
   }
@@ -560,12 +564,16 @@ export function createTraffic(graph, opts = {}) {
     if (d > hardStop) { d = Math.max(0, hardStop); a.speed = 0; }
     if (a.speed === 0) { a.held += dt; stats.held++; } else a.held = 0;
     /* How far this agent is allowed to move along its path this frame. Kept on
-     * the agent because it is the ONLY honest no-teleport invariant: comparing
-     * world displacement against speed*dt is wrong at the frame a car is
-     * accelerating or is clamped to a stop line, and a harness that does it
-     * reports 7% "overshoots" that are nothing but its own arithmetic. World
-     * displacement can never exceed this, because a chord is never longer than
-     * the arc it subtends. */
+     * the agent because it is the honest no-teleport invariant: comparing world
+     * displacement against speed*dt is wrong on any frame a car is accelerating
+     * or is clamped to a stop line, and a harness that does it reports 7%
+     * "overshoots" that are nothing but its own arithmetic.
+     *
+     * World displacement tracks this to within about 5% at the very worst, and
+     * the residue is real rather than error: the car sits `jitterNow` metres to
+     * one side of the path, so on a tight arc its reference point rides a
+     * radius of R + jitter and covers d * (1 + jitter/R). On the tightest
+     * corner in the district that is 2.8 mm in a frame. */
     a.lastAdvance = d;
 
     /* ---- advance -------------------------------------------------------- */
