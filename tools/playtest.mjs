@@ -1734,10 +1734,6 @@ async function districtSuite(page, check) {
     + `(|x| > 12), across ${sp.move.on} of 10 streets, reaching the outer third of ${sp.move.far}`);
 
   /* ---- 3. drive at each edge -------------------------------------------- */
-  const home = await page.evaluate(() => {
-    const v = window.__MIRAGE.registry.get('vehicles');
-    return { x: v.hero.x, z: v.hero.z, yaw: v.hero.yaw };
-  });
   await page.evaluate(() => {
     const M = window.__MIRAGE;
     const p = M.registry.get('player'), a = M.registry.get('actors'), v = M.registry.get('vehicles');
@@ -1751,6 +1747,23 @@ async function districtSuite(page, check) {
   }
   check('the hero car is drivable for the containment runs', seated.mode === 'car', `mode=${seated.mode}`);
   if (seated.mode !== 'car') return;
+
+  /* WHERE TO PUT THE CAR BACK — READ AFTER SEATING, NOT BEFORE.
+     This used to sample vehicles.hero before pressing E, on the assumption that
+     E always seats you in that one car. E now takes the NEAREST car, and beside
+     a kerb the nearest is often a parked one — so the pre-read handed the tidy-
+     up at the end of this suite the coordinates of a DIFFERENT vehicle, and it
+     parked the car that had just driven the four edges on top of the one still
+     standing at the hero's spawn. Two interpenetrating boxes in a travel lane
+     is a road closure, and navigationSuite runs next: measured on bare-url,
+     "longest window any car stays inside a 5 m ball" went from 29.6 s to
+     86.2 s against a 75 s bound, with the longest junction-approach stop going
+     from 28.6 s to 85.2 s. Reading it here means the car goes back exactly
+     where it was picked up, whichever car that turned out to be. */
+  const home = await page.evaluate(() => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    return { x: v.hero.x, z: v.hero.z, yaw: v.hero.yaw };
+  });
 
   for (const e of EDGE_RUNS) {
     let run = null, s = null, lane = 0, lanes = 0, escaped = false;
