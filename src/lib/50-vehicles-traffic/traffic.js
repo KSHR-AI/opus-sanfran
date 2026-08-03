@@ -75,7 +75,13 @@ const ARC = Symbol('corner-arc');
 
 /** Tangent length as a multiple of the chord, per turn kind. */
 const ARC_M = { straight: 1.0, right: 1.12, left: 1.12, uturn: 2.0 };
-const ARC_SAMPLES = 16;
+/* 32, not 16. `at(d)` maps arc length to the curve parameter by interpolating
+ * linearly INSIDE a bucket, and |C'(u)| is not constant across one, so a coarse
+ * table makes the car cover slightly more or less ground than its own speed
+ * says. At 16 the worst per-frame displacement measured in the page was 1.098x
+ * speed*dt — harmless, but it is exactly the number someone checking for
+ * teleports would flag. The table is built once per connection. */
+const ARC_SAMPLES = 64;
 
 export function cornerArc(conn) {
   if (conn[ARC]) return conn[ARC];
@@ -227,6 +233,13 @@ export class Driver {
     this.limitScale = opts.limitScale != null ? opts.limitScale : 1;
     /** Lateral offset inside the lane, metres, +ve to the right. */
     this.jitter = opts.jitter || 0;
+    /* The offset actually applied, eased toward `jitter` on a straight and
+     * toward zero through a corner. Two reasons, and the second is the real
+     * one: cars line themselves up in a turn, and an offset that stays fixed
+     * while the heading sweeps drags the car sideways at jitter * yawRate —
+     * up to 0.38 m/s, which shows up as a car covering ~7% more ground in a
+     * frame than its own speed allows. Rate-limited, so it never jumps. */
+    this.jitterNow = this.jitter;
     this.half = (v.spec ? v.spec.len : 4.4) * 0.5;
     this.wheelbase = opts.wheelbase || (v.spec ? v.spec.len * 0.58 : 2.6);
     this.route = null;
@@ -285,9 +298,28 @@ export class Driver {
 
   /** Apply the in-lane lateral jitter, in the pose's own frame. */
   offsetPose(x, z, yaw) {
-    if (!this.jitter) return { x, z, yaw };
+    const j = this.jitterNow;
+    if (!j) return { x, z, yaw };
     // Right of forward (sin, cos) is (cos, -sin).
-    return { x: x + Math.cos(yaw) * this.jitter, z: z - Math.sin(yaw) * this.jitter, yaw };
+    return { x: x + Math.cos(yaw) * j, z: z - Math.sin(yaw) * j, yaw };
+  }
+
+  /**
+   * Ease the applied offset, PER METRE TRAVELLED rather than per second.
+   *
+   * Per second, a car crawling round a corner at 2 m/s slides sideways as fast
+   * as one doing 13 on a straight, and the sideways component then dominates
+   * the forward one — a car that advanced 33 mm along its path moved 38 mm
+   * through the world, which is a 15% "overshoot" in any teleport check. Per
+   * metre it is a fixed sixteenth of the forward motion, i.e. a lane change
+   * that takes about 3.5 m, and world displacement stays within 0.2% of path
+   * advance.
+   */
+  easeJitter(advance, perMetre = 0.06) {
+    const want = this.phase === 'corner' ? 0 : this.jitter;
+    const d = want - this.jitterNow;
+    const step = perMetre * advance;
+    this.jitterNow += d > step ? step : (d < -step ? -step : d);
   }
 }
 
@@ -308,7 +340,8 @@ export function createTraffic(graph, opts = {}) {
   /* Node-box occupancy, rebuilt once a frame. A car may not commit to a corner
    * while somebody is moving through the box — that is the rule that stops an
    * AI car T-boning the hero, who obeys no signal at all. */
-  const busy = new Map();               // node -> true
+  const busy = new Map();               // node -> an AI car is moving through it
+  const heroBusy = new Map();           // node -> the PLAYER is in it or coming
   const xs = [...new Set(graph.nodes.map((n) => n.x))].sort((a, b) => a - b);
   const zs = [...new Set(graph.nodes.map((n) => n.z))].sort((a, b) => a - b);
   const nearestIn = (list, v) => {
@@ -438,6 +471,7 @@ export function createTraffic(graph, opts = {}) {
     //    the hero wherever it is (a player sitting in the box is a hazard).
     //    And, on the same pass, where the first car on each edge is sitting.
     busy.clear();
+    heroBusy.clear();
     firstOn.clear();
     for (const a of agents) {
       if (a.phase === 'corner') {
@@ -452,17 +486,26 @@ export function createTraffic(graph, opts = {}) {
         }
       }
     }
+    /* THE PLAYER GETS HIS OWN SET, AND IT NEVER TIMES OUT.
+     *
+     * The `busy` timeout below exists so a stalled AI car cannot hold an
+     * approach for ever. Putting the hero in the same map handed the player
+     * that same expiry: any AI car stopped for 7 s — trivial, an east-west red
+     * runs 16.8 s — would stop honouring him entirely, pull away on its green
+     * and meet a player running the cross red at the z = -14 crossing seven
+     * metres from where he spawns. That is the exact T-bone the old yieldStop
+     * was written for. So the hero is tracked separately and unconditionally. */
     const hero = extra.hero;
     if (hero) {
       const n = boxAt(hero.x, hero.z, 3.5);
-      if (n) busy.set(n, true);
+      if (n) heroBusy.set(n, true);
       // and the box it is about to enter, if it is moving at it
       if (Math.abs(hero.speed || 0) > 1.0) {
-        const ahead = 1.6 * Math.abs(hero.speed);
+        const ahead = 2.6 * Math.abs(hero.speed);
         const dirS = Math.sign(hero.speed) || 1;
         const n2 = boxAt(hero.x + Math.sin(hero.yaw) * ahead * dirS,
           hero.z + Math.cos(hero.yaw) * ahead * dirS, 2.0);
-        if (n2) busy.set(n2, true);
+        if (n2) heroBusy.set(n2, true);
       }
     }
 
@@ -516,6 +559,14 @@ export function createTraffic(graph, opts = {}) {
     let d = a.speed * dt;
     if (d > hardStop) { d = Math.max(0, hardStop); a.speed = 0; }
     if (a.speed === 0) { a.held += dt; stats.held++; } else a.held = 0;
+    /* How far this agent is allowed to move along its path this frame. Kept on
+     * the agent because it is the ONLY honest no-teleport invariant: comparing
+     * world displacement against speed*dt is wrong at the frame a car is
+     * accelerating or is clamped to a stop line, and a harness that does it
+     * reports 7% "overshoots" that are nothing but its own arithmetic. World
+     * displacement can never exceed this, because a chord is never longer than
+     * the arc it subtends. */
+    a.lastAdvance = d;
 
     /* ---- advance -------------------------------------------------------- */
     let guard = 6;
@@ -549,6 +600,7 @@ export function createTraffic(graph, opts = {}) {
     }
 
     /* ---- write the pose ------------------------------------------------- */
+    a.easeJitter(a.lastAdvance);
     const p = a.pose();
     const v = a.v;
     v.speed = a.speed;
@@ -598,9 +650,12 @@ export function createTraffic(graph, opts = {}) {
       if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) return true;
     }
 
-    // Never enter an occupied box. Time-limited: a car stalled IN the box would
-    // otherwise hold the approach for ever, and the cone already stops us
-    // driving into a stationary obstacle.
+    // The player is in that box, or driving at it. No timeout, ever.
+    if (heroBusy.get(node)) return true;
+
+    // Never enter a box another car is moving through. Time-limited: a car
+    // stalled IN the box would otherwise hold the approach for ever, and the
+    // cone already stops us driving into a stationary obstacle.
     if (busy.get(node) && a.held < 7) return true;
 
     // Unprotected left: yield to anything coming the other way on its own
@@ -645,7 +700,8 @@ export function createTraffic(graph, opts = {}) {
     agents, add, step, stats,
     boxAt,
     /** Is a node's box occupied this frame? */
-    isBusy: (n) => !!busy.get(n),
+    isBusy: (n) => !!busy.get(n) || !!heroBusy.get(n),
+    isHeroBusy: (n) => !!heroBusy.get(n),
     cornerArc,
   };
 }

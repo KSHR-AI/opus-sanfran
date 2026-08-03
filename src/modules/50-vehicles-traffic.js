@@ -1093,6 +1093,9 @@ function driveHero(cmd, dt) {
 
   const grip = clamp(Math.abs(hero.speed) / 9, 0, 1);
   hero.yaw += steer * 1.35 * dt * grip * Math.sign(hero.speed || 1);
+  // The AI's front wheels steer into their corners; the player's would have
+  // stayed dead straight through every one of his. Same pool, same field.
+  hero.steer = (hero.steer || 0) + (steer * 0.52 - (hero.steer || 0)) * Math.min(1, 12 * dt);
   const x = hero.x + Math.sin(hero.yaw) * hero.speed * dt;
   const z = hero.z + Math.cos(hero.yaw) * hero.speed * dt;
   hero.spin -= (hero.speed * dt) / hero.spec.tyre;
@@ -1290,6 +1293,8 @@ export function install(ctx) {
     /* ---- the AI, for anything that wants to read or steer it ------------- */
     /** Every AI driver: { v, edge, s, phase, speed, turns, travelled, pose() }. */
     get drivers() { return S.traffic ? S.traffic.agents : []; },
+    /** Turn-kind histogram and frame counters for the whole AI fleet. */
+    get trafficStats() { return S.traffic ? S.traffic.stats : null; },
     /** The driver of a given vehicle, or null. */
     driverOf(v) { return S.traffic ? S.traffic.agents.find((a) => a.v === v) || null : null; },
     /** Send an AI car to a place. Falls back to wandering when it arrives. */
