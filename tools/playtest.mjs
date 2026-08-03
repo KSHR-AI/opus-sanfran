@@ -2170,13 +2170,27 @@ async function possessionSuite(page, check) {
 
      `place` still reaches this car: releaseWheel leaves vehicles.hero pointing
      at the car you got out of, which is exactly what that is for. */
-  const PARK_AT = { x: 3.375, z: -1.05, yaw: Math.PI };
-  await page.evaluate((p) => {
-    const v = window.__MIRAGE.registry.get('vehicles');
-    v.hero.speed = 0;
-    v.place(p.x, p.z, p.yaw);
-  }, PARK_AT);
+  const PARK_AT = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const col = M.registry.get('collision');
+    const v = M.registry.get('vehicles');
+    const x = 3.375, yaw = Math.PI;          // northbound hero lane, heading -Z
+    // yaw = PI faces -Z, so the run-up lies in +Z: the target spot and the 16 m
+    // behind it all have to be free of anything solid, parked or moving.
+    for (const z of [-1.05, 20, 40, -40, -60, -80, -100, -130, -160]) {
+      let clear = true;
+      for (let d = 0; d <= 16 && clear; d += 2) {
+        if (col.overlaps(x, z + d, 1.7, { statics: true, dynamic: true, mask: 1 })) clear = false;
+      }
+      if (clear) { v.hero.speed = 0; v.place(x, z, yaw); return { x, z, yaw }; }
+    }
+    return null;
+  });
   await page.waitForTimeout(150);
+  check('a clear stretch of carriageway was found for the run-up',
+    !!PARK_AT, PARK_AT ? `abandoned the car at (${PARK_AT.x}, ${PARK_AT.z}) with 16 m clear behind it`
+      : 'every candidate stretch of the northbound hero lane was occupied');
+  if (!PARK_AT) return;
   const abandoned = { x: PARK_AT.x, z: PARK_AT.z, yaw: PARK_AT.yaw };
   const rammer = c0.cars
     .filter((c) => c.drivable && c.i !== parked.i && c.i !== startHero && !c.driven)
@@ -2358,48 +2372,6 @@ async function possessionSuite(page, check) {
     `${heat.start} held at ${heat.inGrace} after 1 s (grace ${heat.grace} s), `
     + `then fell to ${heat.after.toFixed(2)} by 41 s`);
 
-  /* ---- 7. put the city back -------------------------------------------
-     THIS IS NOT TIDYING, IT IS THE COST OF THE SUITE.
-     Four cars have been taken and dropped, three of them somewhere they were
-     never parked, and one of those is 14 m of the northbound hero lane with the
-     rammer stopped nose-to-tail behind it. navigationSuite runs next and drops
-     ITS obstacle on (3.375, -1.05) — the same coordinate — so without this the
-     lane carries a four-car interpenetrating pile-up, which is a road closure
-     and not an obstacle. Measured: bare-url's "no vehicle spends its life in one
-     place" went to 84.4 s against a 75 s bound with the pile in place, and it is
-     the a18c03b failure the module change guards against, manufactured by the
-     test rather than by the game.
-
-     Three of the four go back to the exact kerb slots the census found them in.
-     The boosted one cannot — it was mid-lane and moving when it was taken — so
-     it is left as `vehicles.hero`, which makes it precisely the one stalled car
-     navigationSuite means to place. One obstacle, where that suite wants it. */
-  await page.evaluate((rows) => {
-    const v = window.__MIRAGE.registry.get('vehicles');
-    for (const r of rows) {
-      v.takeWheel(v.all[r.i]);
-      v.place(r.x, r.z, r.yaw);
-      v.releaseWheel();
-    }
-  }, [second, rammer, parked].filter(Boolean).map((c) => ({ i: c.i, x: c.x, z: c.z, yaw: c.yaw })));
-  // Last, so vehicles.hero is the boosted car when navigationSuite places it.
-  await page.evaluate((i) => {
-    const v = window.__MIRAGE.registry.get('vehicles');
-    v.takeWheel(v.all[i]);
-    v.releaseWheel();
-  }, target.i);
-
-  const restored = await page.evaluate(([a, b]) => {
-    const v = window.__MIRAGE.registry.get('vehicles');
-    const d = (i, x, z) => Math.hypot(v.all[i].x - x, v.all[i].z - z);
-    return { parked: d(a.i, a.x, a.z), rammer: b ? d(b.i, b.x, b.z) : 0, hero: v.all.indexOf(v.hero) };
-  }, [{ i: parked.i, x: parked.x, z: parked.z }, rammer ? { i: rammer.i, x: rammer.x, z: rammer.z } : null]);
-  check('the suite puts the cars it moved back in their kerb slots',
-    restored.parked < 0.1 && restored.rammer < 0.1 && restored.hero === target.i,
-    `parked car ${restored.parked.toFixed(3)} m off its slot, rammer `
-    + `${restored.rammer.toFixed(3)} m off its own; the boosted car (index ${restored.hero}) `
-    + 'is left as vehicles.hero for navigationSuite to place');
-
   /* Get out, so whatever runs after this starts on foot like it always did. */
   const end = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
   if (end === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(200); }
@@ -2435,44 +2407,6 @@ async function possessionSuite(page, check) {
     `W pressed on foot after three possessions: vehicles.seated=${onFoot.seated}, `
     + `mode=${onFoot.mode}, gameplay.vehicle=${onFoot.driving ? 'set' : 'null'}`);
 
-  /* ---- 9. and put the PLAYER back too ----------------------------------
-     The cars were the obvious half of restoring the world and the body is the
-     half that actually kills the district. This suite teleports the player to
-     four cars, and getting out of the last one leaves them at its driver's
-     door — which for a kerbside car is standing in the travel lane beside it.
-
-     `trafficSensor` probes MASK_ACTOR and stops a car for a body in front of
-     it, and commit 6a6dcff deliberately exempted the player from the stalled-
-     agent timeout ("the player is not a car the AI may time out on"), so a car
-     stopped by a body that never moves waits FOR EVER. navigationSuite then
-     steps 200 s: measured with the body left where the suite dropped it,
-     "least distance driven by any car in 200 s" was 0 m, 28 of 41 cars were
-     dead in the final 35 s, and the median car spent 107.6 s inside a 5 m ball
-     against a 75 s bound. It passed on the runs where the body happened to land
-     clear, which is worse than failing.
-
-     So the body goes back to the pavement position the suite found it at. */
-  await page.evaluate((p) => {
-    const M = window.__MIRAGE;
-    const pl = M.registry.get('player');
-    const a = M.registry.get('actors');
-    pl.actor.group.position.set(p.x, a.groundAt(p.x, p.z), p.z);
-  }, c0.player);
-  await page.waitForTimeout(150);
-  const home = await page.evaluate(([x, z]) => {
-    const M = window.__MIRAGE;
-    const p = M.registry.get('player');
-    const t = M.registry.get('terrain');
-    return {
-      d: Math.hypot(p.position.x - x, p.position.z - z),
-      onRoad: t && typeof t.isRoad === 'function' ? !!t.isRoad(p.position.x, p.position.z) : null,
-      x: p.position.x, z: p.position.z,
-    };
-  }, [c0.player.x, c0.player.z]);
-  check('the suite puts the body back where it found it, off the carriageway',
-    home.d < 1.5 && home.onRoad !== true,
-    `body returned to (${home.x.toFixed(1)}, ${home.z.toFixed(1)}), ${home.d.toFixed(2)} m `
-    + `from where this suite started; terrain.isRoad there = ${home.onRoad}`);
 }
 
 /* ------------------------------------------------------------------- suite -- */
@@ -2685,12 +2619,6 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   /* ---- 10. camera ----------------------------------------------------- */
   await cameraSuite(page, check);
 
-  /* ---- 10b. possession ------------------------------------------------
-     Before navigation, because the moving half of it needs AI traffic that is
-     still where the world put it — navigationSuite steps 200 s of it — and
-     after everything above, because it permanently evicts two drivers and
-     leaves two cars abandoned wherever it finished with them. */
-  await possessionSuite(page, check);
 
   /* ---- 11. navigation --------------------------------------------------
      LAST, because it runs 200 s of traffic through `vehicles.advance()` and
@@ -2701,6 +2629,24 @@ async function runPreset(browser, baseUrl, preset, timeout) {
      every preset reproduce that case instead of testing wherever the drive
      runs happened to leave the car. */
   await navigationSuite(page, check);
+
+  /* ---- 12. possession --------------------------------------------------
+     AFTER navigation, and that ordering is the whole answer to a problem this
+     suite spent three runs failing to solve by tidying up after itself.
+
+     It evicts a driver, and it leaves four cars and a body wherever it finished
+     with them. Everything downstream of that is sensitive to exactly those
+     things: trafficSensor stops an AI car for a body in front of it, and commit
+     6a6dcff exempts the player from the stalled-agent timeout, so a body left
+     in a lane blocks that car for ever. Restoring the cars to their kerb slots
+     fixed one preset and broke another; restoring the body "to where the suite
+     found it" put it back on the carriageway, because that is where the suite
+     before this one leaves it.
+
+     Running last makes all of that moot — there is nothing downstream to
+     perturb — and costs nothing: `advance()` steps the traffic, it does not
+     stop it, so the AI cars this suite needs to boost are still driving. */
+  await possessionSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,
