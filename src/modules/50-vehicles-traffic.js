@@ -1013,9 +1013,31 @@ function spawnWrecks(ctx) {
   const r = S.rng;
   const smoke = smokeTexture();
   const flame = flameTexture();
+  /* NOT IN THE JUNCTION. These two sat at z = -9.8 and -17.2, and the crossing
+   * at (0, -14) has a 7.4 m half-box — so both burnt-out cars were parked
+   * INSIDE the signalised intersection, permanently. That is the precise thing
+   * traffic.js's own `firstOn` comment says seizes a district ("a car that
+   * enters an intersection on green and then finds the far side full stops IN
+   * THE BOX ... two of those and nothing in the district moves again"), except
+   * that a wreck never leaves. Measured on the build before this phase: six AI
+   * cars queued dead behind them on the z = -14 carriageway, motionless for up
+   * to 142 s of a 190 s run, with the whole east approach stacked from x = 7 to
+   * x = 39. No driver behaviour can route round a junction that is blocked in
+   * every phase; the fix belongs where the wrecks are placed.
+   *
+   * They move to the far side of the crossing, keeping their spacing and their
+   * yaws, and straddle the street instead of stacking in one lane: one on the
+   * southbound side at z = -23.2, one on the northbound side 7.4 m further on.
+   * Each blocks one lane, on opposite sides, with room to be passed one at a
+   * time — which is the difference between an obstacle and a road closure.
+   *
+   * The frame is better for it, not worse. The two columns now stand clear of
+   * the plane tree that used to swallow the near one, they read as two separate
+   * fires rather than one smear, and the crossing and its wet crosswalk sit in
+   * the foreground with the flames reflected down the asphalt. */
   const spots = [
-    { x: S.lanes.centerX + 2.0, z: -9.8, yaw: Math.PI * 0.82, key: 'coupe', scale: 1.05 },
-    { x: S.lanes.centerX + 6.3, z: -17.2, yaw: Math.PI * 1.26, key: 'sedan', scale: 0.92 },
+    { x: S.lanes.centerX - 2.8, z: -23.2, yaw: Math.PI * 0.82, key: 'coupe', scale: 1.05 },
+    { x: S.lanes.centerX + 5.4, z: -30.6, yaw: Math.PI * 1.26, key: 'sedan', scale: 0.92 },
   ];
   for (const s of spots) {
     const v = makeVehicle(s.key, 0x14120f, { variant: 'burnt', flatTyres: true });

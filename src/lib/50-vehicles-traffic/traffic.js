@@ -319,6 +319,8 @@ export class Driver {
     this.passLat = 0;
     /** { blocker, t, side } while a pass is in progress, else null. */
     this.pass = null;
+    /** Seconds before another pass may be attempted, after one timed out. */
+    this.passCool = 0;
     this.half = (v.spec ? v.spec.len : 4.4) * 0.5;
     this.halfW = (v.spec ? v.spec.wid : 1.8) * 0.5;
     this.wheelbase = opts.wheelbase || (v.spec ? v.spec.len * 0.58 : 2.6);
@@ -427,9 +429,16 @@ export class Driver {
     // jitter does, and has to do it inside the gap to the obstacle.
     const crossing = this.pass || Math.abs(this.jitterNow - this.jitter) > 0.05;
     let step = (crossing ? PASS_PER_M : perMetre) * this.lastAdvance;
-    // The escape hatch for a car that is already stopped. Only while a pass is
-    // actually running: nothing else may move a car that reports zero speed.
-    if (this.pass && this.speed < 0.6) step += PASS_CREEP * dt;
+    /* The escape hatch for a car that is already stopped — and it has to cover
+     * UNWINDING as well as passing. A pass that is abandoned (the obstacle it
+     * was going round is gone, or PASS_MAX ran out) sets `passLat` back to 0,
+     * but a stopped car has no forward travel to ease on, so without this the
+     * car is stranded straddling the road for ever — which is a worse obstacle
+     * than the one it set out to avoid. Measured on overcast-combat: cars
+     * abandoned mid-manoeuvre and died at x = 0.79 on a street whose lanes are
+     * at +-3.3. Gated on `crossing`, so it can never move a car that is simply
+     * sitting in its own lane at a red. */
+    if (crossing && this.speed < 0.6) step += PASS_CREEP * dt;
     const move = d > step ? step : (d < -step ? -step : d);
     this.jitterNow += move;
     /* Sideways motion is world displacement, whether or not the car advanced
@@ -580,9 +589,17 @@ export function createTraffic(graph, opts = {}) {
         || a.pass.t > PASS_MAX
         || fwd < -(a.half + 0.8)              // it is behind us; tuck back in
         || stillFor(o) < 0.4;                 // it drove off; no longer an obstacle
-      if (done) { a.pass = null; a.passLat = 0; }
+      if (done) {
+        /* A pass that TIMED OUT gets a cooling-off period. Without it the car
+           unwinds into its lane, finds the same immovable obstacle in front of
+           it, and starts the identical manoeuvre again for ever. */
+        a.passCool = a.pass.t > PASS_MAX ? PASS_MAX : 0;
+        a.pass = null;
+        a.passLat = 0;
+      }
       return;
     }
+    if (a.passCool > 0) { a.passCool -= dt; return; }
     if (a.phase !== 'edge' || hold) return;   // never swerve out of a red-light queue
     if (!(gap < PASS_LOOK)) return;
     const o = a.blockedBy;
@@ -615,8 +632,11 @@ export function createTraffic(graph, opts = {}) {
     }
     const lat = side * PASS_LAT;
 
-    // Wrong-side passes wait for a clear road; own-carriageway ones still check,
-    // because "the next lane over" is only empty if nothing is in it.
+    /* A wrong-side pass waits for a clear road. A pass onto another lane of our
+       own carriageway does not need this test — `laneClear` looks for head-on
+       traffic, and there is none in a lane going the same way; what is in that
+       lane is same-direction traffic, which the cone will see and brake for
+       once we are in it. */
     const pose = a.pose();
     if (side < 0 && !laneClear(a, pose, lat, extra)) return;
 
