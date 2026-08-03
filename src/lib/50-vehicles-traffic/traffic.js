@@ -1,0 +1,518 @@
+/**
+ * 50-vehicles-traffic / traffic.js
+ *
+ * THE DRIVER — what turns a lane graph into moving traffic.
+ *
+ * `lanegraph.js` answers "where are the lanes and how do they connect". This
+ * answers "what does one car do this frame". One agent per AI vehicle:
+ *
+ *   • it sits on a directed lane EDGE at arc-length `s`, or inside a CORNER
+ *     between two edges;
+ *   • at every node it PICKS A TURN, weighted, and commits to it;
+ *   • it brakes for whatever is in front of it, for the corner it is about to
+ *     take, and for a red light at the stop line;
+ *   • it never teleports and it never snaps its heading.
+ *
+ * No three.js, no module imports, no registry — it is fed the graph, an RNG and
+ * a couple of query callbacks, so it can be exercised from node.
+ */
+
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const wrapPi = (a) => {
+  let v = (a + Math.PI) % TAU;
+  if (v < 0) v += TAU;
+  return v - Math.PI;
+};
+
+/* --------------------------------------------------------------- driving -- */
+
+/** Comfortable deceleration, m/s^2. A city car, not a race car. */
+const DECEL = 3.9;
+/** How hard an agent may brake when something is genuinely in the way. */
+const DECEL_HARD = 7.5;
+const ACCEL = 3.1;
+/** Bumper-to-bumper standstill gap. */
+const GAP_MIN = 1.6;
+/** How far ahead the car-following cone looks. */
+const LOOK = 30;
+
+/**
+ * Turn weights. `straight` dominates because a city where every car turns at
+ * every corner reads as a demolition derby; `uturn` is deliberately tiny — the
+ * graph only offers one where the street ends, and there it is forced anyway.
+ *
+ * `laneChange` is a STRAIGHT-through onto a different lane index of the same
+ * street, which only exists on the two four-lane east-west streets. Weighted
+ * near zero on purpose: pick uniformly among straights and half the traffic
+ * weaves across the carriageway at every crossing.
+ */
+const TURN_W = { straight: 1.0, laneChange: 0.06, right: 0.30, left: 0.22, uturn: 0.04 };
+
+/* =================================================================== arcs == */
+
+/**
+ * The corner between two edges, as a cubic Hermite.
+ *
+ * The lane graph runs every edge node-centre to node-centre at its own lane
+ * offset, so the incoming lane ENDS and the outgoing lane BEGINS at the same
+ * point in plan but at different lateral offsets — up to 7.5 m apart. A
+ * follower that just hops edges snaps sideways by that much and rotates its
+ * heading in one frame. This is the geometry that replaces the snap.
+ *
+ *   P0  on the incoming edge, at the near face of the intersection box
+ *   P1  on the outgoing edge, at the far face
+ *   T0  the incoming edge's direction,  T1  the outgoing edge's
+ *
+ * A cubic Hermite has C'(0) = m*T0 and C'(1) = m*T1 exactly, so the heading at
+ * the two ends is EXACTLY the two edges' yaw — there is no discontinuity to
+ * hide. Between them it sweeps continuously. Arc length is tabulated once per
+ * connection so the car travels it at a real speed rather than a real d(u)/dt.
+ *
+ * Cached on the connection: the graph has 216 of them and they never move.
+ */
+const ARC = Symbol('corner-arc');
+
+/** Tangent length as a multiple of the chord, per turn kind. */
+const ARC_M = { straight: 1.0, right: 1.12, left: 1.12, uturn: 3.0 };
+const ARC_SAMPLES = 16;
+
+export function cornerArc(conn) {
+  if (conn[ARC]) return conn[ARC];
+  const inc = conn.from, out = conn.to, node = conn.node;
+
+  // The intersection box's half-extent along each edge's own travel axis. An
+  // edge with axis 'z' runs north-south, so it crosses the box's Z half.
+  const entry = Math.min(inc.axis === 'z' ? node.halfZ : node.halfX, inc.length * 0.45);
+  const exit = Math.min(out.axis === 'z' ? node.halfZ : node.halfX, out.length * 0.45);
+
+  const sIn = inc.length - entry;
+  const p0x = inc.ax + (inc.bx - inc.ax) * (sIn / inc.length);
+  const p0z = inc.az + (inc.bz - inc.az) * (sIn / inc.length);
+  const p1x = out.ax + (out.bx - out.ax) * (exit / out.length);
+  const p1z = out.az + (out.bz - out.az) * (exit / out.length);
+
+  const chord = Math.hypot(p1x - p0x, p1z - p0z);
+  const kind = conn.laneChange ? 'straight' : conn.kind;
+  // A U-turn's two endpoints are only a lane-width apart but the car has to
+  // swing right through the box to get between them, so its tangents are long
+  // enough to bulge the curve ~0.25*m past the entry face.
+  const m = kind === 'uturn' ? Math.max(chord * ARC_M.uturn, 10)
+    : Math.max(chord * (ARC_M[kind] || 1.05), 1);
+
+  const at = (u) => {
+    const u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    return {
+      x: h00 * p0x + h10 * m * inc.dir.x + h01 * p1x + h11 * m * out.dir.x,
+      z: h00 * p0z + h10 * m * inc.dir.z + h01 * p1z + h11 * m * out.dir.z,
+    };
+  };
+  const tangent = (u) => {
+    const u2 = u * u;
+    const g00 = 6 * u2 - 6 * u;
+    const g10 = 3 * u2 - 4 * u + 1;
+    const g01 = -6 * u2 + 6 * u;
+    const g11 = 3 * u2 - 2 * u;
+    return {
+      x: g00 * p0x + g10 * m * inc.dir.x + g01 * p1x + g11 * m * out.dir.x,
+      z: g00 * p0z + g10 * m * inc.dir.z + g01 * p1z + g11 * m * out.dir.z,
+    };
+  };
+
+  // Arc-length table. Without it `u` advances fastest where the curve is
+  // longest per unit u, which is a car that speeds up in the middle of a turn.
+  const us = new Float64Array(ARC_SAMPLES + 1);
+  const cum = new Float64Array(ARC_SAMPLES + 1);
+  let prev = at(0);
+  us[0] = 0; cum[0] = 0;
+  for (let i = 1; i <= ARC_SAMPLES; i++) {
+    const u = i / ARC_SAMPLES;
+    const p = at(u);
+    cum[i] = cum[i - 1] + Math.hypot(p.x - prev.x, p.z - prev.z);
+    us[i] = u;
+    prev = p;
+  }
+  const length = cum[ARC_SAMPLES];
+
+  // Speed through the corner from its own geometry: mean radius R = arc/turn,
+  // and v = sqrt(a_lat * R) at a lateral acceleration a passenger tolerates.
+  const turn = Math.abs(wrapPi(out.yaw - inc.yaw)) || (kind === 'uturn' ? Math.PI : 0);
+  const radius = turn > 0.02 ? length / turn : Infinity;
+  const A_LAT = 3.4;
+  const speed = turn > 0.02
+    ? clamp(Math.sqrt(A_LAT * radius), 2.6, Math.min(inc.speedLimit, out.speedLimit))
+    : Math.min(inc.speedLimit, out.speedLimit);
+
+  const arc = {
+    conn, inc, out, entry, exit, sIn, length, radius, turn, speed,
+    /** Arc-length -> point + heading. `d` in metres from the entry. */
+    at(d) {
+      const t = clamp(d, 0, length);
+      // Table lookup, then linear interpolation inside the bucket.
+      let i = 1;
+      while (i < ARC_SAMPLES && cum[i] < t) i++;
+      const span = cum[i] - cum[i - 1];
+      const f = span > 1e-9 ? (t - cum[i - 1]) / span : 0;
+      const u = us[i - 1] + (us[i] - us[i - 1]) * f;
+      const p = at(u);
+      const g = tangent(u);
+      return { x: p.x, z: p.z, yaw: Math.atan2(g.x, g.z), u };
+    },
+  };
+  conn[ARC] = arc;
+  return arc;
+}
+
+/* ================================================================ agents == */
+
+/**
+ * One AI driver.
+ *
+ * `v` is the vehicle record (needs `.spec.len`); everything else is this
+ * module's. The agent owns `v.x/v.z/v.yaw/v.speed/v.steer` from here on.
+ */
+export class Driver {
+  constructor(graph, v, edge, s, opts = {}) {
+    this.g = graph;
+    this.v = v;
+    this.edge = edge;
+    this.s = s;
+    /** 'edge' | 'corner' */
+    this.phase = 'edge';
+    this.conn = null;         // the corner being traversed
+    this.arc = null;
+    this.arcS = 0;
+    this.next = null;         // the connection chosen for the END of this edge
+    this.speed = opts.speed != null ? opts.speed : 0;
+    /** Per-driver multiplier on the posted limit — a street of identical
+     *  speeds reads as a conveyor belt, not as traffic. */
+    this.limitScale = opts.limitScale != null ? opts.limitScale : 1;
+    /** Lateral offset inside the lane, metres, +ve to the right. */
+    this.jitter = opts.jitter || 0;
+    this.half = (v.spec ? v.spec.len : 4.4) * 0.5;
+    this.wheelbase = opts.wheelbase || (v.spec ? v.spec.len * 0.58 : 2.6);
+    this.route = null;
+    this.held = 0;            // seconds stopped at a hold point
+    this.turns = 0;           // how many corners it has taken
+    this.travelled = 0;
+    this.log = null;
+    this.pickNext();
+  }
+
+  get cruise() { return this.edge.speedLimit * this.limitScale; }
+
+  /** Weighted random choice of the exit to take at the end of the current edge. */
+  pickNext() {
+    const e = this.edge;
+    if (!e.exits.length) { this.next = null; return; }
+    // A route, if one was planted, wins outright.
+    if (this.route && this.route.length) {
+      while (this.route.length && this.route[0] === e) this.route.shift();
+      const want = this.route[0];
+      const c = want && e.exits.find((x) => x.to === want);
+      if (c) { this.next = c; return; }
+      this.route = null;
+    }
+    let total = 0;
+    for (const c of e.exits) total += c.laneChange ? TURN_W.laneChange : (TURN_W[c.kind] || 0.1);
+    let r = this.rand() * total;
+    for (const c of e.exits) {
+      r -= c.laneChange ? TURN_W.laneChange : (TURN_W[c.kind] || 0.1);
+      if (r <= 0) { this.next = c; return; }
+    }
+    this.next = e.exits[e.exits.length - 1];
+  }
+
+  rand() { return this._rng ? this._rng() : Math.random(); }
+
+  /** Where the front bumper must stop to hold at this edge's stop line. */
+  get stopS() { return this.edge.stopLine.to - this.half; }
+
+  /** The node this agent is approaching (null while inside a corner). */
+  get nodeAhead() { return this.phase === 'edge' ? this.edge.to : null; }
+
+  /** World pose right now, without advancing. */
+  pose() {
+    if (this.phase === 'corner') {
+      const p = this.arc.at(this.arcS);
+      return this.offsetPose(p.x, p.z, p.yaw);
+    }
+    const e = this.edge;
+    const t = e.length > 0 ? clamp(this.s, 0, e.length) / e.length : 0;
+    return this.offsetPose(e.ax + (e.bx - e.ax) * t, e.az + (e.bz - e.az) * t, e.yaw);
+  }
+
+  /** Apply the in-lane lateral jitter, in the pose's own frame. */
+  offsetPose(x, z, yaw) {
+    if (!this.jitter) return { x, z, yaw };
+    // Right of forward (sin, cos) is (cos, -sin).
+    return { x: x + Math.cos(yaw) * this.jitter, z: z - Math.sin(yaw) * this.jitter, yaw };
+  }
+}
+
+/* ============================================================= the system = */
+
+/**
+ * The traffic system: every agent, stepped together so they can see each other.
+ *
+ * `opts.sensor(agent, x, z, yaw)` — optional, returns extra metres-to-obstacle
+ * (peds, the player, anything the collision world knows about). `opts.signals`
+ * — optional, `.colorFor(node, axis)`.
+ */
+export function createTraffic(graph, opts = {}) {
+  const agents = [];
+  const rng = opts.rng || Math.random;
+  const signals = opts.signals || null;
+
+  /* Node-box occupancy, rebuilt once a frame. A car may not commit to a corner
+   * while somebody is moving through the box — that is the rule that stops an
+   * AI car T-boning the hero, who obeys no signal at all. */
+  const busy = new Map();               // node -> true
+  const xs = [...new Set(graph.nodes.map((n) => n.x))].sort((a, b) => a - b);
+  const zs = [...new Set(graph.nodes.map((n) => n.z))].sort((a, b) => a - b);
+  const nearestIn = (list, v) => {
+    let best = list[0], bd = Infinity;
+    for (const c of list) { const d = Math.abs(c - v); if (d < bd) { bd = d; best = c; } }
+    return best;
+  };
+  const nodeAtXZ = new Map();
+  for (const n of graph.nodes) nodeAtXZ.set(`${n.x},${n.z}`, n);
+
+  /** The node whose box (x,z) is inside, or null. */
+  function boxAt(x, z, pad = 0) {
+    const n = nodeAtXZ.get(`${nearestIn(xs, x)},${nearestIn(zs, z)}`);
+    if (!n) return null;
+    if (Math.abs(x - n.x) > n.halfX + pad || Math.abs(z - n.z) > n.halfZ + pad) return null;
+    return n;
+  }
+
+  /* ---- car following ---------------------------------------------------- */
+
+  /**
+   * Metres to the nearest thing in front, in a narrow forward cone.
+   *
+   * A cone rather than "the next agent on my edge" because the interesting
+   * cases are exactly the ones an edge-local query misses: the car queued on
+   * the edge AHEAD of mine, the car halfway through the corner I am entering,
+   * the hero parked across my lane, the car on the far side of a turn.
+   */
+  function coneGap(a, pose, others) {
+    const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+    const corner = a.phase === 'corner';
+    const reach = corner ? 14 : LOOK;
+    const halfW = corner ? 1.15 : 1.45;
+    let best = Infinity;
+    for (let i = 0; i < others.length; i++) {
+      const o = others[i];
+      if (o === a.v) continue;
+      const dx = o.x - pose.x, dz = o.z - pose.z;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const fwd = dx * sy + dz * cy;
+      if (fwd <= 0) continue;
+      const lat = dx * cy - dz * sy;
+      // The cone widens a little with distance so a car already leaning into
+      // its corner is still seen, but not so much that it brakes for parked
+      // rows 3 m off the lane.
+      if (Math.abs(lat) > halfW + fwd * 0.055) continue;
+      const gap = fwd - a.half - (o.spec ? o.spec.len * 0.5 : 2.2);
+      if (gap < best) best = gap;
+    }
+    return best;
+  }
+
+  /** Speed you may be doing now to be down to `vEnd` in `dist` metres. */
+  const approach = (dist, vEnd, decel) => (dist <= 0 ? vEnd
+    : Math.sqrt(Math.max(0, vEnd * vEnd + 2 * decel * dist)));
+
+  /* ---- the frame -------------------------------------------------------- */
+
+  const stats = { steps: 0, turnsTaken: 0, kinds: { straight: 0, left: 0, right: 0, uturn: 0 }, held: 0 };
+
+  /**
+   * One frame. `others` is every solid vehicle in the world (agents' vehicles,
+   * the hero, the parked rows) — the cone reads it directly.
+   */
+  function step(dt, others, extra = {}) {
+    if (!(dt > 0)) return;
+    stats.steps++;
+
+    // 1. rebuild box occupancy: anything MOVING inside an intersection, plus
+    //    the hero wherever it is (a player sitting in the box is a hazard).
+    busy.clear();
+    for (const a of agents) {
+      if (a.phase !== 'corner' && a.speed < 0.4) continue;
+      const p = a.v;
+      const n = a.phase === 'corner' ? a.conn.node : boxAt(p.x, p.z, 1.0);
+      if (n) busy.set(n, true);
+    }
+    const hero = extra.hero;
+    if (hero) {
+      const n = boxAt(hero.x, hero.z, 3.5);
+      if (n) busy.set(n, true);
+      // and the box it is about to enter, if it is moving at it
+      if (Math.abs(hero.speed || 0) > 1.0) {
+        const ahead = 1.6 * Math.abs(hero.speed);
+        const dirS = Math.sign(hero.speed) || 1;
+        const n2 = boxAt(hero.x + Math.sin(hero.yaw) * ahead * dirS,
+          hero.z + Math.cos(hero.yaw) * ahead * dirS, 2.0);
+        if (n2) busy.set(n2, true);
+      }
+    }
+
+    // 2. step every agent.
+    for (const a of agents) stepAgent(a, dt, others, extra);
+  }
+
+  function stepAgent(a, dt, others, extra) {
+    const pose0 = a.pose();
+    const yaw0 = pose0.yaw;
+
+    /* ---- how fast may I be going? -------------------------------------- */
+    let target = a.phase === 'corner' ? a.arc.speed : a.cruise;
+    let hardStop = Infinity;            // metres to a point I must not pass
+
+    // (a) whatever is in front
+    let gap = coneGap(a, pose0, others);
+    if (extra.sensor) {
+      const s = extra.sensor(a, pose0);
+      if (s < gap) gap = s;
+    }
+    if (gap < Infinity) {
+      target = Math.min(target, approach(gap - GAP_MIN, 0, DECEL_HARD));
+      if (gap < GAP_MIN) hardStop = 0;
+    }
+
+    // (b) the corner I am about to take
+    if (a.phase === 'edge' && a.next) {
+      const arc = cornerArc(a.next);
+      const d = arc.sIn - a.s;
+      if (d < 60) target = Math.min(target, approach(d, arc.speed, DECEL));
+    }
+
+    // (c) a red light, or a box I may not enter yet
+    if (a.phase === 'edge' && a.next) {
+      const hold = mustHold(a, extra);
+      if (hold) {
+        const d = a.stopS - a.s;
+        target = Math.min(target, approach(d, 0, DECEL_HARD));
+        hardStop = Math.min(hardStop, Math.max(0, d));
+      }
+    }
+
+    /* ---- integrate ------------------------------------------------------ */
+    target = Math.max(0, target);
+    const dv = target - a.speed;
+    a.speed += clamp(dv, -DECEL_HARD * dt, ACCEL * dt);
+    if (a.speed < 0.02) a.speed = 0;
+    let d = a.speed * dt;
+    if (d > hardStop) { d = Math.max(0, hardStop); a.speed = 0; }
+    if (a.speed === 0) { a.held += dt; stats.held++; } else a.held = 0;
+
+    /* ---- advance -------------------------------------------------------- */
+    let guard = 6;
+    while (d > 1e-6 && guard-- > 0) {
+      if (a.phase === 'corner') {
+        const left = a.arc.length - a.arcS;
+        if (d < left) { a.arcS += d; d = 0; break; }
+        d -= left;
+        // Land on the outgoing edge exactly where the arc ended.
+        a.edge = a.conn.to;
+        a.s = a.arc.exit;
+        a.phase = 'edge';
+        a.conn = null; a.arc = null; a.arcS = 0;
+        a.pickNext();
+      } else {
+        const arc = a.next ? cornerArc(a.next) : null;
+        const stop = arc ? arc.sIn : a.edge.length;
+        if (a.s + d < stop) { a.s += d; d = 0; break; }
+        d -= stop - a.s;
+        if (!arc) { a.s = a.edge.length; a.speed = 0; d = 0; break; }
+        a.travelled += a.edge.length;
+        a.conn = a.next;
+        a.arc = arc;
+        a.arcS = 0;
+        a.phase = 'corner';
+        a.turns++;
+        stats.turnsTaken++;
+        stats.kinds[a.conn.kind] = (stats.kinds[a.conn.kind] || 0) + 1;
+        if (a.log) a.log.push({ kind: a.conn.kind, node: a.conn.node.id, to: a.conn.to.id });
+      }
+    }
+
+    /* ---- write the pose ------------------------------------------------- */
+    const p = a.pose();
+    const v = a.v;
+    v.speed = a.speed;
+    // Steering angle from the yaw rate the car actually turned at, so the front
+    // wheels point where the body is going instead of guessing from the plan.
+    const rate = wrapPi(p.yaw - yaw0) / dt;
+    const want = clamp(Math.atan2(rate * a.wheelbase, Math.max(a.speed, 2.0)), -0.62, 0.62);
+    v.steer = (v.steer || 0) + (want - (v.steer || 0)) * Math.min(1, 12 * dt);
+    a.pos = p;
+  }
+
+  /**
+   * Should this agent hold at the stop line?
+   *
+   * Three reasons, in the order they matter:
+   *   RED / AMBER      the signal at the node ahead
+   *   BOX OCCUPIED     somebody is moving through it, or the hero is in or
+   *                    bearing down on it. The hero obeys no signal, so this
+   *                    is the only thing standing between an AI car and a
+   *                    T-bone at the crossing the player spawns next to.
+   *   DON'T BLOCK      no room on the far side to clear the box into
+   */
+  function mustHold(a, extra) {
+    const e = a.edge;
+    const d = a.stopS - a.s;
+    if (d < -1.0) return false;                  // already past the line: committed
+    const node = e.to;
+
+    if (signals) {
+      const col = signals.colorFor(node, e.axis);
+      if (col === 'red') return true;
+      if (col === 'amber') {
+        // Go if stopping would take more than a firm brake, hold otherwise.
+        const need = (a.speed * a.speed) / (2 * DECEL_HARD);
+        if (d > need + 0.5) return true;
+      }
+    }
+
+    // Never enter an occupied box. Time-limited: a car stalled IN the box would
+    // otherwise hold the approach for ever, and the cone already stops us
+    // driving into a stationary obstacle.
+    if (busy.get(node) && a.held < 7) return true;
+
+    return false;
+  }
+
+  /* ---- construction ----------------------------------------------------- */
+
+  /** Seat a vehicle on the lane nearest (x, z) and start driving it. */
+  function add(v, x, z, o = {}) {
+    const near = graph.nearestEdge(x, z, o.filter);
+    if (!near) return null;
+    const a = new Driver(graph, v, near.edge, near.s, o);
+    a._rng = o.rng || rng;
+    // Do not start life standing in an intersection: back the agent out to the
+    // stop line of the edge it is on.
+    const arc = a.next ? cornerArc(a.next) : null;
+    if (arc && a.s > arc.sIn - a.half) a.s = Math.max(0, arc.sIn - a.half - 1.0);
+    agents.push(a);
+    return a;
+  }
+
+  return {
+    agents, add, step, stats,
+    boxAt,
+    /** Is a node's box occupied this frame? */
+    isBusy: (n) => !!busy.get(n),
+    cornerArc,
+  };
+}
+
+export default createTraffic;
