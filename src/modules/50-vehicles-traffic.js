@@ -1149,9 +1149,22 @@ function makeChaseRig(ctx) {
 
   function engage() {
     rig.engaged = true;
-    // This rig drives the car itself when 70-gameplay is not present or has not
-    // claimed it yet, so it is a seat like any other.
-    S.seated = true;
+    /* THIS RIG IS ONLY A SEAT WHILE IT STILL OWNS THE CAR.
+     *
+     * It drives the car itself when 70-gameplay is absent or has not claimed the
+     * wheel yet, so engaging is a seat like any other — but `disabled` is set by
+     * releaseChaseRig() the moment gameplay takes over, and from then on this
+     * function must not claim anything.
+     *
+     * Unguarded it is a live deadlock, not a tidiness point. The keydown
+     * listener below is on `window` and never comes off; takeWheel() clears
+     * `engaged` when the player switches cars; so a player who takes a second
+     * car, gets out, and presses W ON FOOT re-enters here and sets seated on an
+     * ABANDONED car. tickTraffic would then hand that car to traffic.js as the
+     * hero for the rest of the session, and a hero claims the junction box it
+     * sits in for ever — commit a18c03b's wrecks, three key presses from the
+     * pavement. */
+    if (!rig.disabled) S.seated = true;
     const hero = S.hero;
     if (!hero) return;
     // Freeze the *current* camera relationship so engaging cannot snap: whatever
@@ -1251,7 +1264,7 @@ function takeWheel(v) {
   // alone, taking a second car swings the camera by the difference between the
   // two. 70-gameplay reseeds its own chase cam in seatPlayer(); this is the
   // same reset for the preset-owned rig.
-  if (S.rig && S.rig.engaged && prev !== v) S.rig.engaged = false;
+  if (S.rig && S.rig.engaged && !S.rig.disabled && prev !== v) S.rig.engaged = false;
   console.log(`${TAG} took the wheel of ${v.key}${evicted ? ' (EVICTED its driver)' : ' (parked)'} `
     + `at ${v.x.toFixed(1)}, ${v.z.toFixed(1)} — speed ${v.speed.toFixed(1)} m/s`);
   return { v, evicted };

@@ -2053,6 +2053,29 @@ const WARP_TO_CAR = (i) => {
 
 const carDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
+/**
+ * Hold a throttle key and report the PEAK speed reached and the ground covered.
+ *
+ * `hold()` followed by one reading answers "how fast is it going now", which for
+ * a car that drove into the bumper in front of it is zero — a true answer to the
+ * wrong question. This samples while the key is down.
+ */
+async function driveProbe(page, key, ms, i) {
+  const from = await page.evaluate(CAR_STATE, i);
+  await page.keyboard.down(key);
+  let peak = 0;
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    await page.waitForTimeout(90);
+    const s = await page.evaluate(() => Math.abs(window.__MIRAGE.registry.get('vehicles').heroSpeed()));
+    if (s > peak) peak = s;
+  }
+  await page.keyboard.up(key);
+  await page.waitForTimeout(120);
+  const to = await page.evaluate(CAR_STATE, i);
+  return { peak, moved: carDist(to, from), to };
+}
+
 async function possessionSuite(page, check) {
   const c0 = await page.evaluate(CAR_CENSUS);
   check('vehicles publishes a possession API, and gameplay publishes heat',
@@ -2096,14 +2119,26 @@ async function possessionSuite(page, check) {
     inParked.heat === 0, `heat=${inParked.heat} reasons=[${inParked.heatReasons.join(',')}]`);
   if (inParked.mode !== 'car') return;
 
+  /* PEAK speed while the key is down, not the speed left at the end of it.
+     A kerbside car is parked nose-to-tail, so W into the bumper of the car in
+     front is a legitimate 1.3 m and a dead stop — measured on dusk, where the
+     end-of-hold reading was 0.0 m/s after the car had genuinely driven. What is
+     being asserted is that the throttle reached THIS car, so the sample has to
+     be taken while the throttle is down. Reverse is tried too: parked in, you
+     back out, which is also driving. */
   const beforeDrive = { x: inParked.x, z: inParked.z };
-  await hold(page, 'w', 900);
+  const fwd = await driveProbe(page, 'w', 900, parked.i);
+  const rev = fwd.moved > 1.2 ? null : await driveProbe(page, 's', 900, parked.i);
+  const best = rev && rev.peak > fwd.peak ? rev : fwd;
   const drove = await page.evaluate(CAR_STATE, parked.i);
   check('W drives the car that was picked up, and the accessors follow it',
-    carDist(drove, beforeDrive) > 1.5 && Math.abs(drove.heroSpeed) > 1
+    best.peak > 1.5 && (fwd.moved + (rev ? rev.moved : 0)) > 1.0
     && drove.heroIndex === parked.i,
-    `${carDist(drove, beforeDrive).toFixed(2)} m in 900 ms at `
-    + `${drove.heroSpeed.toFixed(1)} m/s; heroSpeed()/heroYaw() resolve to index ${drove.heroIndex}`);
+    `${fwd.moved.toFixed(2)} m forward peaking at ${fwd.peak.toFixed(1)} m/s`
+    + (rev ? `, then ${rev.moved.toFixed(2)} m in reverse peaking at ${rev.peak.toFixed(1)} m/s `
+      + '(kerbside cars park nose-to-tail)' : '')
+    + `; heroSpeed()/heroYaw() resolve to index ${drove.heroIndex}, `
+    + `net ${carDist(drove, beforeDrive).toFixed(2)} m from where it was parked`);
 
   /* ---- 2. leave it: it stays put, it stays solid ------------------------- */
   await page.keyboard.press('e');
@@ -2323,9 +2358,82 @@ async function possessionSuite(page, check) {
     `${heat.start} held at ${heat.inGrace} after 1 s (grace ${heat.grace} s), `
     + `then fell to ${heat.after.toFixed(2)} by 41 s`);
 
+  /* ---- 7. put the city back -------------------------------------------
+     THIS IS NOT TIDYING, IT IS THE COST OF THE SUITE.
+     Four cars have been taken and dropped, three of them somewhere they were
+     never parked, and one of those is 14 m of the northbound hero lane with the
+     rammer stopped nose-to-tail behind it. navigationSuite runs next and drops
+     ITS obstacle on (3.375, -1.05) — the same coordinate — so without this the
+     lane carries a four-car interpenetrating pile-up, which is a road closure
+     and not an obstacle. Measured: bare-url's "no vehicle spends its life in one
+     place" went to 84.4 s against a 75 s bound with the pile in place, and it is
+     the a18c03b failure the module change guards against, manufactured by the
+     test rather than by the game.
+
+     Three of the four go back to the exact kerb slots the census found them in.
+     The boosted one cannot — it was mid-lane and moving when it was taken — so
+     it is left as `vehicles.hero`, which makes it precisely the one stalled car
+     navigationSuite means to place. One obstacle, where that suite wants it. */
+  await page.evaluate((rows) => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    for (const r of rows) {
+      v.takeWheel(v.all[r.i]);
+      v.place(r.x, r.z, r.yaw);
+      v.releaseWheel();
+    }
+  }, [second, rammer, parked].filter(Boolean).map((c) => ({ i: c.i, x: c.x, z: c.z, yaw: c.yaw })));
+  // Last, so vehicles.hero is the boosted car when navigationSuite places it.
+  await page.evaluate((i) => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    v.takeWheel(v.all[i]);
+    v.releaseWheel();
+  }, target.i);
+
+  const restored = await page.evaluate(([a, b]) => {
+    const v = window.__MIRAGE.registry.get('vehicles');
+    const d = (i, x, z) => Math.hypot(v.all[i].x - x, v.all[i].z - z);
+    return { parked: d(a.i, a.x, a.z), rammer: b ? d(b.i, b.x, b.z) : 0, hero: v.all.indexOf(v.hero) };
+  }, [{ i: parked.i, x: parked.x, z: parked.z }, rammer ? { i: rammer.i, x: rammer.x, z: rammer.z } : null]);
+  check('the suite puts the cars it moved back in their kerb slots',
+    restored.parked < 0.1 && restored.rammer < 0.1 && restored.hero === target.i,
+    `parked car ${restored.parked.toFixed(3)} m off its slot, rammer `
+    + `${restored.rammer.toFixed(3)} m off its own; the boosted car (index ${restored.hero}) `
+    + 'is left as vehicles.hero for navigationSuite to place');
+
   /* Get out, so whatever runs after this starts on foot like it always did. */
   const end = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
   if (end === 'car') { await page.keyboard.press('e'); await page.waitForTimeout(200); }
+
+  /* ---- 8. an abandoned car must not still be flagged as occupied --------
+     THE TRAP THE POSSESSION CHANGE SET FOR ITSELF, and the reason this check is
+     the last thing in the suite rather than part of the heat block.
+
+     50-vehicles' own chase rig keeps a keydown listener on `window` for the
+     whole session, and it engages on the first movement key it sees. Possession
+     clears `engaged` when the player switches cars, so W pressed ON FOOT after
+     a second possession re-enters that engage path. If it claims a seat there,
+     `vehicles.seated` is true while the player is standing on the pavement,
+     tickTraffic hands the abandoned car to traffic.js as the hero for the rest
+     of the session, and a hero claims the junction box it sits in permanently —
+     the a18c03b road closure, reachable from the pavement in three key presses.
+     Only chase-day builds that rig, which is why the check presses a real
+     movement key on foot rather than reading a flag. */
+  await page.keyboard.down('w');
+  await page.waitForTimeout(200);
+  await page.keyboard.up('w');
+  await page.waitForTimeout(120);
+  const onFoot = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    return {
+      seated: !!M.registry.get('vehicles').seated,
+      mode: M.registry.get('gameplay').mode,
+      driving: !!M.registry.get('gameplay').vehicle,
+    };
+  });
+  check('walking after abandoning a car leaves nothing flagged as occupied',
+    onFoot.seated === false && onFoot.mode === 'foot' && !onFoot.driving,
+    `W pressed on foot after three possessions: vehicles.seated=${onFoot.seated}, `
+    + `mode=${onFoot.mode}, gameplay.vehicle=${onFoot.driving ? 'set' : 'null'}`);
 }
 
 /* ------------------------------------------------------------------- suite -- */
