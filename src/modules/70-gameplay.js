@@ -11,8 +11,18 @@
  * So before this file the game was two disjoint demos selected by URL: in
  * onfoot-day you could walk but never drive, in chase-day you could drive but
  * there was no character in the world at all. This module makes it one game —
- * walk up to the hero car, press E, drive it, press E again and get out —
- * in every preset, with one control scheme.
+ * walk up to a car, press E, drive it, press E again and get out — in every
+ * preset, with one control scheme.
+ *
+ * ANY CAR (added this round)
+ *   Until now "a car" meant one designated vehicle: toggleSeat measured your
+ *   distance to `vehicles.hero` and refused otherwise, so 122 of the city's 123
+ *   cars were scenery. Possession is now a role 50-vehicles hands out —
+ *   `vehicles.takeWheel(v)` / `releaseWheel()` — and E takes the NEAREST
+ *   drivable car, parked or moving. Taking one that is being driven evicts its
+ *   AI driver off the lane graph and raises the wanted level; taking a parked
+ *   one is free. Every hero* accessor resolves to whatever you are in, so none
+ *   of the driving code below had to change.
  *
  * CONTROLS
  *   W A S D / arrows   walk, or throttle + steer when seated
@@ -107,6 +117,9 @@ const S = {
 
   /* ---- camera boom ---- */
   boom: { k: 1, focus: null, pulled: 0, frames: 0, worst: 1, hidBody: false },
+
+  /* ---- wanted level — see the heat section ---- */
+  heat: { level: 0, sinceRaise: 0, clock: 0, reasons: [] },
 };
 
 /* Body radii. The character is ~0.45 m across the shoulders, so 0.34 leaves the
@@ -130,6 +143,11 @@ const CAM_DIST = 8.9;
 const CAM_HEIGHT = 2.72;
 const LOOK_HEIGHT = 1.05;
 const LOOK_AHEAD = 6.0;
+/* How far from a car's CENTRE you may be and still get in. It was a test
+   against one designated car; it is now the radius of a nearest-car search, so
+   it has to be read as a reach: 6 m clears a 5.2 m van's own half-length plus a
+   door's width, and is short enough that standing on the pavement between two
+   parked rows still resolves to the one you are next to. */
 const ENTER_RANGE = 6.0;
 
 const WALK = 1.65;
@@ -311,7 +329,14 @@ function engage(ctx) {
     const g = S.player && S.player.position;
     if (g) S.foot.yaw = Math.atan2(ctx.camera.position.x - g.x, ctx.camera.position.z - g.z);
   }
-  if (S.mode === 'car') takeWheel(ctx);
+  if (S.mode === 'car') {
+    // The chase preset starts you already at the wheel, so first input is a
+    // possession event like any other — it just happens to be of the car the
+    // preset framed. Routing it through the same call keeps `vehicles.seated`
+    // honest and means there is exactly one path into the driver's seat.
+    if (S.vehicles && S.vehicles.takeWheel) S.vehicles.takeWheel(S.vehicles.hero);
+    seatPlayer(ctx);
+  }
   console.log(`${TAG} engaged in ${S.mode} mode`);
 }
 
@@ -319,7 +344,15 @@ function engage(ctx) {
 
 function heroPos() { return S.vehicles.hero.group.position; }
 
-function takeWheel(ctx) {
+/**
+ * Switch this module into car mode.
+ *
+ * NOT the same thing as `vehicles.takeWheel(v)`, which is possession — which
+ * car. This is the mode switch: camera, body, swept-test state. Possession
+ * happens first and this follows it, because every reset below reads the car
+ * that is now `vehicles.hero`.
+ */
+function seatPlayer(ctx) {
   S.mode = 'car';
   // Start the chase cam from exactly where the camera is now and let it glide in;
   // snapping to the canonical offset on the frame you press E reads as a cut.
@@ -358,26 +391,65 @@ function setPlayerVisible(v) {
   if (actor.contacts) for (const c of actor.contacts) c.mesh.visible = v;
 }
 
+/**
+ * E — get into the NEAREST car, or get out of the one you are in.
+ *
+ * This used to measure your distance to one blessed vehicle and refuse
+ * otherwise, which is why there was exactly one drivable car in a city of 123.
+ * The search is over every vehicle the world holds; `drivableNear` owns what
+ * counts as a car (a burnt-out shell on flat tyres does not) and this owns what
+ * happens when you take one.
+ *
+ * A car with somebody in it is still the nearest car if it is the nearest car —
+ * you do not have to walk past a moving vehicle to reach a parked one. Boosting
+ * it costs you: the eviction flag comes straight back from `takeWheel` and is
+ * the only thing that raises heat.
+ */
 function toggleSeat(ctx) {
   if (!S.vehicles || !S.player) return;
   if (S.mode === 'car') { leaveVehicle(ctx); return; }
 
   const p = S.player.position;
-  const h = heroPos();
-  const d = Math.hypot(p.x - h.x, p.z - h.z);
-  if (d > ENTER_RANGE) {
-    console.log(`${TAG} nothing to get into — hero car is ${d.toFixed(1)} m away`);
+  const near = S.vehicles.drivableNear
+    ? S.vehicles.drivableNear(p.x, p.z, ENTER_RANGE)
+    : [];
+  if (!near.length) {
+    // Say how far the closest one was, the way it always has — "nothing here"
+    // with no number is indistinguishable from a broken key.
+    const all = S.vehicles.drivableNear ? S.vehicles.drivableNear(p.x, p.z, 1e9) : [];
+    const d = all.length ? all[0].d : Infinity;
+    console.log(`${TAG} nothing to get into — nearest car is ${d.toFixed(1)} m away`);
     return;
   }
-  takeWheel(ctx);
-  console.log(`${TAG} entered the hero car`);
+
+  const pick = near[0];
+  const got = S.vehicles.takeWheel(pick.v);
+  if (!got) { console.log(`${TAG} ${pick.v.key} at ${pick.d.toFixed(1)} m cannot be driven`); return; }
+  seatPlayer(ctx);
+
+  if (got.evicted) {
+    // Boosting an OCCUPIED car is the crime. Taking a parked one is free — this
+    // is the whole of the distinction phase 4's police will act on.
+    heatRaise('boost-occupied', 1, `boosted a moving ${pick.v.key} at ${Math.abs(pick.speed).toFixed(1)} m/s`);
+  }
+  console.log(`${TAG} entered ${pick.v.key} at ${pick.d.toFixed(1)} m `
+    + `(${got.evicted ? 'OCCUPIED — driver evicted, wanted level up' : 'parked — free'})`);
 }
 
 function leaveVehicle(ctx) {
   S.mode = 'foot';
+  // Read the pose BEFORE releasing: releaseWheel zeroes the car's speed, and
+  // the driver's door is measured off the car you are still notionally in.
   const yaw = S.vehicles.heroYaw();
   const h = heroPos();
   const size = S.vehicles.heroSize();
+  /* Hand possession back. The car keeps its pose and its box in the collision
+     world — syncDynamic below adds every entry of `vehicles.all` as a solid, so
+     an abandoned car is an obstacle for free — and it does NOT get an AI driver
+     back, which would drive it out from under the player who just parked it.
+     `vehicles.hero` deliberately still points at it for this frame so the
+     camera hand-off below is continuous. */
+  if (S.vehicles.releaseWheel) S.vehicles.releaseWheel();
   // Driver's side. Forward is (sin yaw, 0, cos yaw), so left is (cos, 0, -sin).
   const off = size.wid * 0.5 + 0.75;
   const x = h.x + Math.cos(yaw) * off;
@@ -410,6 +482,64 @@ function leaveVehicle(ctx) {
     S.foot.yaw = yaw + Math.PI;
   }
   console.log(`${TAG} stepped out at ${x.toFixed(1)}, ${z.toFixed(1)}`);
+}
+
+/* ------------------------------------------------------------------ heat -- */
+
+/**
+ * The wanted level — A SIGNAL, NOT A BEHAVIOUR.
+ *
+ * There is no police in this phase and this module starts none. What it does is
+ * make the one distinction the design turns on — "boosting an OCCUPIED car
+ * raises the wanted level, taking a PARKED car is free" — a real, readable
+ * number on the frame it happens, so phase 4 wires pursuit to an existing
+ * signal instead of retrofitting the signal and the pursuit at once.
+ *
+ * It is deliberately the shape a police module wants to consume:
+ *   level    0 .. HEAT_MAX, fractional. 0 is clean.
+ *   raise()  additive, with a reason string, capped.
+ *   decay()  time-based, and only after a grace window — heat that starts
+ *            falling the instant it is raised can never be acted on, and a
+ *            pursuit that has just begun must not be cancelled by its own
+ *            first frame.
+ *   reasons  the log, newest last. What raised it, when, and by how much.
+ *
+ * WHY IT LIVES HERE. It is a seam, like collision: the crime is committed by
+ * an input this module owns (E), against a vehicle 50-vehicles owns, and it
+ * will be acted on by a module that does not exist yet. Nobody else can see all
+ * three. It follows the same dormancy rule as everything else in this file —
+ * `decay` is only stepped from the gated update, so a screenshot run never
+ * moves it.
+ */
+const HEAT_MAX = 5;
+/** Seconds after the last offence before heat starts falling. */
+const HEAT_GRACE = 8;
+/** Stars per second once it does. ~27 s to shed one star. */
+const HEAT_DECAY = 0.037;
+
+function heatRaise(reason, amount = 1, note = '') {
+  const h = S.heat;
+  const was = h.level;
+  h.level = Math.min(HEAT_MAX, h.level + Math.max(0, amount));
+  h.sinceRaise = 0;
+  h.reasons.push({ reason, amount, note, at: +h.clock.toFixed(2), level: +h.level.toFixed(2) });
+  // The log is a diagnostic, not a ledger — a long run must not grow it forever.
+  if (h.reasons.length > 64) h.reasons.shift();
+  if (Math.floor(h.level) > Math.floor(was)) {
+    console.log(`${TAG} WANTED ${Math.floor(h.level)} — ${reason}${note ? `: ${note}` : ''}`);
+  }
+  return h.level;
+}
+
+function heatDecay(dt) {
+  const h = S.heat;
+  const d = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+  h.clock += d;
+  if (h.level <= 0) return 0;
+  h.sinceRaise += d;
+  if (h.sinceRaise < HEAT_GRACE) return h.level;
+  h.level = Math.max(0, h.level - HEAT_DECAY * d);
+  return h.level;
 }
 
 /* -------------------------------------------------------------- collision -- */
@@ -1266,6 +1396,31 @@ export function install(ctx) {
     },
   });
 
+  /* The wanted level. Stubbed on purpose — see the heat section: it is the
+     signal, correctly raised, with no police behaviour behind it yet. */
+  ctx.registry.set('heat', {
+    /** 0 .. 5, fractional. 0 is clean. */
+    get level() { return +S.heat.level.toFixed(3); },
+    /** Whole stars, which is what a HUD and a pursuit threshold actually read. */
+    get stars() { return Math.floor(S.heat.level); },
+    /** Seconds since the last offence. Pursuit wants this; so does decay. */
+    get sinceRaise() { return +S.heat.sinceRaise.toFixed(2); },
+    /** What raised it, newest last: { reason, amount, note, at, level }. */
+    get reasons() { return S.heat.reasons.slice(); },
+    /** Add to the level with a reason. Returns the new level. */
+    raise(reason, amount = 1, note = '') { return heatRaise(reason || 'unknown', amount, note); },
+    /** Step the cool-down. Called from update(); exposed so a test can hurry it. */
+    decay(dt) { return heatDecay(dt); },
+    /** Wipe it — a bust is served, a run is restarted. */
+    clear(why = 'cleared') {
+      S.heat.level = 0; S.heat.sinceRaise = 0;
+      S.heat.reasons.push({ reason: why, amount: 0, note: '', at: +S.heat.clock.toFixed(2), level: 0 });
+      return 0;
+    },
+    max: HEAT_MAX,
+    grace: HEAT_GRACE,
+  });
+
   // Read-only view of the control state. tools/playtest.mjs asserts against it,
   // which is the only way the "you can actually play it" claim is checkable —
   // a screenshot harness sends no input and can never prove movement.
@@ -1273,6 +1428,8 @@ export function install(ctx) {
     get mode() { return S.mode; },
     get active() { return S.active; },
     get ownFoot() { return S.ownFoot; },
+    /** The vehicle being driven right now, or null on foot. Any car can be it. */
+    get vehicle() { return S.mode === 'car' && S.vehicles ? S.vehicles.hero : null; },
     get keys() { return [...S.keys]; },
     /**
      * Point the character at a heading, whichever of the two foot rigs is live
@@ -1334,6 +1491,10 @@ export function update(ctx, dt) {
   if (!S.ready || !S.active) return;
   if (!S.player || !S.vehicles) return;
   const d = Math.min(dt, 0.05);
+
+  // Behind the dormancy gate with everything else, so a screenshot run never
+  // moves the wanted level.
+  heatDecay(d);
 
   // Built on the first live frame, never during a screenshot run.
   if (S.enabled) { buildWorld(); if (S.world) { S.world.beginFrame(); syncDynamic(); } }
