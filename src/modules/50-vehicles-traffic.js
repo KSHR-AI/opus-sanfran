@@ -26,6 +26,8 @@ import * as THREE from 'three';
 import { ARCHETYPES, bodyGeometry, wheelGeometries } from '../lib/50-vehicles-traffic/carbody.js';
 import { FireColumn } from '../lib/50-vehicles-traffic/vfx.js';
 import { buildLaneGraph } from '../lib/50-vehicles-traffic/lanegraph.js';
+import { createTraffic } from '../lib/50-vehicles-traffic/traffic.js';
+import { buildSignals } from '../lib/50-vehicles-traffic/signals.js';
 import {
   rimTexture, plateTexture, smokeTexture, flameTexture,
   contactShadowTexture, glowTexture, scorchTexture, signTexture,
@@ -43,10 +45,11 @@ const S = {
   lightsOn: false,
   night: false,
   vehicles: [],      // every vehicle in the world
-  moving: [],        // the subset the AI ticks, on the hero street's z lanes
-  movingCross: [],   // the AI subset on every other street — see tickCross
-  nsLines: null,     // the avenues east-west movers give way to — see yieldStop
-  heroTrack: null,   // the hero's position last cross tick — see yieldStop
+  moving: [],        // every AI-driven vehicle, wherever it is in the district
+  traffic: null,     // the driver system over the lane graph — see lib/traffic.js
+  signals: null,     // the phase clock for all 21 crossings — see lib/signals.js
+  collide: null,     // registry 'collision', once 70-gameplay publishes it
+  probeOut: {},      // scratch for the collision sensor
   wheels: null,      // instanced tyre/rim pool
   fires: [],
   hero: null,
@@ -324,6 +327,7 @@ class WheelPool {
     this._r = new THREE.Matrix4();
     this._s = new THREE.Matrix4();
     this._w = new THREE.Matrix4();
+    this._y = new THREE.Matrix4();
   }
 
   alloc(count) {
@@ -334,12 +338,21 @@ class WheelPool {
     return base;
   }
 
-  /** Write one wheel's world matrices from the vehicle transform + local slot. */
-  write(slot, parentMatrix, w, spin) {
+  /**
+   * Write one wheel's world matrices from the vehicle transform + local slot.
+   *
+   * `steer` is a yaw applied about the wheel's own centre, BEFORE the rolling
+   * rotation, and it is only ever passed for the front pair. A car that swings
+   * through a corner with its front wheels pointing dead ahead reads as a
+   * sliding sprite; a couple of degrees of visible steer is what makes the
+   * turn look driven.
+   */
+  write(slot, parentMatrix, w, spin, steer = 0) {
     if (slot >= this.max) return;
     const sx = Math.sign(w.x) || 1;
     this._t.makeTranslation(w.x, w.y, w.z);
     this._r.makeRotationX(spin);
+    if (steer) this._r.premultiply(this._y.makeRotationY(steer));
     // tyre: radius on Y/Z, width on X
     this._w.copy(this._t).multiply(this._r).multiply(this._s.makeScale(w.w, w.r, w.r));
     this._w.premultiply(parentMatrix);
@@ -551,12 +564,14 @@ function placeVehicle(v, x, z, yaw, roll = 0) {
 
 function writeWheels(v) {
   const pm = v.group.matrixWorld;
+  // Local +Z is forward, so the front axle is the one with positive z.
+  const steer = v.steer || 0;
   for (let i = 0; i < v.wheels.length; i++) {
     const w = v.wheels[i];
     S.wheels.write(v.slot + i, pm, {
       x: w.x, y: w.y * v.wheelScale, z: w.z,
       r: w.r * v.wheelScale, w: w.w,
-    }, v.spin);
+    }, v.spin, w.z > 0 ? steer : 0);
   }
 }
 
@@ -595,18 +610,41 @@ function spawnTraffic(ctx) {
       if (r() < 0.10) { key = 'sedan'; hex = 0xf0b400; opts.taxiSign = true; opts.variant = 'matte'; }
       else if (r() < 0.055) { key = 'bus'; hex = 0xe6e7e6; opts.accent = 0xb02b23; }
       const v = makeVehicle(key, hex, opts);
-      v.lane = lane;
-      v.dynamic = true;
-      v.speed = (lane.dir < 0 ? 11.5 : 12.5) + r() * 5.5;
-      v.desired = v.speed;
+      // These two draws are kept in this order and at this magnitude on
+      // purpose: every colour, archetype and kerb slot downstream comes off
+      // the same stream, so changing the count of rng() calls here reshuffles
+      // the whole city and every preset frame with it.
+      const speed = (lane.dir < 0 ? 11.5 : 12.5) + r() * 5.5;
       const jitter = (r() - 0.5) * 0.42;
-      placeVehicle(v, lane.x + jitter, z, lane.dir < 0 ? Math.PI : 0);
-      v.jitter = jitter;
-      S.scene.add(v.group);
-      S.moving.push(v);
+      if (!addDriver(v, lane.x, z, { speed, jitter })) {
+        // No lane graph: leave it standing where it was asked for rather than
+        // dropping it, so the frame still has traffic in it.
+        placeVehicle(v, lane.x + jitter, z, lane.dir < 0 ? Math.PI : 0);
+        S.scene.add(v.group);
+      }
     }
   }
-  console.log(`${TAG} ${S.moving.length} moving vehicle(s) in ${lanes.length} lane(s)`);
+  console.log(`${TAG} ${S.moving.length} moving vehicle(s) seeded on the hero street`);
+}
+
+/**
+ * Is (x, z) inside an intersection box?
+ *
+ * NOBODY PARKS IN AN INTERSECTION. Until traffic could turn, nothing ever
+ * drove through the middle of a crossing, so the two parked-car spawners
+ * below — which stride a street at a fixed interval and never looked — quietly
+ * left cars standing on the crosswalks at z = -14 and z = -90 and on corner
+ * returns all over the district. A turning car now drives through exactly that
+ * space, so the first thing a corner would have shown is an AI car inside a
+ * parked one.
+ */
+function inIntersection(x, z, pad = 1.2) {
+  const g = S.navgraph;
+  if (!g) return false;
+  for (const n of g.nodes) {
+    if (Math.abs(x - n.x) <= n.halfX + pad && Math.abs(z - n.z) <= n.halfZ + pad) return true;
+  }
+  return false;
 }
 
 function spawnParked(ctx) {
@@ -623,14 +661,24 @@ function spawnParked(ctx) {
       // Gaps thin out down the block; keep the near kerb solid so the frame reads
       // like an SF commercial street rather than a car park with holes in it.
       if (r() < (z > -60 ? 0.06 : 0.16)) { z -= 4.5 + r() * 9; continue; }
+      /* Every draw this slot would have made is made whether or not the car
+         is built, and in the original order — the whole city downstream comes
+         off this one stream, and skipping a draw reshuffles it. */
       const key = pickArchetype(r);
       const spec = ARCHETYPES[key];
       const hex = PAINT[Math.floor(r() * PAINT.length)];
-      const v = makeVehicle(key, hex, { parked: true, variant: r() < 0.25 ? 'matte' : null });
-      placeVehicle(v, row.x + (r() - 0.5) * 0.22, z - spec.len * 0.5, row.yaw + (r() - 0.5) * 0.05);
-      S.scene.add(v.group);
-      z -= spec.len + 0.6 + r() * 1.15;
-      n++;
+      const matte = r() < 0.25;
+      const jx = (r() - 0.5) * 0.22;
+      const jyaw = (r() - 0.5) * 0.05;
+      const pz = z - spec.len * 0.5;
+      const step = spec.len + 0.6 + r() * 1.15;
+      if (!inIntersection(row.x, pz, spec.len * 0.5)) {
+        const v = makeVehicle(key, hex, { parked: true, variant: matte ? 'matte' : null });
+        placeVehicle(v, row.x + jx, pz, row.yaw + jyaw);
+        S.scene.add(v.group);
+        n++;
+      }
+      z -= step;
     }
   }
   console.log(`${TAG} ${n} parked vehicle(s)`);
@@ -676,6 +724,7 @@ function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
         const x = isNS ? s.line + sd * off : a;
         const z = isNS ? a : s.line + sd * off;
         if (heroDone(x, z)) continue;
+        if (inIntersection(x, z, 3.0)) continue;      // never on a crosswalk
         // Parked with the flow: +X half of a NS street heads north (-Z), the
         // +Z half of an EW street heads east (+X).
         const yaw = isNS ? (sd > 0 ? Math.PI : 0) : (sd > 0 ? Math.PI / 2 : -Math.PI / 2);
@@ -759,8 +808,8 @@ function spawnDistrictParked(ctx, budget = 48, perStreet = 8) {
  * ONE street nearest x = 0 — so by construction every moving car in the city
  * was on the hero street, and the six east-west streets and two perimeter
  * north-south streets were paved corridors with nothing alive on them. These
- * cars are ticked by `tickCross`, which is the same car-following rule written
- * against an arbitrary axis instead of z.
+ * cars are driven by the same lane-graph agents as everything else — the only
+ * thing this function decides is WHERE they start.
  *
  * Deliberately sparse: two per street, one each way. A quiet cross street with
  * two cars moving on it reads as a city; the same street with twelve reads as a
@@ -772,11 +821,6 @@ function spawnCrossTraffic(ctx, perStreet = 2) {
   if (!streets) return 0;
   const r = S.rng;
   const heroX = S.lanes.centerX;
-  // The north-south streets are the avenues; east-west movers give way to them
-  // at every crossing. See `yieldStop`.
-  S.nsLines = streets
-    .filter((s) => s.axis === 'z' && Number.isFinite(s.line))
-    .map((s) => ({ line: s.line, half: (s.halfCorridor ?? s.halfRoad ?? 7) }));
   let n = 0;
   for (const s of streets) {
     if (!Number.isFinite(s.line) || !Array.isArray(s.lanes) || s.lanes.length < 2) continue;
@@ -790,20 +834,19 @@ function spawnCrossTraffic(ctx, perStreet = 2) {
       const key = pickArchetype(r);
       const hex = PAINT[Math.floor(r() * PAINT.length)];
       const v = makeVehicle(key, hex, {});
-      // `dir` is the sign of travel along `axis`; a lane on the +offset side of
-      // a NS street runs south (+z) and of an EW street runs west (-x), which
-      // is what keeps oncoming cars on the correct halves of the carriageway.
-      const dir = axis === 'z' ? (l.side === 1 ? 1 : -1) : (l.side === 1 ? -1 : 1);
-      v.route = { axis, c: s.line + l.offset, dir, from, to };
-      v.dynamic = true;
-      v.speed = 9.5 + r() * 4.5;
-      v.desired = v.speed;
-      v.jitter = (r() - 0.5) * 0.3;
-      const a = from + (to - from) * ((i + 0.5) / perStreet) + (r() - 0.5) * 40;
-      v.along = Math.max(from, Math.min(to, a));
-      placeCross(v);
-      S.scene.add(v.group);
-      S.movingCross.push(v);
+      const speed = 9.5 + r() * 4.5;
+      const jitter = (r() - 0.5) * 0.3;
+      const a0 = from + (to - from) * ((i + 0.5) / perStreet) + (r() - 0.5) * 40;
+      const along = Math.max(from, Math.min(to, a0));
+      // Seat it on the lane graph at the point it would have stood on. Which
+      // lane, and therefore which way it faces, is the graph's answer now —
+      // `nearestEdge` is total, so it always has one.
+      const x = axis === 'z' ? s.line + l.offset : along;
+      const z = axis === 'z' ? along : s.line + l.offset;
+      if (!addDriver(v, x, z, { speed, jitter })) {
+        placeVehicle(v, x, z, 0);
+        S.scene.add(v.group);
+      }
       n++;
     }
   }
@@ -811,146 +854,124 @@ function spawnCrossTraffic(ctx, perStreet = 2) {
   return n;
 }
 
-/** Put a cross-street mover at its current `along` on its route. */
-function placeCross(v) {
-  const rt = v.route;
-  if (rt.axis === 'z') {
-    placeVehicle(v, rt.c + v.jitter, v.along, rt.dir > 0 ? 0 : Math.PI);
-  } else {
-    placeVehicle(v, v.along, rt.c + v.jitter, rt.dir > 0 ? -Math.PI / 2 : Math.PI / 2);
-  }
+/* ========================================================= driving the graph */
+
+/**
+ * Seat a vehicle on the lane graph and hand it to the driver system.
+ *
+ * `x, z` is where the spawner WANTED it; `nearestEdge` is total, so the graph
+ * always has an answer, and the vehicle ends up in the correct lane of that
+ * street facing the way that lane travels. Returns false only when there is no
+ * graph at all, in which case the caller leaves the car standing.
+ *
+ * NO rng() DRAWS IN HERE. Every colour, archetype and kerb slot in the city
+ * comes off S.rng in call order, so one extra draw on this path reshuffles the
+ * whole street and every preset frame with it. The per-driver speed multiplier
+ * is hashed from the spawn point instead — deterministic, and free.
+ */
+function addDriver(v, x, z, opts = {}) {
+  if (!S.traffic) return false;
+  const h = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+  const a = S.traffic.add(v, x, z, {
+    speed: opts.speed,
+    jitter: opts.jitter || 0,
+    // A street where every car does exactly the posted limit reads as a
+    // conveyor belt. +-10% is enough to break the lockstep without anybody
+    // visibly speeding.
+    limitScale: 0.9 + h * 0.2,
+    wheelbase: wheelbaseOf(v),
+    rng: S.aiRng,
+  });
+  if (!a) return false;
+  if (opts.speed != null) a.speed = Math.min(opts.speed, a.cruise);
+  v.dynamic = true;
+  const p = a.pose();
+  placeVehicle(v, p.x, p.z, p.yaw);
+  S.scene.add(v.group);
+  S.moving.push(v);
+  return true;
+}
+
+/** Front-to-rear axle distance, straight off the body's own wheel positions. */
+function wheelbaseOf(v) {
+  if (!v.wheels || v.wheels.length < 2) return 2.6;
+  let lo = Infinity, hi = -Infinity;
+  for (const w of v.wheels) { if (w.z < lo) lo = w.z; if (w.z > hi) hi = w.z; }
+  return Math.max(1.6, hi - lo);
 }
 
 /**
- * GIVE WAY AT THE AVENUE.
+ * WHAT THE AI CAN SEE THAT IS NOT ANOTHER CAR.
  *
- * Nothing in this file resolves vehicle-vehicle collision — `tickTraffic` only
- * does car-following WITHIN a lane — so before this existed an east-west mover
- * drove straight through every north-south street it met. Two things came out
- * of that, and the first is the one that matters: a cross-street car T-boned
- * the hero car at the z = -14 intersection ten metres from where the player
- * spawns, every run, which is what the 'A steers' playtest check was actually
- * failing on. The second is cosmetic — two AI cars interpenetrating in an
- * intersection.
+ * The driver's own cone handles vehicles — it reads their positions directly.
+ * This is the other half, and it is the answer to "AI cars collide with
+ * nothing at all": a short forward probe into the collision world, which is
+ * where the pedestrians, the player on foot and every static footprint in the
+ * city live. Returns metres of clear road ahead, or Infinity.
  *
- * The rule is the city's own: the north-south streets are the avenues (the hero
- * street carries the cable-car tracks), east-west traffic gives way. Returns
- * the along-coordinate to hold at, or null to proceed.
+ * Two probes, because the two hazards want different rules:
+ *
+ *   ACTORS   masked to MASK_ACTOR so it sees peds and the player and NOT the
+ *            parked rows, out to a speed-scaled distance. A car brakes for a
+ *            body in the road.
+ *   STATICS  short, narrow, and only where terrain says there is road. The
+ *            kerbs of this city are lined with poles, bins and news racks that
+ *            a wide static probe would brake for at every corner; what this is
+ *            actually for is the barricades that close the district and
+ *            anything a builder drops in the carriageway.
+ *
+ * The collision service belongs to 70-gameplay, which sorts AFTER this module,
+ * so it arrives via registry.on() and stays null until it does. Null means "no
+ * sensor", never "clear".
  */
-function yieldStop(v) {
-  const rt = v.route;
-  if (rt.axis !== 'x' || !S.nsLines) return null;      // avenues have priority
-  for (const ns of S.nsLines) {
-    const stopAt = ns.line - rt.dir * (ns.half + 2.6);
-    const gap = (stopAt - v.along) * rt.dir;
-    if (gap < -0.5 || gap > 20) continue;              // not approaching this one
-    // Anything MOVING through the crossing, or anything at all standing in it.
-    const busy = (x, z, sp) => {
-      const dx = Math.abs(x - ns.line), dz = Math.abs(z - rt.c);
-      if (dx < 7 && dz < 5.5) return true;             // sitting in the box
-      return Math.abs(sp) > 0.5 && dx < 9 && dz < 24;  // coming through it
-    };
-    /* THE HERO GETS A LONGER LOOK THAN THAT, AND A DIRECTION.
-     *
-     * 24 m was not enough and the arithmetic says so: a car crossing a 22 m
-     * corridor at 10 m/s is in the box for about 2.7 s, and the hero covers
-     * 24 m in 2.4. So a car that entered legally, one frame before the hero
-     * came inside 24 m, was still in the box when the hero arrived — and since
-     * `gap < -0.5` skips a crossing already begun, nothing stopped it. That is
-     * a T-bone at the z = -14 intersection, seven metres from where the player
-     * spawns, and it is what the 'A steers' check kept catching: the hero was
-     * at 9.6 m/s, hit the car during the steering window, and moved 0.3 m
-     * sideways instead of 3.8. Reproduced with a real-key drive and a 50 ms
-     * trace before it was touched.
-     *
-     * 44 m gives the hero 4.4 s at that speed against the crossing's 2.7, so a
-     * car that has not started cannot start. CLOSING, because holding cross
-     * traffic for a hero that is driving AWAY from the crossing would stall a
-     * street behind a player who has already gone. */
-    const heroBusy = () => {
-      const h = S.hero;
-      if (!h) return false;
-      const dx = Math.abs(h.x - ns.line), dz = Math.abs(h.z - rt.c);
-      if (dx < 7 && dz < 5.5) return true;             // sitting in the box
-      if (Math.abs(h.speed || 0) < 0.5 || dx > 9 || dz > 44) return false;
-      const p = S.heroTrack;
-      if (!p) return true;
-      return Math.hypot(h.x - ns.line, h.z - rt.c) < Math.hypot(p.x - ns.line, p.z - rt.c);
-    };
-    if (heroBusy()) return stopAt;
-    for (const o of S.moving) if (busy(o.x, o.z, o.speed)) return stopAt;
-    for (const o of S.movingCross) {
-      if (o === v || o.route.axis !== 'z') continue;
-      if (busy(o.x, o.z, o.speed)) return stopAt;
-    }
+const MASK_ACTOR = 2;          // 70-gameplay/collision.js — peds and the player
+
+function trafficSensor(a, pose) {
+  const c = S.collide;
+  if (!c || !c.enabled || a.speed < 0.5) return Infinity;
+  const v = a.v;
+  const y = v.group.position.y;
+  const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+  const front = a.half + 0.9;
+
+  const reach = Math.min(13, 3.4 + a.speed * 1.3);
+  for (let i = 0; i < 4; i++) {
+    const d = front + (reach - front) * (i / 3);
+    if (c.overlaps(pose.x + sy * d, pose.z + cy * d, 1.05,
+      { mask: MASK_ACTOR, statics: false, self: v })) return d - a.half;
   }
-  return null;
+
+  const sReach = Math.min(9, 2.8 + a.speed * 0.7);
+  const road = S.terrain && typeof S.terrain.isRoad === 'function' ? S.terrain.isRoad : null;
+  for (let i = 0; i < 3; i++) {
+    const d = front + (sReach - front) * (i / 2);
+    const px = pose.x + sy * d, pz = pose.z + cy * d;
+    if (road && !road(px, pz)) continue;
+    if (c.overlaps(px, pz, 0.85,
+      { mask: 0, statics: true, yLo: y + 0.35, yHi: y + 1.25 })) return d - a.half;
+  }
+  return Infinity;
 }
 
-/** tickTraffic's rule, written against the route's own axis. */
-function tickCross(dt) {
-  const h = S.hero;
-  for (const v of S.movingCross) {
-    const rt = v.route;
-    let gapAhead = 1e9;
-    for (const o of S.movingCross) {
-      if (o === v || o.route.c !== rt.c || o.route.axis !== rt.axis) continue;
-      const d = (o.along - v.along) * rt.dir;
-      if (d > 0 && d < gapAhead) gapAhead = d;
-    }
-    /* The hero is traffic too. `yieldStop` only covers the CROSSING case — the
-     * hero coming down an avenue — and nothing here covered the hero standing
-     * on this car's own street, which is where the containment drives leave it
-     * and where a player waiting at a kerb sits. Without this an AI car drives
-     * through the parked hero from behind. Same car-following rule, no special
-     * case: the hero is just the thing in front. */
-    if (h) {
-      const off = rt.axis === 'z' ? Math.abs(h.x - rt.c) : Math.abs(h.z - rt.c);
-      if (off < 3.2) {
-        const d = ((rt.axis === 'z' ? h.z : h.x) - v.along) * rt.dir;
-        if (d > 0 && d < gapAhead) gapAhead = d;
-      }
-    }
-    const hold = yieldStop(v);
-    if (hold !== null) gapAhead = Math.min(gapAhead, Math.max(0, (hold - v.along) * rt.dir) + 6);
-    const want = gapAhead < 16 ? v.desired * clamp((gapAhead - 6) / 10, 0, 1) : v.desired;
-    v.speed += clamp(want - v.speed, -9 * dt, 3 * dt);
-    if (v.speed < 0.02) v.speed = 0;
-    v.along += rt.dir * v.speed * dt;
-    // Never coast past the stop line while held.
-    if (hold !== null && (v.along - hold) * rt.dir > 0) { v.along = hold; v.speed = 0; }
-    const span = rt.to - rt.from;
-    if (v.along > rt.to) v.along -= span;
-    else if (v.along < rt.from) v.along += span;
-    v.spin -= (rt.dir * v.speed * dt) / v.spec.tyre;
-    placeCross(v);
-  }
-  // Last, so every car this tick compared against the same previous frame.
-  if (h) S.heroTrack = { x: h.x, z: h.z };
-}
-
+/**
+ * The traffic frame.
+ *
+ * This used to move cars in z only, flip their yaw between 0 and PI, and
+ * teleport them back to the far end of a fixed window when they ran out of
+ * street. There is no wrapping here and no window: an agent that reaches the
+ * end of its lane takes a turn, and the district's outermost edges only turn
+ * back inward, so nothing can leave and nothing has to be put back.
+ */
 function tickTraffic(dt) {
-  // The wrap window is the hero street's own extent now. It used to be a
-  // 354 m band bolted to the camera, so traffic vanished at z=-320 while the
-  // street ran on to -404: cars popped out of existence in open sight of a
-  // player driving north.
-  const zNear = S.wrap ? S.wrap.near : 34;
-  const zFar = S.wrap ? S.wrap.far : -320;
-  for (const v of S.moving) {
-    // crude car-following: slow for whatever is close ahead in the same lane
-    let gapAhead = 1e9;
-    for (const o of S.moving) {
-      if (o === v || o.lane !== v.lane) continue;
-      const d = (o.z - v.z) * v.lane.dir;
-      if (d > 0 && d < gapAhead) gapAhead = d;
-    }
-    const want = gapAhead < 16 ? v.desired * clamp((gapAhead - 6) / 10, 0.12, 1) : v.desired;
-    v.speed += clamp(want - v.speed, -6 * dt, 3 * dt);
-    let z = v.z + v.lane.dir * v.speed * dt;
-    if (v.lane.dir < 0 && z < zFar) z = zNear + (z - zFar);
-    if (v.lane.dir > 0 && z > zNear) z = zFar + (z - zNear);
-    v.spin -= (v.lane.dir * v.speed * dt) / v.spec.tyre;
-    placeVehicle(v, v.lane.x + v.jitter, z, v.lane.dir < 0 ? Math.PI : 0);
+  const T = S.traffic;
+  if (!T) return;
+  if (S.signals) S.signals.step(dt);
+  T.step(dt, S.vehicles, { hero: S.hero, sensor: trafficSensor });
+  for (const a of T.agents) {
+    const v = a.v;
+    const p = a.pos || a.pose();
+    v.spin -= (a.speed * dt) / v.spec.tyre;
+    placeVehicle(v, p.x, p.z, p.yaw);
   }
 }
 
@@ -1134,10 +1155,9 @@ function hidePlaceholderMarker(ctx) {
 
 /* =================================================================== navgraph
  *
- * The directed lane graph, published as registry 'navgraph'. NOTHING IN THIS
- * FILE CONSUMES IT YET — tickTraffic/tickCross still drive their fixed rails,
- * so this is a pure addition with zero visual change. It exists so pursuit,
- * turning traffic and route-following have a correct road network to stand on.
+ * The directed lane graph, published as registry 'navgraph'; the signal phase
+ * clock, published as registry 'signals'; and the driver system that consumes
+ * both. Every moving car in the city runs on these three.
  *
  * Built from terrain, not from S.lanes: S.lanes is the hero street's local
  * layout, the graph is the whole district. Wrapped so a terrain shape this
@@ -1153,6 +1173,17 @@ function publishNavGraph(registry, terrain) {
     const st = g.stats();
     console.log(`${TAG} navgraph — ${st.nodes} nodes, ${st.edges} lane edges, ${st.turns} turns `
       + `(${st.straight} straight / ${st.left} left / ${st.right} right / ${st.uturn} u-turn)`);
+
+    /* ---- signals ------------------------------------------------------ */
+    const sig = buildSignals(g, terrain);
+    S.signals = sig;
+    registry.set('signals', sig);
+    console.log(`${TAG} signals — ${sig.nodes.length} crossings on a ${sig.cycle.toFixed(1)} s cycle `
+      + `(${sig.timings.greenNS}s NS / ${sig.timings.greenEW}s EW green, ${sig.timings.amber}s amber, `
+      + `${sig.timings.allRed}s all-red), green-waved north at 9 m/s. Phase clock owned here.`);
+
+    /* ---- the drivers -------------------------------------------------- */
+    S.traffic = createTraffic(g, { rng: S.aiRng, signals: sig });
   } catch (err) {
     console.warn(`${TAG} lane graph build failed — navigation unavailable`, err);
   }
@@ -1164,6 +1195,11 @@ export function install(ctx) {
   S.scene = scene;
   S.preset = preset;
   S.rng = ctx.rng.fork('50-vehicles-traffic');
+  /* A SEPARATE STREAM FOR THE DRIVERS. Turn choices are drawn every time a car
+     reaches a node, i.e. forever; sharing S.rng would make the colour of a
+     parked car three blocks away depend on how many left turns had been taken
+     by then. Forked, so it is still seeded and still reproducible. */
+  S.aiRng = ctx.rng.fork('50-vehicles-traffic/ai');
   // Golden hour and later: everything on the street has its lights on. Ref 04 is
   // shot with the sun at ~6 degrees; ref 06 is well after sunset.
   S.lightsOn = !!preset.streetlights || preset.overcast > 0.75 || preset.sunElevation < 9;
@@ -1250,8 +1286,34 @@ export function install(ctx) {
     heroSize: () => ({ len: S.hero.spec.len, wid: S.hero.spec.wid }),
     /** Hand the wheel to 70-gameplay: this module's own chase rig stands down. */
     releaseChaseRig() { if (S.rig) S.rig.disabled = true; },
+
+    /* ---- the AI, for anything that wants to read or steer it ------------- */
+    /** Every AI driver: { v, edge, s, phase, speed, turns, travelled, pose() }. */
+    get drivers() { return S.traffic ? S.traffic.agents : []; },
+    /** The driver of a given vehicle, or null. */
+    driverOf(v) { return S.traffic ? S.traffic.agents.find((a) => a.v === v) || null : null; },
+    /** Send an AI car to a place. Falls back to wandering when it arrives. */
+    sendTo(v, x, z) {
+      const a = this.driverOf(v);
+      if (!a || !S.navgraph) return false;
+      const r = S.navgraph.route(a.edge, { x, z });
+      if (!r) return false;
+      a.route = r;
+      a.pickNext();
+      return true;
+    },
   });
   registry.set('traffic.lanes', S.lanes);
+
+  /* 70-gameplay sorts after us, so the collision world does not exist yet.
+     Until it arrives the AI drives on vehicle-to-vehicle sensing alone; a null
+     service means "no sensor", never "the road is clear". */
+  registry.on('collision', (c) => {
+    S.collide = c;
+    console.log(`${TAG} AI traffic wired to the collision world `
+      + `(enabled=${c.enabled}) — peds, the player and static footprints are now `
+      + 'things an AI car brakes for.');
+  });
 
   console.log(`${TAG} installed — ${S.vehicles.length} vehicles, ${S.wheels.n} wheels, `
     + `lights=${S.lightsOn}, lanes=${S.lanes.source}, kind=${preset.kind}`);
@@ -1268,7 +1330,6 @@ export function update(ctx, dt) {
   if (!S.installed) return;
   const d = Math.min(dt, 0.05);
   tickTraffic(d);
-  tickCross(d);
   tickChase(ctx, d);
   if (S.rig && S.rig.engaged) writeWheels(S.hero);
   S.wheels.flush();

@@ -74,7 +74,7 @@ const TURN_W = { straight: 1.0, laneChange: 0.06, right: 0.30, left: 0.22, uturn
 const ARC = Symbol('corner-arc');
 
 /** Tangent length as a multiple of the chord, per turn kind. */
-const ARC_M = { straight: 1.0, right: 1.12, left: 1.12, uturn: 3.0 };
+const ARC_M = { straight: 1.0, right: 1.12, left: 1.12, uturn: 2.0 };
 const ARC_SAMPLES = 16;
 
 export function cornerArc(conn) {
@@ -94,10 +94,17 @@ export function cornerArc(conn) {
 
   const chord = Math.hypot(p1x - p0x, p1z - p0z);
   const kind = conn.laneChange ? 'straight' : conn.kind;
-  // A U-turn's two endpoints are only a lane-width apart but the car has to
-  // swing right through the box to get between them, so its tangents are long
-  // enough to bulge the curve ~0.25*m past the entry face.
-  const m = kind === 'uturn' ? Math.max(chord * ARC_M.uturn, 10)
+  /* A U-TURN CANNOT BE MADE GENTLE, ONLY MADE WRONG.
+   *
+   * Its two endpoints are one lane-width apart with opposite headings, so any
+   * path between them sweeps 180 degrees across ~2.5 m and the least-curved
+   * one is the semicircle, radius half a lane. Sweeping DEEPER into the box
+   * does not help — it makes a long narrow U whose nose is far tighter than
+   * the semicircle's. So the tangents are sized to bulge the curve about half
+   * a chord past the entry face, which is the semicircle, and the car crawls
+   * round it at the speed a real driver would. U-turns are ~3% of the turns
+   * taken; the graph only offers one where a street ends. */
+  const m = kind === 'uturn' ? Math.max(chord * ARC_M.uturn, 4)
     : Math.max(chord * (ARC_M[kind] || 1.05), 1);
 
   const at = (u) => {
@@ -127,25 +134,45 @@ export function cornerArc(conn) {
   // longest per unit u, which is a car that speeds up in the middle of a turn.
   const us = new Float64Array(ARC_SAMPLES + 1);
   const cum = new Float64Array(ARC_SAMPLES + 1);
+  /** Per-sample speed cap from the LOCAL curvature — see below. */
+  const vAt = new Float64Array(ARC_SAMPLES + 1);
+  const A_LAT = 3.4;                 // lateral acceleration a passenger tolerates
+  const V_MIN = 2.0;
+  const vLimit = Math.min(inc.speedLimit, out.speedLimit);
   let prev = at(0);
-  us[0] = 0; cum[0] = 0;
+  let prevYaw = Math.atan2(tangent(0).x, tangent(0).z);
+  let kMax = 0;
+  us[0] = 0; cum[0] = 0; vAt[0] = vLimit;
   for (let i = 1; i <= ARC_SAMPLES; i++) {
     const u = i / ARC_SAMPLES;
     const p = at(u);
-    cum[i] = cum[i - 1] + Math.hypot(p.x - prev.x, p.z - prev.z);
+    const step = Math.hypot(p.x - prev.x, p.z - prev.z);
+    cum[i] = cum[i - 1] + step;
     us[i] = u;
+    const g = tangent(u);
+    const yaw = Math.atan2(g.x, g.z);
+    /* CURVATURE IS HOW MUCH THE HEADING TURNS PER METRE TRAVELLED, sampled
+     * LOCALLY rather than averaged over the corner. A Hermite is not a
+     * circular arc: a mean radius flatters the pinch in the middle of it, and
+     * the pinch is exactly where a car would slew. Every sample carries its
+     * own speed cap v = sqrt(a_lat / kappa), so a car eases off into the tight
+     * part of a corner and picks up again on the way out — which is also what
+     * bounds the per-frame yaw change to something an eye reads as steering
+     * rather than as a snap. */
+    const k = step > 1e-6 ? Math.abs(wrapPi(yaw - prevYaw)) / step : 0;
+    vAt[i] = k > 1e-4 ? clamp(Math.sqrt(A_LAT / k), V_MIN, vLimit) : vLimit;
+    if (k > kMax) kMax = k;
+    prevYaw = yaw;
     prev = p;
   }
+  vAt[0] = vAt[1];
   const length = cum[ARC_SAMPLES];
 
-  // Speed through the corner from its own geometry: mean radius R = arc/turn,
-  // and v = sqrt(a_lat * R) at a lateral acceleration a passenger tolerates.
   const turn = Math.abs(wrapPi(out.yaw - inc.yaw)) || (kind === 'uturn' ? Math.PI : 0);
-  const radius = turn > 0.02 ? length / turn : Infinity;
-  const A_LAT = 3.4;
-  const speed = turn > 0.02
-    ? clamp(Math.sqrt(A_LAT * radius), 2.6, Math.min(inc.speedLimit, out.speedLimit))
-    : Math.min(inc.speedLimit, out.speedLimit);
+  const radius = kMax > 1e-4 ? 1 / kMax : Infinity;
+  // The speed to be down to BEFORE entering: the tightest the corner ever gets.
+  let speed = vLimit;
+  for (let i = 0; i <= ARC_SAMPLES; i++) speed = Math.min(speed, vAt[i]);
 
   const arc = {
     conn, inc, out, entry, exit, sIn, length, radius, turn, speed,
@@ -161,6 +188,13 @@ export function cornerArc(conn) {
       const p = at(u);
       const g = tangent(u);
       return { x: p.x, z: p.z, yaw: Math.atan2(g.x, g.z), u };
+    },
+    /** Speed cap `d` metres into the corner — the tighter of its two samples. */
+    speedAt(d) {
+      const t = clamp(d, 0, length);
+      let i = 1;
+      while (i < ARC_SAMPLES && cum[i] < t) i++;
+      return Math.min(vAt[i - 1], vAt[i]);
     },
   };
   conn[ARC] = arc;
@@ -200,6 +234,9 @@ export class Driver {
     this.turns = 0;           // how many corners it has taken
     this.travelled = 0;
     this.log = null;
+    // Seeded BEFORE the first turn choice, or frame zero is Math.random() and
+    // no two screenshots of the same seed agree.
+    this._rng = opts.rng || null;
     this.pickNext();
   }
 
@@ -293,6 +330,25 @@ export function createTraffic(graph, opts = {}) {
   /* ---- car following ---------------------------------------------------- */
 
   /**
+   * The point `d` metres further along this agent's planned path: the rest of
+   * the corner it is in, then the edge it will land on. Used to aim the
+   * car-following cone through a turn.
+   */
+  function aheadPoint(a, d) {
+    if (a.phase === 'corner') {
+      const left = a.arc.length - a.arcS;
+      if (d <= left) return a.arc.at(a.arcS + d);
+      const e = a.conn.to;
+      const s = Math.min(a.arc.exit + (d - left), e.length);
+      const t = s / e.length;
+      return { x: e.ax + (e.bx - e.ax) * t, z: e.az + (e.bz - e.az) * t };
+    }
+    const e = a.edge;
+    const t = Math.min(a.s + d, e.length) / e.length;
+    return { x: e.ax + (e.bx - e.ax) * t, z: e.az + (e.bz - e.az) * t };
+  }
+
+  /**
    * Metres to the nearest thing in front, in a narrow forward cone.
    *
    * A cone rather than "the next agent on my edge" because the interesting
@@ -301,10 +357,27 @@ export function createTraffic(graph, opts = {}) {
    * the hero parked across my lane, the car on the far side of a turn.
    */
   function coneGap(a, pose, others) {
-    const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
     const corner = a.phase === 'corner';
-    const reach = corner ? 14 : LOOK;
-    const halfW = corner ? 1.15 : 1.45;
+    /* AIM THE CONE DOWN THE PLANNED PATH, NOT DOWN THE BONNET.
+     *
+     * Halfway through a right turn the car's instantaneous heading points
+     * diagonally across the intersection — straight at whatever is queued at
+     * the OPPOSING stop line, which it is turning away from and will never
+     * touch. Every permanent jam in the first working build was that: a
+     * right-turner froze mid-box aimed at a car waiting on the cross street's
+     * red, its own box went `busy` for ever, and the approaches behind it
+     * stacked up until the district seized. Aiming at the point 9 m further
+     * along the path it is actually going to drive puts that car 4.4 m off to
+     * the side, where it belongs. On a straight edge the two are identical. */
+    let sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+    if (corner) {
+      const p = aheadPoint(a, 9);
+      const dx = p.x - pose.x, dz = p.z - pose.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.4) { sy = dx / len; cy = dz / len; }
+    }
+    const reach = corner ? 16 : LOOK;
+    const halfW = corner ? 1.2 : 1.45;
     let best = Infinity;
     for (let i = 0; i < others.length; i++) {
       const o = others[i];
@@ -319,7 +392,7 @@ export function createTraffic(graph, opts = {}) {
       // rows 3 m off the lane.
       if (Math.abs(lat) > halfW + fwd * 0.055) continue;
       const gap = fwd - a.half - (o.spec ? o.spec.len * 0.5 : 2.2);
-      if (gap < best) best = gap;
+      if (gap < best) { best = gap; a.blockedBy = o; }
     }
     return best;
   }
@@ -327,6 +400,27 @@ export function createTraffic(graph, opts = {}) {
   /** Speed you may be doing now to be down to `vEnd` in `dist` metres. */
   const approach = (dist, vEnd, decel) => (dist <= 0 ? vEnd
     : Math.sqrt(Math.max(0, vEnd * vEnd + 2 * decel * dist)));
+
+  /**
+   * How far up each edge its FIRST occupant's rear bumper is — the room a car
+   * has to land in if it turns onto that edge. Rebuilt once a frame.
+   *
+   * This is the anti-gridlock invariant, and without it the district seizes.
+   * A car that enters an intersection on green and then finds the far side
+   * full stops IN THE BOX; the cross street's cone now sees a stationary
+   * obstacle in its own path and queues at its stop line; two of those and
+   * nothing in the district moves again. Blocking the box is illegal for the
+   * same reason in the real world.
+   */
+  const firstOn = new Map();
+  function noteRoom(edge, rear) {
+    const cur = firstOn.get(edge);
+    if (cur === undefined || rear < cur) firstOn.set(edge, rear);
+  }
+  function roomOn(edge) {
+    const v = firstOn.get(edge);
+    return v === undefined ? Infinity : v;
+  }
 
   /* ---- the frame -------------------------------------------------------- */
 
@@ -342,12 +436,21 @@ export function createTraffic(graph, opts = {}) {
 
     // 1. rebuild box occupancy: anything MOVING inside an intersection, plus
     //    the hero wherever it is (a player sitting in the box is a hazard).
+    //    And, on the same pass, where the first car on each edge is sitting.
     busy.clear();
+    firstOn.clear();
     for (const a of agents) {
-      if (a.phase !== 'corner' && a.speed < 0.4) continue;
-      const p = a.v;
-      const n = a.phase === 'corner' ? a.conn.node : boxAt(p.x, p.z, 1.0);
-      if (n) busy.set(n, true);
+      if (a.phase === 'corner') {
+        busy.set(a.conn.node, true);
+        // It is going to land on its outgoing edge — that space is spoken for.
+        noteRoom(a.conn.to, a.arc.exit - a.half);
+      } else {
+        noteRoom(a.edge, a.s - a.half);
+        if (a.speed >= 0.4) {
+          const n = boxAt(a.v.x, a.v.z, 1.0);
+          if (n) busy.set(n, true);
+        }
+      }
     }
     const hero = extra.hero;
     if (hero) {
@@ -372,7 +475,7 @@ export function createTraffic(graph, opts = {}) {
     const yaw0 = pose0.yaw;
 
     /* ---- how fast may I be going? -------------------------------------- */
-    let target = a.phase === 'corner' ? a.arc.speed : a.cruise;
+    let target = a.phase === 'corner' ? a.arc.speedAt(a.arcS) : a.cruise;
     let hardStop = Infinity;            // metres to a point I must not pass
 
     // (a) whatever is in front
@@ -382,7 +485,9 @@ export function createTraffic(graph, opts = {}) {
       if (s < gap) gap = s;
     }
     if (gap < Infinity) {
-      target = Math.min(target, approach(gap - GAP_MIN, 0, DECEL_HARD));
+      // Brake at a comfortable rate, so a queue forms smoothly instead of
+      // every car standing on its nose 5 m from the one in front.
+      target = Math.min(target, approach(gap - GAP_MIN, 0, DECEL));
       if (gap < GAP_MIN) hardStop = 0;
     }
 
@@ -458,19 +563,24 @@ export function createTraffic(graph, opts = {}) {
   /**
    * Should this agent hold at the stop line?
    *
-   * Three reasons, in the order they matter:
+   * Four reasons, in the order they matter:
    *   RED / AMBER      the signal at the node ahead
+   *   DON'T BLOCK      no room on the far side to clear the box into. NOT
+   *                    time-limited — this is the invariant that keeps the
+   *                    district from seizing; see `firstOn`.
    *   BOX OCCUPIED     somebody is moving through it, or the hero is in or
    *                    bearing down on it. The hero obeys no signal, so this
    *                    is the only thing standing between an AI car and a
    *                    T-bone at the crossing the player spawns next to.
-   *   DON'T BLOCK      no room on the far side to clear the box into
+   *   UNPROTECTED LEFT oncoming traffic has the same green you do. A left
+   *                    turn crosses it, so it yields.
    */
   function mustHold(a, extra) {
     const e = a.edge;
     const d = a.stopS - a.s;
     if (d < -1.0) return false;                  // already past the line: committed
     const node = e.to;
+    const conn = a.next;
 
     if (signals) {
       const col = signals.colorFor(node, e.axis);
@@ -482,11 +592,37 @@ export function createTraffic(graph, opts = {}) {
       }
     }
 
+    // Room to land in on the far side, always.
+    if (conn) {
+      const arc = cornerArc(conn);
+      if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) return true;
+    }
+
     // Never enter an occupied box. Time-limited: a car stalled IN the box would
     // otherwise hold the approach for ever, and the cone already stops us
     // driving into a stationary obstacle.
     if (busy.get(node) && a.held < 7) return true;
 
+    // Unprotected left: yield to anything coming the other way on its own
+    // green. Time-limited for the same reason — a solid stream of oncoming
+    // traffic must not strand a turner for the whole cycle.
+    if (conn && conn.kind === 'left' && a.held < 6 && oncoming(a, node, e)) return true;
+
+    return false;
+  }
+
+  /** Is somebody bearing down on `node` from the opposite direction? */
+  function oncoming(a, node, e) {
+    for (const o of agents) {
+      if (o === a || o.phase !== 'edge') continue;
+      if (o.edge.to !== node) continue;
+      // Opposite heading, i.e. the traffic this left turn cuts across.
+      if (o.edge.dir.x * e.dir.x + o.edge.dir.z * e.dir.z > -0.9) continue;
+      if (o.speed < 1.0) continue;
+      const dist = o.stopS - o.s;
+      // 2.6 s is about how long it takes to swing a 12 m corner from a stop.
+      if (dist < o.speed * 2.6 + 4) return true;
+    }
     return false;
   }
 
@@ -496,8 +632,7 @@ export function createTraffic(graph, opts = {}) {
   function add(v, x, z, o = {}) {
     const near = graph.nearestEdge(x, z, o.filter);
     if (!near) return null;
-    const a = new Driver(graph, v, near.edge, near.s, o);
-    a._rng = o.rng || rng;
+    const a = new Driver(graph, v, near.edge, near.s, { rng, ...o });
     // Do not start life standing in an intersection: back the agent out to the
     // stop line of the edge it is on.
     const arc = a.next ? cornerArc(a.next) : null;
