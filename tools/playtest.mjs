@@ -2735,6 +2735,11 @@ const MISSION_PHANTOM_STAGE = () => {
     if (!far || d > far.d) far = { s, d };
   }
   p.actor.group.position.set(far.s.x, a.groundAt(far.s.x, far.s.z), far.s.z);
+  /* Where the car was, so it can be put back. A car left standing on the first
+     pickup would still be there for the drive-through check below, which would
+     then be measuring whether the hero can squeeze past it — the staging test
+     reported "18 m of clear road ahead" and that 18 m WAS this car. */
+  window.__phantomWas = { x: v.hero.x, z: v.hero.z, yaw: v.hero.yaw };
   v.place(site.x, site.z, site.yaw);
   if (v.hero) { v.hero.speed = 0; v.hero.steer = 0; }
   return { objective: { x: site.x, z: site.z, kind: site.kind },
@@ -2857,7 +2862,10 @@ async function missionSuite(page, check, spawn) {
     + `state=${ghost1.state}, ${ghost1.events} events, clock ${ghost1.elapsed} s`);
   await page.evaluate(() => {
     const M = window.__MIRAGE;
-    M.registry.get('vehicles').releaseWheel();
+    const v = M.registry.get('vehicles');
+    const w = window.__phantomWas;
+    if (w) v.place(w.x, w.z, w.yaw);      // off the beacon, back where it stood
+    v.releaseWheel();
     M.registry.get('mission').restart();
   });
 
