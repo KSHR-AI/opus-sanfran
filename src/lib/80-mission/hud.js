@@ -51,12 +51,6 @@ const PIP = 'display:inline-block;width:7px;height:7px;margin-right:4px;'
 const STAR = 'display:inline-block;width:6px;height:6px;margin-right:5px;'
   + 'border:1px solid currentColor;transform:rotate(45deg);vertical-align:middle';
 
-function pips(n, css) {
-  let s = '';
-  for (let i = 0; i < n; i++) s += `<i style="${css}"></i>`;
-  return s;
-}
-
 export function makeMissionHud(container) {
   const host = container || document.body;
 

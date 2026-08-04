@@ -137,25 +137,19 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   spire.position.y = SPIRE_H * 0.5;
   spire.renderOrder = 8;
   spire.frustumCulled = false;
-  /* AND IT IS KEPT OUT OF THE WET-ROAD MIRROR. 10-terrain-streets renders a
-     planar reflection by re-rendering the scene from a mirrored camera; a 78 m
-     beam that ignores depth reflects into a bright wedge running from the
-     vanishing point to the bottom of the frame, which at dusk is the single
-     most dominating thing in the shot (measured — first cut of this file). The
-     pillar, ring and token still reflect, because a column of light on a wet
-     street is exactly what should be in that mirror. Layer 1 is unused by every
-     other module; the main camera opts into it, the mirror's private camera
-     does not. */
   spire.layers.set(SPIRE_LAYER);
   group.add(spire);
 
-  /* Every VERTICAL part comes out of that mirror, not only the spire. A column
-     reflected in a wet road does not read as a reflection: the mirror image of
-     something 26 m tall runs from its base to the bottom edge of the frame,
-     widening as it approaches the downward vanishing point, so at dusk (wetness
-     0.9) the beacon's reflection is several times the on-screen area of the
-     beacon. The RING stays in the mirror — it lies flat on the road, so its
-     reflection is itself, and it is what keeps the marker wet-looking. */
+  /* ---- and every UPRIGHT comes out of the wet-road mirror ---------------- */
+  /* 10-terrain-streets renders a planar reflection by re-rendering the scene
+     from a mirrored camera. The mirror image of something 26 m tall runs from
+     its base to the bottom edge of the frame, widening as it approaches the
+     downward vanishing point — so at dusk (wetness 0.9) the beacon's
+     reflection was several times the on-screen area of the beacon itself and
+     the most dominating thing in the shot. Measured: hiding the spire alone
+     left the streak untouched; it went when the pillar went with it.
+     The RING stays in the mirror. It lies flat on the road, so its reflection
+     is itself, and it is what keeps the marker looking wet. */
   pillar.layers.set(SPIRE_LAYER);
   core.layers.set(SPIRE_LAYER);
 

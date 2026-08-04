@@ -460,10 +460,12 @@ function wake(ctx) {
       return S.groundAt ? S.groundAt(x, z) : 0;
     };
     S.beacon = makeBeacon(ctx.THREE, h, { radius: CAR_RADIUS, intensity: beaconK(ctx) });
-    // Opt the main camera into the spire's layer. Additive and reversible: no
-    // other module reads or writes .layers, and every existing object stays on
-    // layer 0 where it was. See beacon.js SPIRE_LAYER for why the spire is not
-    // on it in the first place.
+    /* Opt the main camera into the spire's layer. This is the one bit of state
+       this module writes outside its own files, so: it only ever ADDS a bit,
+       every existing object stays on layer 0 where it was, `.layers` is
+       touched by no other module in the project (grepped), and it is not
+       undone — there is no teardown path here and the camera is never rebuilt.
+       See beacon.js SPIRE_LAYER for why the spire is not on layer 0. */
     ctx.camera.layers.enable(SPIRE_LAYER);
     ctx.scene.add(S.beacon.group);
     S.beacon.setSite(currentSite());
