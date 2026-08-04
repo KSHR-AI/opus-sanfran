@@ -81,6 +81,16 @@ const SNAP = () => {
       const cs = getComputedStyle(el);
       return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.01;
     })(),
+    /* 80-mission follows the same dormancy contract, and it has TWO things
+       that could reach a screenshot: a fixed HUD and a beacon in the scene.
+       Both are asserted absent before the first input. */
+    missionHudShown: (() => {
+      const el = document.getElementById('mission-hud');
+      if (!el) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.01;
+    })(),
+    missionBeacon: !!M.scene.getObjectByName('mission-beacon'),
     errors: (window.__ERRORS || []).length,
   };
 };
@@ -2457,6 +2467,298 @@ async function possessionSuite(page, check) {
 
 }
 
+/* ---------------------------------------------------------- mission probes -- */
+
+/** Everything registry 'mission' publishes, read in one go. */
+const MISSION_API = () => {
+  const m = window.__MIRAGE.registry.get('mission');
+  if (!m) return { present: false };
+  return {
+    present: true,
+    state: m.state, elapsed: m.elapsed, runTime: m.runTime, penalty: m.penalty,
+    delivered: m.delivered, total: m.total, carrying: m.carrying,
+    best: m.bestTime, beaten: m.beaten, finalTime: m.finalTime,
+    radius: m.radius, awake: m.awake, current: m.current,
+    sites: m.sites, legs: m.legs, layout: m.layout,
+    fns: ['start', 'restart', 'penalise', 'respawn', 'busted']
+      .filter((k) => typeof m[k] === 'function'),
+  };
+};
+
+/**
+ * Re-ask every site question from scratch, against TERRAIN and the LANE GRAPH
+ * rather than against the generator that produced the sites. A beacon in a
+ * building or on a pavement is a broken run, and the generator's own opinion of
+ * where it put things cannot prove otherwise.
+ */
+const MISSION_AUDIT = () => {
+  const M = window.__MIRAGE;
+  const t = M.registry.get('terrain');
+  const g = M.registry.get('navgraph');
+  const sites = M.registry.get('mission').sites;
+  const bad = [];
+  let worstOff = 0;
+  let minLeg = Infinity;
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i];
+    if (!t.isRoad(s.x, s.z)) bad.push(`site ${i} is not on a carriageway`);
+    if (t.isSidewalk(s.x, s.z)) bad.push(`site ${i} is on the pavement`);
+    if (!t.inDistrict(s.x, s.z)) bad.push(`site ${i} is outside the district`);
+    const n = g.nearestEdge(s.x, s.z);
+    worstOff = Math.max(worstOff, Math.abs(n.offset));
+    if (Math.abs(n.offset) > 0.5) bad.push(`site ${i} is ${n.offset.toFixed(2)} m off a lane centre`);
+    // Clear of every junction box: a beacon inside one is triggered by traffic
+    // crossing on the other street.
+    let clear = Infinity;
+    for (const nd of g.nodes) {
+      clear = Math.min(clear, Math.max(Math.abs(s.x - nd.x) - nd.halfX, Math.abs(s.z - nd.z) - nd.halfZ));
+    }
+    if (clear < 4) bad.push(`site ${i} is ${clear.toFixed(1)} m from an intersection box`);
+    if (i > 0) {
+      const info = g.routeInfo(sites[i - 1], s);
+      if (!info) bad.push(`site ${i} is not routable from site ${i - 1}`);
+      else minLeg = Math.min(minLeg, info.length);
+    }
+  }
+  return { bad, worstOff: +worstOff.toFixed(3), minLeg: +minLeg.toFixed(1), n: sites.length };
+};
+
+/**
+ * Put the car `back` metres short of site `index`, on that site's own lane and
+ * pointing at it. `back: 0` parks it ON the beacon, which is how the state
+ * machine is walked without driving nine legs of real traffic.
+ */
+const MISSION_STAGE = ({ index, back }) => {
+  const M = window.__MIRAGE;
+  const g = M.registry.get('navgraph');
+  const v = M.registry.get('vehicles');
+  const site = M.registry.get('mission').sites[index];
+  const near = g.nearestEdge(site.x, site.z);
+  const s = Math.max(near.edge.stopLine.from, near.s - back);
+  const p = g.pointOn(near.edge, s);
+  v.place(p.x, p.z, near.edge.yaw);
+  if (v.hero) { v.hero.speed = 0; v.hero.steer = 0; }
+  return { x: p.x, z: p.z, d: Math.hypot(p.x - site.x, p.z - site.z),
+    site: { x: site.x, z: site.z, kind: site.kind } };
+};
+
+/** Get the player into a car wherever the suites before this one left them. */
+const MISSION_SEAT = () => {
+  const M = window.__MIRAGE;
+  const g = M.registry.get('gameplay');
+  if (g.mode === 'car') return { already: true, d: 0 };
+  const v = M.registry.get('vehicles');
+  const p = M.registry.get('player');
+  const a = M.registry.get('actors');
+  const near = v.drivableNear(p.position.x, p.position.z, 1e9)[0];
+  if (!near) return { already: false, d: Infinity };
+  const c = near.v;
+  const off = (c.spec ? c.spec.wid : 1.8) * 0.5 + 1.2;
+  const x = c.x + Math.cos(c.yaw) * off;
+  const z = c.z - Math.sin(c.yaw) * off;
+  p.actor.group.position.set(x, a.groundAt(x, z), z);
+  return { already: false, d: near.d };
+};
+
+/**
+ * THE DELIVERY RUN — the state machine, the clock, the sites and the two hooks
+ * a police module will call.
+ *
+ * The pickup is driven at with REAL KEY INPUT, because "drive-through" is the
+ * one claim here that a teleport cannot make: it says a moving car collects the
+ * package without stopping. The other nine sites are staged by placing the car
+ * on them, which walks the same trigger in update() without sitting through
+ * 3 km of city traffic in a suite that has to run on every preset.
+ */
+async function missionSuite(page, check) {
+  const a0 = await page.evaluate(MISSION_API);
+  check('registry publishes the mission service',
+    a0.present && a0.fns.length === 5 && a0.total === 5,
+    a0.present ? `state=${a0.state} total=${a0.total} sites=${a0.sites.length} `
+      + `hooks=[${a0.fns.join(',')}]` : 'no mission service');
+  if (!a0.present) return;
+
+  check('a run is five deliveries laid out as ten sites',
+    a0.sites.length === 10 && a0.legs.length === 9
+    && a0.sites.filter((s) => s.kind === 'pickup').length === 5,
+    `${a0.sites.length} sites, ${a0.legs.length} legs, ${a0.layout.total} m of driving, `
+    + `layout ${a0.layout.id} for seed ${a0.layout.seed}`);
+
+  const audit = await page.evaluate(MISSION_AUDIT);
+  check('every site is on a carriageway, on a lane centre, and routable',
+    audit.bad.length === 0,
+    audit.bad.length ? audit.bad.slice(0, 3).join(' | ')
+      : `${audit.n} sites: worst lane offset ${audit.worstOff} m, all clear of the `
+        + 'junction boxes, all routable from their predecessor');
+  check('no leg of the run is a trivial hop', audit.minLeg >= 95,
+    `shortest leg is ${audit.minLeg} m of route`);
+
+  /* Clean slate: the suites before this one have driven the car around. */
+  await page.evaluate(() => window.__MIRAGE.registry.get('mission').restart());
+  const seat = await page.evaluate(MISSION_SEAT);
+  if (!seat.already) { await page.keyboard.press('e'); await page.waitForTimeout(200); }
+  const seated = await page.evaluate(() => window.__MIRAGE.registry.get('gameplay').mode);
+  check('the player is at the wheel for the delivery checks', seated === 'car',
+    seat.already ? 'already driving' : `walked to a car ${seat.d.toFixed(1)} m away and pressed E`);
+  if (seated !== 'car') return;
+
+  /* ---- 1. drive-through pickup, on real key input ----------------------- */
+  const stage = await page.evaluate(MISSION_STAGE, { index: 0, back: 26 });
+  await page.waitForTimeout(120);
+  const before = await page.evaluate(MISSION_API);
+  await hold(page, 'w', 3000);
+  let s1 = await page.evaluate(MISSION_API);
+  if (s1.state !== 'running') { await hold(page, 'w', 2000); s1 = await page.evaluate(MISSION_API); }
+  check('driving through the pickup collects it without stopping',
+    s1.state === 'running' && s1.carrying && s1.delivered === 0 && s1.current.kind === 'dropoff',
+    `staged ${stage.d.toFixed(1)} m short of the beacon on its own lane, held W: `
+    + `state=${s1.state} carrying=${s1.carrying} next=${s1.current ? s1.current.kind : '-'}`);
+  check('the clock starts at the first pickup, not at boot',
+    before.elapsed === 0 && s1.elapsed > 0 && s1.elapsed < 8,
+    `elapsed was ${before.elapsed} s while idle, ${s1.elapsed.toFixed(2)} s a moment after the pickup`);
+  if (s1.state !== 'running') return;
+
+  /* ---- 2. the bust hooks — no police yet, so call them directly --------- */
+  const pen = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    const was = { elapsed: m.elapsed, carrying: m.carrying, current: m.current, delivered: m.delivered };
+    m.penalise(20);
+    return { was, now: { elapsed: m.elapsed, penalty: m.penalty, carrying: m.carrying,
+      current: m.current, delivered: m.delivered, state: m.state } };
+  });
+  check('a bust penalty adds exactly twenty seconds to the score',
+    Math.abs((pen.now.elapsed - pen.was.elapsed) - 20) < 0.2 && pen.now.penalty === 20
+    && pen.now.state === 'running',
+    `${pen.was.elapsed.toFixed(2)} s -> ${pen.now.elapsed.toFixed(2)} s, of which `
+    + `${pen.now.penalty} s is penalty`);
+  check('a penalty does not cost you the package',
+    pen.now.carrying === pen.was.carrying && pen.now.delivered === pen.was.delivered
+    && JSON.stringify(pen.now.current) === JSON.stringify(pen.was.current));
+
+  const resp = await page.evaluate(() => {
+    const M = window.__MIRAGE;
+    const m = M.registry.get('mission');
+    const v = M.registry.get('vehicles');
+    const t = M.registry.get('terrain');
+    const was = { p: v.heroPosition(), carrying: m.carrying, current: m.current };
+    const at = m.respawn();
+    const now = v.heroPosition();
+    return {
+      at, moved: at ? Math.hypot(now.x - was.p.x, now.z - was.p.z) : 0,
+      onRoad: at ? !!t.isRoad(now.x, now.z) : null,
+      toObjective: at ? Math.hypot(now.x - m.current.x, now.z - m.current.z) : null,
+      radius: m.current ? m.current.radius : null,
+      carrying: m.carrying, sameObjective: JSON.stringify(m.current) === JSON.stringify(was.current),
+      speed: v.heroSpeed(), here: { x: now.x, z: now.z },
+    };
+  });
+  check('respawn puts the car back on a carriageway, stopped',
+    !!resp.at && resp.onRoad && resp.moved > 3 && Math.abs(resp.speed) < 0.01,
+    `moved ${resp.moved.toFixed(1)} m to ${resp.here.x.toFixed(1)}, ${resp.here.z.toFixed(1)} `
+    + `(${resp.at ? resp.at.back : '-'} m back down ${resp.at ? resp.at.street : '-'}), speed ${resp.speed.toFixed(2)}`);
+  check('respawn keeps the package and the objective',
+    resp.carrying === true && resp.sameObjective,
+    `carrying=${resp.carrying}, still driving to the same dropoff=${resp.sameObjective}`);
+  check('respawn does not drop you on the beacon it just cost you',
+    resp.toObjective > resp.radius + 5,
+    `${resp.toObjective.toFixed(1)} m from the objective, whose trigger is ${resp.radius} m`);
+
+  /* A teleport the swept collision test must not undo: a second of real frames
+     with the traffic flowing past it, and the car stays where it was put. */
+  const put = { ...resp.here };
+  await page.waitForTimeout(1000);
+  const settled = await page.evaluate(() => {
+    const p = window.__MIRAGE.registry.get('vehicles').heroPosition();
+    return { x: p.x, z: p.z };
+  });
+  check('the respawned car stays where the respawn put it',
+    Math.hypot(settled.x - put.x, settled.z - put.z) < 1.0,
+    `drifted ${Math.hypot(settled.x - put.x, settled.z - put.z).toFixed(2)} m over 1 s`);
+
+  /* ---- 3. the rest of the run, one site at a time ----------------------- */
+  const advance = [];
+  for (let i = 1; i < 10; i++) {
+    await page.evaluate(MISSION_STAGE, { index: i, back: 0 });
+    await page.waitForTimeout(150);
+    const st = await page.evaluate(MISSION_API);
+    advance.push(`${i}:${st.delivered}${st.carrying ? 'c' : ''}`);
+  }
+  const done = await page.evaluate(MISSION_API);
+  check('the run advances 0 -> 5 deliveries and completes',
+    done.state === 'complete' && done.delivered === 5 && done.current === null
+    && done.carrying === false,
+    `site:delivered ${advance.join(' ')} -> state=${done.state}`);
+
+  const t1 = done.elapsed;
+  await page.waitForTimeout(1200);
+  const after = await page.evaluate(MISSION_API);
+  check('the clock stops on the fifth delivery',
+    Math.abs(after.elapsed - t1) < 0.001 && after.finalTime === t1,
+    `${t1.toFixed(2)} s at the drop, ${after.elapsed.toFixed(2)} s 1.2 s later`);
+  check('the score is the run time plus the penalties',
+    Math.abs(after.elapsed - (after.runTime + after.penalty)) < 0.01 && after.penalty === 20,
+    `${after.runTime.toFixed(2)} s driven + ${after.penalty} s penalty = ${after.elapsed.toFixed(2)} s`);
+
+  const stored = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    let raw = null;
+    try { raw = localStorage.getItem(m.layout.key); } catch { raw = 'unreadable'; }
+    return { best: m.bestTime, beaten: m.beaten, raw, key: m.layout.key, layout: m.layout.id };
+  });
+  check('the first finished run sets the best time and persists it',
+    stored.beaten === true && Math.abs(stored.best - after.elapsed) < 0.01
+    && !!stored.raw && stored.raw.includes(stored.layout),
+    `best ${stored.best.toFixed(2)} s under ${stored.key} = ${stored.raw}`);
+
+  /* ---- 4. restart, and both sides of "beaten" -------------------------- */
+  const re = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    m.restart();
+    return { state: m.state, elapsed: m.elapsed, delivered: m.delivered, penalty: m.penalty,
+      carrying: m.carrying, best: m.bestTime, current: m.current };
+  });
+  check('restart puts the run back to delivery one and keeps the best time',
+    re.state === 'idle' && re.elapsed === 0 && re.delivered === 0 && re.penalty === 0
+    && !re.carrying && re.current.index === 0 && Math.abs(re.best - stored.best) < 0.01,
+    `state=${re.state} elapsed=${re.elapsed} best kept at ${re.best.toFixed(2)} s`);
+
+  // A slower run: the same ten sites, plus ten minutes of penalties.
+  for (let i = 0; i < 10; i++) {
+    await page.evaluate(MISSION_STAGE, { index: i, back: 0 });
+    await page.waitForTimeout(110);
+    if (i === 0) await page.evaluate(() => window.__MIRAGE.registry.get('mission').penalise(600));
+  }
+  const slow = await page.evaluate(MISSION_API);
+  check('a slower run does not overwrite the best time',
+    slow.state === 'complete' && slow.beaten === false
+    && Math.abs(slow.best - stored.best) < 0.01 && slow.elapsed > stored.best,
+    `${slow.elapsed.toFixed(1)} s against a best of ${stored.best.toFixed(2)} s — kept`);
+
+  // And a faster one: no penalty, same ten sites.
+  await page.evaluate(() => window.__MIRAGE.registry.get('mission').restart());
+  for (let i = 0; i < 10; i++) {
+    await page.evaluate(MISSION_STAGE, { index: i, back: 0 });
+    await page.waitForTimeout(110);
+  }
+  const fast = await page.evaluate(MISSION_API);
+  check('a faster run beats it, and the new time is the one that persists',
+    fast.state === 'complete' && fast.beaten === true && fast.elapsed < stored.best
+    && Math.abs(fast.best - fast.elapsed) < 0.01,
+    `${fast.elapsed.toFixed(2)} s beats ${stored.best.toFixed(2)} s`);
+
+  const persisted = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    try { return JSON.parse(localStorage.getItem(m.layout.key)); } catch { return null; }
+  });
+  check('the best time on disk is the best time in the run',
+    persisted && Math.abs(persisted.time - fast.elapsed) < 0.02,
+    persisted ? `localStorage holds ${persisted.time} s for layout ${persisted.layout}`
+      : 'nothing in localStorage');
+
+  /* Leave the world roughly as this suite found it: on foot, run reset. */
+  await page.evaluate(() => window.__MIRAGE.registry.get('mission').restart());
+}
+
 /* ------------------------------------------------------------------- suite -- */
 
 async function runPreset(browser, baseUrl, preset, timeout) {
@@ -2481,6 +2783,10 @@ async function runPreset(browser, baseUrl, preset, timeout) {
   check('gameplay module installed', s0.mode !== null, `mode=${s0.mode}`);
   check('control hint hidden before any input', !s0.hudShown);
   check('gameplay dormant before any input', s0.active === false);
+  check('mission HUD and beacon absent before any input',
+    !s0.missionHudShown && !s0.missionBeacon,
+    `hud=${s0.missionHudShown ? 'visible' : 'transparent'}, `
+    + `beacon=${s0.missionBeacon ? 'IN THE SCENE' : 'not in the scene'}`);
 
   /* ---- the frame itself, before any input has moved the camera ---------
      This has to run here and not with the rest of the district suite: the
@@ -2695,6 +3001,15 @@ async function runPreset(browser, baseUrl, preset, timeout) {
      perturb — and costs nothing: `advance()` steps the traffic, it does not
      stop it, so the AI cars this suite needs to boost are still driving. */
   await possessionSuite(page, check);
+
+  /* ---- 13. the delivery run --------------------------------------------
+     LAST, and for the same reason possession runs after navigation: it stages
+     the car on ten different lanes across the district and finishes with a
+     completed run, which is not a world state anything upstream should have to
+     be robust to. It is also the only suite that writes localStorage — each
+     preset gets a fresh browser context, so it starts with no best time and
+     both sides of "beaten" are exercised inside the suite. */
+  await missionSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,
