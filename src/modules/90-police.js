@@ -48,12 +48,12 @@ const UNITS_FOR_STARS = [0, 1, 2, 3, 4, 5];
 /** Seconds between one unit joining a pursuit and the next. */
 const JOIN_INTERVAL = 3.5;
 /** How much faster than the posted limit a pursuit car drives. */
-const PURSUIT_LIMIT_SCALE = 1.75;
+const PURSUIT_LIMIT_SCALE = 2.0;
 /** And what an off-duty patrol car drives at. */
 const PATROL_LIMIT_SCALE = 1.0;
 /** Where a new unit comes from: at least this far from the player, at most this. */
-const SPAWN_MIN = 90;
-const SPAWN_MAX = 230;
+const SPAWN_MIN = 60;
+const SPAWN_MAX = 190;
 
 /* ------------------------------------------------------------------- state */
 
@@ -230,7 +230,11 @@ function standDown(rec, why = 'heat cleared') {
     a.ignoreSignals = false;
     a.limitScale = PATROL_LIMIT_SCALE;
     a.route = null;
+    // A unit that stands down mid-overtake would ride the wrong side of the
+    // road for the rest of the session; traffic.js eases the offset back.
+    a.passLat = 0;
   }
+  rec.lat = 0; rec.passing = null; rec.passFor = 0; rec.cool = 0;
   if (!rec.pursuing) return;
   rec.pursuing = false;
   rec.role = 'patrol';
@@ -355,12 +359,21 @@ function tickOffences(dt) {
   /* ---- pedestrians ------------------------------------------------------ */
   const peds = S.actors && S.actors.peds;
   if (peds && speed > 3.5) {
-    const reach = hero.spec.len * 0.5 + 0.85;
+    /* THE CAR'S OWN BOX, NOT A CIRCLE AROUND IT. A radius of half the car's
+       length is 3.2 m, which is most of the pavement on either side: the first
+       version booked the player for running somebody down 0.36 s into a run,
+       for driving PAST a pedestrian standing at the kerb. Longitudinal and
+       lateral are tested separately against the actual body. */
+    const halfL = hero.spec.len * 0.5 + 0.30;
+    const halfW = hero.spec.wid * 0.5 + 0.30;
+    const sy = Math.sin(hero.yaw), cy = Math.cos(hero.yaw);
     for (const ped of peds) {
       const p = ped.group ? ped.group.position : ped.position;
       if (!p) continue;
       const dx = p.x - hero.x, dz = p.z - hero.z;
-      if (dx * dx + dz * dz > reach * reach) continue;
+      const fwd = dx * sy + dz * cy;
+      const lat = dx * cy - dz * sy;
+      if (Math.abs(fwd) > halfL || Math.abs(lat) > halfW) continue;
       const last = O.lastPed.get(ped) || -99;
       if (now - last < 4) continue;
       O.lastPed.set(ped, now);
@@ -383,9 +396,14 @@ function tickOffences(dt) {
       if (d > 14) continue;
       const gap = d - rHero - o.spec.len * 0.42;
       const prev = O.prevGap.get(o);
-      O.prevGap.set(o, gap);
-      if (prev === undefined || gap > 0.45) continue;
-      const closing = (prev - gap) / Math.max(dt, 1e-3);
+      O.prevGap.set(o, { gap, at: now });
+      if (gap > 0.45) continue;
+      /* The previous gap has to be from the PREVIOUS FRAME. A car that left the
+         14 m window and came back leaves a stale reading behind it, and the
+         difference over that hole is not a closing speed: the first version
+         booked the player for "ramming a coupe at 175 m/s". */
+      if (!prev || now - prev.at > 0.1) continue;
+      const closing = (prev.gap - gap) / Math.max(dt, 1e-3);
       if (closing < RAM_CLOSING) continue;
       const last = O.lastRam.get(o) || -99;
       if (now - last < 3) continue;
@@ -418,6 +436,11 @@ export function install(ctx) {
   S.offence = makeOffences();
 
   registry.on('navgraph', (g) => { S.navgraph = g; });
+  registry.on('terrain', (t) => {
+    // Only for the overtake's "is there tarmac where I am about to be" test.
+    S.onRoad = t && typeof t.isRoad === 'function'
+      ? (x, z) => { try { return !!t.isRoad(x, z); } catch { return false; } } : null;
+  });
   registry.on('heat', (h) => { S.heat = h; });
   registry.on('gameplay', (g) => { S.gameplay = g; });
   registry.on('actors', (a) => { S.actors = a; });
@@ -529,6 +552,8 @@ export function update(ctx, dt) {
         // a unit any more.
         if (!a) { standDown(r, 'lost its driver'); continue; }
         S.pursuit.plan(r, a, t, d);
+        // ...and get it out from behind whatever it is queuing behind.
+        S.pursuit.overtake(r, a, d, S.vehicles.all, S.onRoad);
       }
       const gap = S.fleet.reduce((m, r) => (r.pursuing
         ? Math.min(m, Math.hypot(r.v.x - t.x, r.v.z - t.z)) : m), Infinity);

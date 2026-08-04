@@ -42,6 +42,42 @@
  * by the same `pickNext`.
  */
 
+/* ------------------------------------------------------- getting past traffic
+ *
+ * Running reds took the pursuer's stopped fraction from 32.3% to 13.3%. What is
+ * left is not the signals and it is not the speed cap: measured over a 90 s
+ * chase, a unit whose cruise is 19.6 m/s averaged 7.1 m/s, and the reasons it
+ * was stopped were carInFront (1161 frames), boxBusy (1444) and noRoom (779).
+ * It is queuing.
+ *
+ * traffic.js already knows how to go round something — but `updatePass` only
+ * fires when the obstacle has been MOTIONLESS for PASS_STILL seconds, which is
+ * the right rule for a wreck and useless behind a bus doing 8 m/s. A police car
+ * with its lights on does not queue behind moving traffic; it uses the other
+ * side of the road.
+ *
+ * So this drives the SAME field the pass manoeuvre uses — `agent.passLat`,
+ * which traffic.js eases the car across per metre travelled — under a policy of
+ * our own, with its own safety test. Nothing in traffic.js changes: it goes on
+ * braking for whatever the offset cone sees, so the overtake cannot drive
+ * through anything, and the moment the lane ahead stops being clear the offset
+ * unwinds.
+ */
+/** Give up on an overtake if the car has not got past in this long. */
+const OVERTAKE_MAX = 9;
+/** How far to the side, metres. Half a lane plus a body — traffic.js's PASS_LAT. */
+const OVERTAKE_LAT = 2.55;
+/** Nothing may be coming the other way inside this many metres of the lane we borrow. */
+const OVERTAKE_CLEAR = 42;
+/** ...and nothing stopped or going our way inside this many. */
+const OVERTAKE_NEAR = 13;
+/** A blocker has to be there this long before we pull out — no swaying. */
+const OVERTAKE_DEBOUNCE = 0.35;
+/** After an abandoned overtake, wait this long before trying again. */
+const OVERTAKE_COOL = 1.5;
+/** Only bother when we are down to this fraction of our own cruise. */
+const OVERTAKE_WHEN = 0.62;
+
 /** Seconds a new first move must hold before the unit commits to it. */
 const HOLD = 0.15;
 /** Metres of the target's own edge that count as "already ahead of me". */
@@ -139,7 +175,100 @@ export function createPursuit(graph) {
     return best;
   }
 
-  return { plan, stats, graph };
+  /**
+   * Steer one pursuing unit out from behind slow traffic, or unwind it.
+   *
+   * @param rec    the unit record (owns `lat`, `passing`, `passFor`, `cool`)
+   * @param a      the traffic.js driver
+   * @param dt     seconds
+   * @param world  every solid vehicle — `vehicles.all`
+   * @param onRoad optional (x,z) -> is there carriageway there
+   */
+  function overtake(rec, a, dt, world, onRoad) {
+    const stand = () => { rec.lat = 0; rec.passing = null; rec.passFor = 0; a.passLat = 0; };
+    if (a.phase !== 'edge') { stand(); return false; }
+    const pose = a.pos || a.pose();
+    const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
+    const cruise = a.edge.speedLimit * (a.limitScale || 1);
+    const rel = (o) => {
+      const dx = o.x - pose.x, dz = o.z - pose.z;
+      return { fwd: dx * sy + dz * cy, lat: dx * cy - dz * sy };
+    };
+
+    /* Is the lane we are borrowing (or about to) clear? Nothing within
+       OVERTAKE_CLEAR metres of the offset line, in either direction, and tarmac
+       under the first few car lengths of it. */
+    const laneClear = (lat, ignore) => {
+      for (const o of world) {
+        if (o === a.v || o === ignore || !o.spec) continue;
+        const r = rel(o);
+        if (r.fwd < -5 || r.fwd > OVERTAKE_CLEAR) continue;
+        if (Math.abs(r.lat - lat) > 2.3) continue;
+        /* A CAR COMING AT YOU AND A CAR SITTING THERE ARE NOT THE SAME HAZARD.
+           The first version needed the borrowed lane clear for 42 m of anything
+           at all — and at a red light the borrowed lane is a queue, so a police
+           car could never get past the one thing it most needs to get past.
+           Something head-on has to be a long way off; something stopped or
+           travelling with us only has to be far enough not to be sideswiped,
+           because the cone brake in traffic.js is what stops us hitting it. */
+        const osp = Math.abs(o.speed || 0);
+        const headOn = osp > 1.5
+          && (Math.sin(o.yaw) * sy + Math.cos(o.yaw) * cy) * Math.sign(o.speed || 1) < -0.5;
+        if (headOn) return false;
+        if (r.fwd < OVERTAKE_NEAR) return false;
+      }
+      if (onRoad) {
+        for (const d of [0, 9, 18]) {
+          // Right of forward (sin, cos) is (-cos, sin) — offsetPose's own normal.
+          const x = pose.x + sy * d - cy * lat;
+          const z = pose.z + cy * d + sy * lat;
+          if (!onRoad(x, z)) return false;
+        }
+      }
+      return true;
+    };
+
+    /* ---- already going round something ---------------------------------- */
+    if (rec.passing) {
+      rec.passFor += dt;
+      const r = rel(rec.passing);
+      const done = rec.passFor > OVERTAKE_MAX
+        || r.fwd < -(a.half + 1.0)                 // it is behind us now
+        || !laneClear(rec.lat, rec.passing);       // somebody wants that lane
+      if (done) { const clean = r.fwd < -(a.half + 1.0); stand(); rec.cool = clean ? 0 : OVERTAKE_COOL; return false; }
+      a.passLat = rec.lat;
+      return true;
+    }
+    if (rec.cool > 0) { rec.cool -= dt; return false; }
+
+    /* ---- worth starting one? -------------------------------------------- */
+    let block = null;
+    for (const o of world) {
+      if (o === a.v || !o.spec) continue;
+      const r = rel(o);
+      if (r.fwd < 0.5 || r.fwd > 24) continue;
+      if (Math.abs(r.lat) > 1.9) continue;         // our own lane, our own axis
+      if (!block || r.fwd < block.fwd) block = { o, fwd: r.fwd, speed: Math.abs(o.speed || 0) };
+    }
+    if (!block || block.speed > cruise * OVERTAKE_WHEN || a.speed > cruise * OVERTAKE_WHEN) {
+      rec.blockedFor = 0;
+      return false;
+    }
+    rec.blockedFor = (rec.blockedFor || 0) + dt;
+    if (rec.blockedFor < OVERTAKE_DEBOUNCE) return false;
+
+    const want = a.edge.side > 0 ? -OVERTAKE_LAT : OVERTAKE_LAT;
+    if (!laneClear(want, block.o)) return false;
+    rec.passing = block.o;
+    rec.passFor = 0;
+    rec.blockedFor = 0;
+    rec.lat = want;
+    a.passLat = want;
+    stats.overtakes = (stats.overtakes || 0) + 1;
+    return true;
+  }
+
+  return { plan, overtake, stats, graph };
 }
 
 export default createPursuit;
