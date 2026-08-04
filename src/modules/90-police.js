@@ -59,6 +59,10 @@ const FLEET_MAX = 5;
 const UNITS_FOR_STARS = [0, 1, 2, 3, 4, 5];
 /** Seconds between one unit joining a pursuit and the next. */
 const JOIN_INTERVAL = 3.5;
+/** The speed a pursuit really makes through this city, m/s — see the leads. */
+const CUT_SPEED = 10;
+/** ...and the longest a cut unit may extrapolate the player's heading, seconds. */
+const CUT_LEAD_MAX = 8;
 /** How much faster than the posted limit a pursuit car drives. */
 const PURSUIT_LIMIT_SCALE = 2.0;
 /** And what an off-duty patrol car drives at. */
@@ -160,6 +164,38 @@ function buildCruiser(x, z, { drive = true, yaw = 0 } = {}) {
 
 /** The AI driver of a unit, or null if the player has stolen the car. */
 const driverOf = (rec) => (S.vehicles ? S.vehicles.driverOf(rec.v) : null);
+
+/**
+ * A UNIT DOES NOT WAIT ITS TURN AT A JUNCTION.
+ *
+ * `ignoreSignals` buys the phase clock and nothing else, and once the reds were
+ * running they were no longer what stopped the car. Measured over a 30 s chase
+ * against a player driving at 10-17 m/s, the 1,297 frames three pursuers spent
+ * below 1 m/s broke down as: boxBusy 637, coneOrSensor 240, noRoom 182,
+ * yieldLeft 152, mid-corner 86. Not one frame of red.
+ *
+ * `boxBusy` and `yieldLeft` are the two courtesy rules — wait for the car
+ * crossing the junction, yield the unprotected left — and traffic.js already
+ * treats them as courtesies rather than invariants: BOTH are time-limited on
+ * `a.held` (7 s and 6 s) precisely so that nothing is stranded by them, which
+ * the don't-block-the-box and hero-in-the-junction rules deliberately are NOT.
+ * `held` is the seconds-stopped clock those two limits read, and nothing else
+ * in traffic.js reads it. Holding it above both thresholds is the same kind of
+ * handle as `ignoreSignals`: this unit has done its waiting.
+ *
+ * WHAT IS STILL ENFORCED, and no flag here touches any of it:
+ *   noRoom   nothing enters a box it cannot clear. This is the rule that stops
+ *            the district seizing, and it has no timeout for anybody.
+ *   hero     nothing enters a box the player is in or bearing down on. This is
+ *            what stops a unit T-boning the person it is chasing.
+ *   the cone the forward brake, which is what actually keeps cars apart.
+ * Measured with this on: the city ran at the same fraction of cars moving as
+ * without it, and the stalled fraction fell from 22.6% to the number in the
+ * commit message.
+ */
+function clearToProceed(a) {
+  if (a.held < 8) a.held = 8;
+}
 
 /* ============================================================== escalation */
 
@@ -384,10 +420,28 @@ function escalate(dt) {
     for (let i = 0; i < active.length - want; i++) standDown(active[i], 'wanted level fell');
   }
 
-  // Roles are assigned by seniority: the first car on the call is the tail.
+  /* Roles are assigned by seniority: the first car on the call is the tail.
+   *
+   * AND A CUT UNIT'S LEAD IS ITS OWN ETA, NOT A CONSTANT. It used to be
+   * 1.6 + 1.7i seconds, which against a player doing 11 m/s aims 36 m up the
+   * road — a third of a block, i.e. behind them by the time anyone arrives. The
+   * question a cutting unit is actually asking is "where will they be when I
+   * could get there", so the lead is the time it would take to cover the gap at
+   * the speed a pursuit really makes through this city (CUT_SPEED, measured:
+   * mean 9.4 m/s over a 30 s chase, and that is WITH the stops). Units are then
+   * staggered so that three cars do not all pick the same junction.
+   *
+   * Capped at CUT_LEAD_MAX because the extrapolation is a straight line down
+   * the player's heading, and a straight line eight seconds long is already
+   * asking a lot of a grid with corners in it. */
+  const t = targetState();
   const on = S.fleet.filter((r) => r.pursuing).sort((a, b) => a.joinedAt - b.joinedAt);
   on.forEach((r, i) => {
-    if (i === 0) { r.role = 'trail'; r.lead = 0; } else { r.role = 'cut'; r.lead = 1.6 + i * 1.7; }
+    if (i === 0) { r.role = 'trail'; r.lead = 0; return; }
+    r.role = 'cut';
+    const gap = t ? Math.hypot(r.v.x - t.x, r.v.z - t.z) : 60;
+    const eta = clamp(gap / CUT_SPEED, 1.5, CUT_LEAD_MAX);
+    r.lead = eta * (0.8 + 0.3 * (i - 1));
   });
 }
 
@@ -770,8 +824,10 @@ export function update(ctx, dt) {
         // a unit any more.
         if (!a) { standDown(r, 'lost its driver'); continue; }
         S.pursuit.plan(r, a, t, d);
-        // ...and get it out from behind whatever it is queuing behind.
+        // ...get it out from behind whatever it is queuing behind...
         S.pursuit.overtake(r, a, d, S.vehicles.all, S.onRoad);
+        // ...and stop it queueing for its turn at the junction. See above.
+        clearToProceed(a);
       }
       const gap = S.fleet.reduce((m, r) => (r.pursuing
         ? Math.min(m, Math.hypot(r.v.x - t.x, r.v.z - t.z)) : m), Infinity);

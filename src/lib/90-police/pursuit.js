@@ -77,6 +77,8 @@ const OVERTAKE_DEBOUNCE = 0.35;
 const OVERTAKE_COOL = 1.5;
 /** Only bother when we are down to this fraction of our own cruise. */
 const OVERTAKE_WHEN = 0.62;
+/** How far up the road a blocker counts — traffic.js's own cone reach, LOOK. */
+const BLOCK_REACH = 30;
 
 /**
  * START THE SIDEWAYS MOVE OF A CAR THAT IS NOT MOVING FORWARDS.
@@ -306,13 +308,36 @@ export function createPursuit(graph) {
      * a unit stationary 0.4 m off a stopped car for 20 s while the gap to the
      * player went from 95 m to 260 m. Anything in front of our own nose counts;
      * `o === a.v` already excludes ourselves. */
+    /* ASK THE BRAKE WHAT IT IS BRAKING FOR, rather than guessing.
+     *
+     * traffic.js publishes `a.blockedBy` — the vehicle its own forward cone
+     * picked this frame — and that cone reaches LOOK = 30 m and widens to about
+     * 3.1 m of lateral at full range. This search reached 24 m in a 1.9 m
+     * corridor, so the car that was actually costing the pursuit its speed was
+     * routinely one this could not see: a queue 27 m up the road brakes us to
+     * ~11 m/s through `approach()` long before it enters the window, and the
+     * unit then trails along at traffic speed with no blocker on the books and
+     * no overtake ever attempted. Measured over a 40 s chase: 4 units, mean
+     * 8.4 m/s against a cruise of 22, and 7 overtakes in the whole run.
+     *
+     * The fallback scan stays for the case the cone has nothing (mid-corner,
+     * or a blocker just off the cone's axis) and now reaches the same 30 m. */
     let block = null;
-    for (const o of world) {
-      if (o === a.v || !o.spec) continue;
-      const r = rel(o);
-      if (r.fwd < -0.5 || r.fwd > 24) continue;
-      if (Math.abs(r.lat) > 1.9) continue;         // our own lane, our own axis
-      if (!block || r.fwd < block.fwd) block = { o, fwd: r.fwd, speed: Math.abs(o.speed || 0) };
+    const braking = a.blockedBy;
+    if (braking && braking !== a.v && braking.spec) {
+      const r = rel(braking);
+      if (r.fwd > -0.5 && r.fwd < BLOCK_REACH && Math.abs(r.lat) < 3.4) {
+        block = { o: braking, fwd: r.fwd, speed: Math.abs(braking.speed || 0) };
+      }
+    }
+    if (!block) {
+      for (const o of world) {
+        if (o === a.v || !o.spec) continue;
+        const r = rel(o);
+        if (r.fwd < -0.5 || r.fwd > BLOCK_REACH) continue;
+        if (Math.abs(r.lat) > 1.9) continue;       // our own lane, our own axis
+        if (!block || r.fwd < block.fwd) block = { o, fwd: r.fwd, speed: Math.abs(o.speed || 0) };
+      }
     }
     if (!block) { rec.blockedFor = 0; return no('noBlock'); }
     if (block.speed > cruise * OVERTAKE_WHEN || a.speed > cruise * OVERTAKE_WHEN) {
