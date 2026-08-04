@@ -28,6 +28,26 @@
  * ONE BEACON, MOVED. The current objective is always marked and nothing else
  * is, because the design says the skill is routing, not searching.
  *
+ * -------------------------------------------------- what the player can see
+ *
+ * A time attack that does not show you the time is not playable, so this module
+ * also owns the readout. THE PANEL, top centre, small mono type in the house
+ * style of 70-gameplay's control hint: the elapsed clock at 32 px, five pips
+ * and "n / 5 DELIVERED", the objective as one verb — COLLECT or DELIVER — with
+ * the straight-line distance to it, the best time (and NEW BEST the moment it
+ * falls), and a wanted stripe read from registry 'heat', which is five hollow
+ * markers until a police module raises it. On the fifth delivery a panel takes
+ * the middle of the frame with the final time, the best, and R to run again.
+ *
+ * THE WAYPOINT IS TWO THINGS, because one is not enough. The beacon (beacon.js)
+ * is a column of light you drive at; it stops answering the question the moment
+ * it leaves the frame, which on a grid with 90-degree turns is most of the run.
+ * So the second half is an arrow pinned to the edge of the screen on the side
+ * the objective is on, with the distance under it (pointer.js — and see there
+ * for why it is not `Vector3.project()`, which points confidently backwards for
+ * anything behind the camera). No minimap: a minimap is a second render of the
+ * city and a second thing to read, for the same answer.
+ *
  * BUSTED COSTS TIME, IT DOES NOT END THE RUN. `penalise(seconds)` and
  * `respawn()` are the two halves of it and `busted()` is both. The package is
  * KEPT: `carrying` is not touched by either, so a bust on the way to a dropoff
@@ -55,6 +75,7 @@
 import { generateSites, DEFAULTS as SITE_DEFAULTS } from '../lib/80-mission/sites.js';
 import { makeBeacon, SPIRE_LAYER } from '../lib/80-mission/beacon.js';
 import { makeMissionHud, formatTime } from '../lib/80-mission/hud.js';
+import { screenPointer, formatDistance } from '../lib/80-mission/pointer.js';
 
 const TAG = '[80-mission]';
 
@@ -442,38 +463,46 @@ function wake(ctx) {
 
 const COLOUR = { pickup: '#ffc24a', dropoff: '#46e6ff', done: '#8affa0' };
 
+/** The two words the whole run is played on. */
+const VERB = { pickup: 'COLLECT', dropoff: 'DELIVER' };
+
+/** Wanted level, read not owned — 0 until a police module raises it. */
+function wanted() {
+  const h = S.heat;
+  if (!h) return 0;
+  if (Number.isFinite(h.stars)) return h.stars;
+  return Number.isFinite(h.level) ? Math.floor(h.level) : 0;
+}
+
+/** Where the arrow and the panel are pointing: the beacon, mid-column. */
+function targetPoint(site) {
+  return { x: site.x, y: (Number.isFinite(site.y) ? site.y : 0) + 6, z: site.z };
+}
+
+/**
+ * The panel — 12 Hz. Everything a player needs to make a decision:
+ * how long they have been running, how many of the five are done, what the
+ * current objective IS and how far it is, what there is to beat, and how much
+ * attention the police are paying.
+ */
 function drawHud(ctx) {
   if (!S.hud) return;
   const site = currentSite();
   const p = playerPoint();
 
-  let headline;
   let objective = null;
   let bearing = null;
   let colour = COLOUR.pickup;
 
   if (S.state === 'complete') {
-    headline = `RUN COMPLETE · ${DELIVERIES}/${DELIVERIES} DELIVERED`;
-    objective = 'R  RUN IT AGAIN';
+    objective = 'RUN COMPLETE';
     colour = COLOUR.done;
-  } else {
-    headline = `DELIVERY ${Math.min(S.delivered + 1, DELIVERIES)} / ${DELIVERIES}`
-      + (S.state === 'idle' ? ' · DRIVE TO THE PICKUP' : '');
-    if (site && p) {
-      const dx = site.x - p.x, dz = site.z - p.z;
-      const d = Math.hypot(dx, dz);
-      objective = `${site.kind === 'pickup' ? 'PICKUP' : 'DROP OFF'} · ${d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(2)} km`}`;
-      colour = COLOUR[site.kind];
-      // Screen-relative bearing: 0 = straight ahead, +90 = to the right.
-      const cam = ctx.camera;
-      const f = S.camFwd || (S.camFwd = new ctx.THREE.Vector3());
-      cam.getWorldDirection(f);
-      const fl = Math.hypot(f.x, f.z) || 1;
-      const fx = f.x / fl, fz = f.z / fl;
-      const rx = -fz, rz = fx;                       // cross(forward, up)
-      const dl = d || 1;
-      bearing = Math.atan2((dx * rx + dz * rz) / dl, (dx * fx + dz * fz) / dl) * 57.29578;
-    }
+  } else if (site && p) {
+    const d = Math.hypot(site.x - p.x, site.z - p.z);
+    objective = `${VERB[site.kind]} · ${formatDistance(d)}`;
+    colour = COLOUR[site.kind];
+    // Screen-relative bearing for the inline pointer: 0 ahead, +90 to the right.
+    bearing = pointerFor(ctx, site).bearing;
   }
 
   let best;
@@ -486,7 +515,85 @@ function drawHud(ctx) {
     best = `BEST --:--.-  ·  R RESTART${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`;
   }
 
-  S.hud.set({ headline, clock: elapsed(), objective, bearing, colour, best });
+  S.hud.set({
+    clock: elapsed(),
+    delivered: S.delivered,
+    total: DELIVERIES,
+    objective,
+    bearing,
+    colour,
+    best,
+    wanted: wanted(),
+  });
+
+  /* The completion panel. It is the only thing on screen that stops being a
+     time-attack readout and starts being a result, so it gets the middle of the
+     frame, the final time at 42 px, and the one key that starts another run. */
+  if (S.state === 'complete') {
+    S.hud.setPanel({
+      time: S.finalTime,
+      beaten: S.beaten,
+      best: S.beaten
+        ? `NEW BEST · previous ${S.prevBest == null ? 'none' : formatTime(S.prevBest)}`
+        : `BEST ${formatTime(S.best)}`,
+      note: `${DELIVERIES} DELIVERIES · ${(runLength() / 1000).toFixed(2)} km`
+        + (S.penalty > 0 ? ` · ${S.penalty.toFixed(0)} s OF PENALTIES` : ''),
+    });
+  } else {
+    S.hud.setPanel(null);
+  }
+}
+
+function runLength() {
+  let m = 0;
+  for (const l of S.legs) m += l.length || 0;
+  return m;
+}
+
+/** Project the objective into the frame. Shared by the panel and the arrow. */
+function pointerFor(ctx, site) {
+  const cam = ctx.camera;
+  const f = S.camFwd || (S.camFwd = new ctx.THREE.Vector3());
+  cam.getWorldDirection(f);
+  const vp = ctx.viewport;
+  const W = vp && vp.width > 0 ? vp.width : window.innerWidth;
+  const H = vp && vp.height > 0 ? vp.height : window.innerHeight;
+  return screenPointer({
+    camPos: cam.position, fwd: f, fov: cam.fov, aspect: cam.aspect || W / H,
+    target: targetPoint(site), width: W, height: H,
+  });
+}
+
+/**
+ * The edge arrow — EVERY frame.
+ *
+ * The beacon answers "where is it" only while it is in the frame. Off the side,
+ * behind you, or behind the block you are driving past, the run's one piece of
+ * information is gone — so an arrow goes to the edge of the screen on the side
+ * the objective is on, with the distance under it. It hides the moment the
+ * beacon is back in frame, because two markers for one thing is noise.
+ *
+ * Per frame this is one getWorldDirection, ~30 flops and at most three style
+ * writes, all of them compositor-only and all of them skipped when nothing
+ * rounded to a different pixel. See pointer.js for why it is not `project()`.
+ */
+function drawPointer(ctx) {
+  if (!S.hud) return;
+  const site = currentSite();
+  if (!site || S.state === 'complete') { S.hud.setEdge(null); return; }
+  const p = pointerFor(ctx, site);
+  if (p.onScreen) { S.hud.setEdge(null); return; }
+  /* The distance under the arrow is the PLAYER's distance, not the camera's.
+     The chase camera sits 9 m behind the car, so reading it off the camera puts
+     two different numbers for one objective on screen at once — 206 m on the
+     panel, 191 m under the arrow. */
+  const me = playerPoint();
+  const d = me ? Math.hypot(site.x - me.x, site.z - me.z) : p.distance;
+  S.hud.setEdge({
+    x: p.x, y: p.y, angle: p.angle,
+    distance: formatDistance(d),
+    colour: COLOUR[site.kind],
+  });
 }
 
 /* ================================================================ install -- */
@@ -600,6 +707,46 @@ export function install(ctx) {
     get awake() { return S.awake; },
 
     /**
+     * Where the objective is ON SCREEN, this frame. The edge arrow is driven
+     * from exactly this, so a test can assert the arrow's side and angle
+     * without reading pixels — and can catch the projection being wrong behind
+     * the camera, which is the one failure an "is it visible" check cannot see.
+     */
+    get pointer() {
+      const site = currentSite();
+      if (!site || !S.ctx) return null;
+      const p = pointerFor(S.ctx, site);
+      return {
+        onScreen: p.onScreen, behind: p.behind,
+        bearing: +p.bearing.toFixed(1), angle: +p.angle.toFixed(1),
+        x: +p.x.toFixed(1), y: +p.y.toFixed(1),
+        distance: +p.distance.toFixed(1),
+      };
+    },
+
+    /** What the player can actually see: panel, edge arrow, completion box. */
+    get hud() {
+      return {
+        shown: !!(S.hud && S.hud.shown),
+        edge: !!(S.hud && S.hud.edgeShown),
+        panel: !!(S.hud && S.hud.panelShown),
+        wanted: wanted(),
+        objective: currentSite() ? VERB[currentSite().kind] : null,
+      };
+    },
+
+    /** The marker: where it is, what colour, how bright for this preset. */
+    get beacon() {
+      if (!S.beacon) return null;
+      const g = S.beacon.group;
+      return {
+        visible: g.visible, x: +g.position.x.toFixed(2), z: +g.position.z.toFixed(2),
+        intensity: +S.beacon.intensity.toFixed(3),
+        parts: Object.keys(S.beacon.parts),
+      };
+    },
+
+    /**
      * Arm the run without waiting for an input event. The clock still does not
      * start until the first pickup — that is the design, and `start()` cannot
      * override it.
@@ -668,4 +815,9 @@ export function update(ctx, dt) {
     S.hudStamp = stamp;
     drawHud(ctx);
   }
+
+  /* The edge arrow, on the other hand, tracks the CAMERA, and a 12 Hz arrow
+     staircases visibly the moment you turn the wheel. It is the cheap half of
+     the HUD, so it runs every frame. */
+  drawPointer(ctx);
 }
