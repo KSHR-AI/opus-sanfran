@@ -187,13 +187,32 @@ function spawnPointFor(t) {
  * while a fresh car costs four slots of a wheel pool that cannot be freed.
  */
 function spawnPursuer(x, z) {
-  let rec = S.fleet.find((r) => !r.pursuing && driverOf(r));
+  /* A RECYCLED UNIT STILL HAS TO COME FROM SOMEWHERE ELSE.
+   *
+   * Recycling is free and building is not, so this used to take the first
+   * stood-down cruiser it could find — wherever it happened to be. A unit that
+   * has just stood down is, by construction, right next to the player, so at
+   * the next raise it was re-recruited on the spot: playtest measured one
+   * answering the call 6 m from the player's bumper, which is not a pursuit
+   * arriving, it is a police car appearing out of nothing in the middle of the
+   * frame. Candidates are filtered to the same distance band a fresh spawn
+   * point is chosen from, and the FARTHEST one wins.
+   *
+   * If nothing is far enough and no new car can be built, this returns null and
+   * escalate() simply tries again on the next JOIN_INTERVAL, by which time the
+   * near unit has driven somewhere. No unit is better than a teleported one. */
+  const t = targetState();
+  const far = (r) => !t || Math.hypot(r.v.x - t.x, r.v.z - t.z) >= SPAWN_MIN;
+  const dist = (r) => (t ? Math.hypot(r.v.x - t.x, r.v.z - t.z) : Infinity);
+  let rec = S.fleet
+    .filter((r) => !r.pursuing && driverOf(r) && far(r))
+    .sort((a, b) => dist(b) - dist(a))[0] || null;
   if (!rec) {
     // The standby car at the kerb has no driver — it is furniture until
     // somebody calls it in. `reseat` is the other half of takeWheel's eviction
     // and puts it back on the lane graph where it stands, which is cheaper than
     // a new car and is the only way the kerbside unit ever gets to do anything.
-    const parked = S.fleet.find((r) => !r.pursuing && !driverOf(r)
+    const parked = S.fleet.find((r) => !r.pursuing && !driverOf(r) && far(r)
       && !(S.vehicles.seated && S.vehicles.hero === r.v));
     if (parked && S.vehicles.reseat && S.vehicles.reseat(parked)) {
       rec = parked;

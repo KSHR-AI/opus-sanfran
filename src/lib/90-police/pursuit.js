@@ -78,6 +78,50 @@ const OVERTAKE_COOL = 1.5;
 /** Only bother when we are down to this fraction of our own cruise. */
 const OVERTAKE_WHEN = 0.62;
 
+/**
+ * START THE SIDEWAYS MOVE OF A CAR THAT IS NOT MOVING FORWARDS.
+ *
+ * This is the difference between an overtake that exists in a field and an
+ * overtake that happens on the road, and it cost the pursuit twenty seconds at
+ * a time until it was found.
+ *
+ * traffic.js eases a car across per METRE TRAVELLED — `step = PASS_PER_M *
+ * lastAdvance` — and it knows perfectly well that a stopped car has no metres
+ * to ease on, so it has an escape hatch: `if (crossing && speed < 0.6) step +=
+ * PASS_CREEP * dt`. But `crossing` is `pass || |jitterNow - jitter| > 0.05`,
+ * and `pass` is traffic.js's OWN manoeuvre state, which a police overtake does
+ * not set. So for us the hatch opens only once the car has already drifted
+ * 5 cm sideways — which it can only do by travelling, which is the thing it
+ * cannot do. Setting `passLat` on a stopped car did nothing at all.
+ *
+ * Measured before this: units sat behind a stopped car for 21.2 s with
+ * `passLat` already at -2.55 and `jitterNow` still on the lane centre, timing
+ * the manoeuvre out at OVERTAKE_MAX and starting it again for ever. Those
+ * stalls were the whole of the "stopped for no reason" bucket — 8,584 of the
+ * 13,871 frames a unit spent under 1 m/s, more than the red lights, the box
+ * rules and the queue put together.
+ *
+ * One nudge past the threshold hands the manoeuvre to traffic.js's own creep at
+ * traffic.js's own rate. We do not move the car; we make it eligible to be
+ * moved by the code that was already written to move it.
+ *
+ * `a.pass` is deliberately NOT set instead. That would arm `crossing` too, but
+ * it hands the manoeuvre's lifetime to `updatePass`, which abandons a pass the
+ * moment its blocker starts moving (`stillFor(o) < 0.4`) — and going round
+ * MOVING traffic is exactly what a police overtake is for and an ordinary car's
+ * is not.
+ */
+function armLateral(a, want) {
+  const j = a.jitter || 0;
+  const now = a.jitterNow || 0;
+  if (Math.abs(now - j) > 0.05) return false;          // already armed
+  /* SET it, do not add to it. Adding 0.06 to a car sitting at jitter - 0.04
+     lands on jitter + 0.02, which is still inside the 0.05 dead band and still
+     not armed — the bug this whole function exists to avoid, one level down. */
+  a.jitterNow = j + Math.sign(((j + want) - now) || 1) * 0.06;
+  return true;
+}
+
 /** Seconds a new first move must hold before the unit commits to it. */
 const HOLD = 0.15;
 /** Metres of the target's own edge that count as "already ahead of me". */
@@ -237,6 +281,9 @@ export function createPursuit(graph) {
         || !laneClear(rec.lat, rec.passing);       // somebody wants that lane
       if (done) { const clean = r.fwd < -(a.half + 1.0); stand(); rec.cool = clean ? 0 : OVERTAKE_COOL; return false; }
       a.passLat = rec.lat;
+      // Idempotent: a no-op once the car is off the lane centre, and the one
+      // thing that gets it moving if it came to a stop mid-manoeuvre.
+      armLateral(a, rec.lat);
       return true;
     }
     if (rec.cool > 0) { rec.cool -= dt; return false; }
@@ -264,6 +311,7 @@ export function createPursuit(graph) {
     rec.blockedFor = 0;
     rec.lat = want;
     a.passLat = want;
+    armLateral(a, want);
     stats.overtakes = (stats.overtakes || 0) + 1;
     return true;
   }
