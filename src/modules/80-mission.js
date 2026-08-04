@@ -26,7 +26,13 @@
  * tunnelled and no swept test is needed.
  *
  * ONE BEACON, MOVED. The current objective is always marked and nothing else
- * is, because the design says the skill is routing, not searching.
+ * is, because the design says the skill is routing, not searching. And because
+ * routing is the skill, the distance on the panel is ROUTE metres down the
+ * one-way lane graph, not the straight line — see routeToSite().
+ *
+ * THE CLOCK IS A WALL CLOCK. It reads performance.now(), not the frame's
+ * simulated dt, because dt is clamped to 50 ms upstream and every frame longer
+ * than that was time the score did not charge for. See tickClock().
  *
  * -------------------------------------------------- what the player can see
  *
@@ -87,6 +93,15 @@ const CAR_RADIUS = SITE_DEFAULTS.radius;
 const FOOT_FACTOR = 0.55;
 /** The bust penalty the design asks for, in seconds. */
 const BUST_PENALTY = 20;
+/**
+ * THE SCORE IS WALL TIME, AND IT HAS TO BE — see tickClock().
+ *
+ * The most a single frame may charge the run. It has to be well above any frame
+ * a playing machine produces (the worst frame measured in a 337 s driven run
+ * was 201 ms) and well below the seconds-long gaps a backgrounded tab produces,
+ * where rAF is throttled to ~1 Hz and the world is not moving at all.
+ */
+const WALL_CAP = 0.30;
 /** How far back down the lane a respawn puts you, in metres, first choice first. */
 const RESPAWN_BACK = [24, 36, 50, 64, 15];
 /** A respawn must not land inside the objective it just cost you. */
@@ -122,6 +137,10 @@ const S = {
   beaten: false,
   runs: 0,
   events: [],             // { at, what, index, detail }
+
+  wallLast: null,         // performance.now() of the previous scored frame
+  wallLost: 0,            // seconds of real time refused by WALL_CAP, for the log
+  fixedDt: false,         // ?fixeddt=1 — score the simulated step, not the clock
 
   beacon: null,
   hud: null,
@@ -213,6 +232,53 @@ function elapsed() {
   return S.clock + S.penalty;
 }
 
+/**
+ * Advance the run clock by REAL TIME, not by the frame's simulated step.
+ *
+ * THE BUG. `src/main.js` hands every module `dt = Math.min(0.05, now - lastT)`,
+ * and this file used to add exactly that. Every frame longer than 50 ms is then
+ * wall time the run never charges you for — so the slower the machine, the
+ * faster the posted time. Instrumented over a real 337.6 s session: 66 frames
+ * over 50 ms (worst 200.7 ms) donated 3.67 s, which is the whole of the 3.19 s
+ * gap between the in-game 309.84 s and the 313.03 s the run actually took. A
+ * worse run measured it at 15.65 s over 454.7 s — 3.4% of the score. A best
+ * time persisted under that rule is not comparable with anything, including
+ * with itself on a different day.
+ *
+ * So the clock reads `performance.now()`, which is what a stopwatch beside the
+ * monitor reads, and the direction of the fix is deliberately unkind: a machine
+ * that stutters now posts a WORSE time, because it took longer. That is the
+ * honest answer and it is the only one under which two times can be compared.
+ *
+ * TWO GUARDS.
+ *   WALL_CAP    one frame may charge at most 0.30 s. A backgrounded tab is
+ *               rAF-throttled to ~1 Hz with the world frozen; charging that is
+ *               charging for time the player could not play. Every second
+ *               refused is counted into `wallLost` and reported, so the cap can
+ *               never quietly eat a real stall.
+ *   document.hidden  the same case, caught before it happens: a hidden tab
+ *               charges the simulated step and nothing else.
+ *
+ * `?fixeddt=1` keeps the old behaviour on purpose. That flag exists so a frame
+ * is reproducible — tools/shot.mjs runs the world at a fixed 1/60 s step — and
+ * a wall clock in a fixed-step world is exactly the non-determinism the flag is
+ * there to remove.
+ */
+function tickClock(d) {
+  const now = (typeof performance !== 'undefined' && performance.now)
+    ? performance.now() : Date.now();
+  const prev = S.wallLast;
+  S.wallLast = now;
+  if (S.state !== 'running') return;
+  if (S.fixedDt || prev == null || (typeof document !== 'undefined' && document.hidden)) {
+    S.clock += d;
+    return;
+  }
+  const wall = Math.max(0, (now - prev) / 1000);
+  if (wall > WALL_CAP) S.wallLost += wall - WALL_CAP;
+  S.clock += Math.min(wall, WALL_CAP);
+}
+
 function restart(why = 'restart') {
   S.state = 'idle';
   S.index = 0;
@@ -221,6 +287,7 @@ function restart(why = 'restart') {
   S.penalty = 0;
   S.finalTime = null;
   S.beaten = false;
+  S.wallLost = 0;
   S.events.length = 0;
   if (S.heat && S.heat.clear) S.heat.clear('mission restart');
   if (S.beacon) S.beacon.setSite(currentSite());
@@ -655,6 +722,7 @@ export function install(ctx) {
    * anything unless it is in the URL, and shot.mjs passes none by default. */
   const P = ctx.params;
   if (P) {
+    S.fixedDt = P.get('fixeddt') === '1';
     const m = P.get('mission');
     S.forceWake = m === '1' || m === 'wake' || m === 'on';
     const b = P.get('missionbeacon');
@@ -688,6 +756,16 @@ export function install(ctx) {
     get runTime() { return +S.clock.toFixed(3); },
     /** Seconds added by busts. Folded into `elapsed`; exposed on its own too. */
     get penalty() { return +S.penalty.toFixed(3); },
+    /**
+     * How the clock is being kept, and what it refused to charge for.
+     * `wall` false means ?fixeddt=1 is on and the score is the simulated step.
+     * `lost` is real seconds the WALL_CAP guard threw away — a backgrounded tab,
+     * or a stall longer than any frame a playing machine produces. It should be
+     * 0 for any run that was actually played, and a test can say so.
+     */
+    get clockSource() {
+      return { wall: !S.fixedDt, cap: WALL_CAP, lost: +S.wallLost.toFixed(3) };
+    },
     /** Packages dropped off so far, 0..5. */
     get delivered() { return S.delivered; },
     /** Deliveries in a run. Five. */
@@ -806,7 +884,7 @@ export function update(ctx, dt) {
   if (!S.sites.length) { buildRun(ctx); if (!S.sites.length) return; }
 
   const d = Math.min(Math.max(dt, 0), 0.05);
-  if (S.state === 'running') S.clock += d;
+  tickClock(d);
 
   /* ---- the trigger --------------------------------------------------- */
   const site = currentSite();
