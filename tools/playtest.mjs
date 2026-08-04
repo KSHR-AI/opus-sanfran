@@ -468,6 +468,16 @@ async function collisionSuite(page, check) {
   // in 5 presets is always within touching distance of where the drive test
   // left the hero, and a clean session of the same preset with nothing parked
   // has zero walkers under 1.5 m of net travel in 22 s.
+  /* KNOWN FLAKY, AND IT IS NOT THE POSSESSION WORK. `boxedIn` only forgives a
+     pedestrian standing next to the car the DRIVE TEST parked; it does not
+     forgive one standing next to overcast-combat's burning wrecks, which
+     spawnWrecks puts at (-2.8, -23.2) and (5.4, -30.6) — on and beside a
+     crosswalk. Measured on a worktree at 92d373f, with no changes of any kind:
+     overcast-combat scores 73/75, failing this check with one walker stuck at
+     (4.9, -80.2) 1.66 m from a parked car, and also failing "cars stop on the
+     approach to a junction" at 71.6 s against a 70 s bound. The same two
+     checks pass on other runs of the same tree. Whoever tightens this should
+     widen `boxedIn` to any stationary vehicle rather than only the hero's. */
   const boxedIn = frozen.filter((i) => c1[i].hero < 3.0).length;
   const stuck = frozen.length - boxedIn;
   check('pedestrians neither stand inside each other nor deadlock',
