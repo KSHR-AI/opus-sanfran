@@ -2538,7 +2538,21 @@ const MISSION_STAGE = ({ index, back }) => {
   const p = g.pointOn(near.edge, s);
   v.place(p.x, p.z, near.edge.yaw);
   if (v.hero) { v.hero.speed = 0; v.hero.steer = 0; }
+  /* Is the run-up actually clear? The site sits on a live carriageway with 129
+     vehicles on it, and staging behind a stopped bus means holding W proves
+     nothing. Reported so the caller can wait for the lane rather than fail. */
+  const fx = Math.sin(near.edge.yaw), fz = Math.cos(near.edge.yaw);
+  let clear = Infinity;
+  for (const c of v.all) {
+    if (c === v.hero) continue;
+    const dx = c.x - p.x, dz = c.z - p.z;
+    const f = dx * fx + dz * fz;
+    if (f <= 0 || f > 40) continue;
+    if (Math.abs(dx * -fz + dz * fx) > 2.4) continue;
+    clear = Math.min(clear, f);
+  }
   return { x: p.x, z: p.z, d: Math.hypot(p.x - site.x, p.z - site.z),
+    clearAhead: clear === Infinity ? 999 : +clear.toFixed(1),
     site: { x: site.x, z: site.z, kind: site.kind } };
 };
 
@@ -2607,20 +2621,34 @@ async function missionSuite(page, check) {
      AI traffic on it: being stopped by a car that pulled out in front is the
      world working, not the trigger failing, and a single attempt would make
      this check a coin flip on traffic. */
-  const stage = await page.evaluate(MISSION_STAGE, { index: 0, back: 24 });
-  await page.waitForTimeout(120);
+  const HERO_XZ = () => {
+    const p = window.__MIRAGE.registry.get('vehicles').heroPosition();
+    return { x: p.x, z: p.z };
+  };
   const before = await page.evaluate(MISSION_API);
   let s1 = null;
+  let stage = null;
   let tries = 0;
-  for (; tries < 3; tries++) {
-    if (tries) await page.evaluate(MISSION_STAGE, { index: 0, back: 24 });
-    await hold(page, 'w', 3000);
+  let moved = 0;
+  for (; tries < 4; tries++) {
+    // Stage, and wait for the run-up to clear if a car is sitting in it.
+    for (let w = 0; w < 6; w++) {
+      stage = await page.evaluate(MISSION_STAGE, { index: 0, back: 18 });
+      if (stage.clearAhead > 22) break;
+      await page.waitForTimeout(700);
+    }
+    await page.waitForTimeout(120);
+    const p0 = await page.evaluate(HERO_XZ);
+    await hold(page, 'w', 3200);
+    const p1 = await page.evaluate(HERO_XZ);
+    moved = Math.hypot(p1.x - p0.x, p1.z - p0.z);
     s1 = await page.evaluate(MISSION_API);
     if (s1.state === 'running') break;
   }
   check('driving through the pickup collects it without stopping',
     s1.state === 'running' && s1.carrying && s1.delivered === 0 && s1.current.kind === 'dropoff',
-    `staged ${stage.d.toFixed(1)} m short of the beacon on its own lane, held W`
+    `staged ${stage.d.toFixed(1)} m short of the beacon on its own lane with `
+    + `${stage.clearAhead} m of clear road ahead, held W and drove ${moved.toFixed(1)} m`
     + `${tries ? ` (${tries + 1} attempts — traffic)` : ''}: `
     + `state=${s1.state} carrying=${s1.carrying} next=${s1.current ? s1.current.kind : '-'}`);
   check('the clock starts at the first pickup, not at boot',
