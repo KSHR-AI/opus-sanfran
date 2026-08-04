@@ -240,6 +240,23 @@ function penalise(seconds = BUST_PENALTY) {
  * respawn that keeps your 30 m/s would put you through the nearest facade on
  * the frame you got control back.
  */
+/**
+ * Is there already a car here? A respawn that materialises the player inside a
+ * parked van is resolved by the collision solver over the next second, which
+ * looks exactly like the game undoing your respawn — and on a lane carrying AI
+ * traffic it can also shunt you several metres. Measured: 1.74 m of drift in
+ * one second on chase-day before this test existed.
+ */
+function occupied(x, z, r = 5.0) {
+  const v = S.vehicles;
+  if (!v || !v.all) return false;
+  for (const c of v.all) {
+    if (c === v.hero) continue;
+    if (Math.hypot(c.x - x, c.z - z) < r) return true;
+  }
+  return false;
+}
+
 function respawn(opts = {}) {
   const p = playerPoint();
   if (!p || !S.navgraph) return null;
@@ -255,6 +272,7 @@ function respawn(opts = {}) {
       if (S.terrain && S.terrain.isRoad && !S.terrain.isRoad(q.x, q.z)) continue;
       if (site && Math.hypot(q.x - site.x, q.z - site.z) < site.radius + RESPAWN_CLEAR) continue;
       if (Math.hypot(q.x - p.x, q.z - p.z) < 4) continue;   // not where we already are
+      if (occupied(q.x, q.z)) continue;                     // and not inside another car
       return { x: q.x, y: q.y, z: q.z, yaw: edge.yaw, edge, s, back };
     }
     return null;
