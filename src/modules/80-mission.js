@@ -410,20 +410,35 @@ function buildRun(ctx) {
 }
 
 /**
- * How bright the marker is allowed to be, from the preset's own sun.
+ * How bright the marker is allowed to be in this preset.
  *
- * The beacon materials are `toneMapped: false` and additive, so they are not
- * touched by ACES or by `toneMappingExposure`: one fixed opacity cannot serve a
- * 3.6-intensity midday sun and dusk's 0.55 at exposure 1.15 both. Sun intensity
- * is the discriminator that separates all five presets in the right order —
- * dusk 0.55, overcast-combat 1.1, chase-day 3.0, onfoot-day / cross-street 3.6
- * — and the curve is deliberately shallow: the dark presets need the marker
- * DIMMER, not absent, because the thing you drive at is also the thing that has
- * to be findable when the streetlights are on.
+ * The beacon materials are `toneMapped: false` and additive, so ACES and
+ * `toneMappingExposure` never touch them: one fixed opacity cannot serve a
+ * midday street and dusk's near-black wet asphalt at exposure 1.15, where the
+ * same column reads as a white slab.
+ *
+ * SUN INTENSITY IS THE WRONG DISCRIMINATOR, which the overcast-combat frame
+ * showed immediately. Its sun is 1.1 — a third of noon — but the scene is a
+ * FLAT WHITE OVERCAST, the brightest background of the five, and the first cut
+ * of this function dimmed the marker to 0.59 there and left a cyan column that
+ * barely separated from the sky. A low sun does not mean a dark frame.
+ *
+ * What an additive mark actually competes with is the luminance BEHIND it, and
+ * the spire is drawn over the sky by definition. Rec.709 luma of the preset's
+ * own sky colour separates the five cleanly and for the right reason:
+ *
+ *   dusk 0x1b2a4d -> 0.16   ->  k 0.60      the only genuinely dark frame
+ *   onfoot-day / cross-street 0x7ab4e8 -> 0.67 -> k 0.96
+ *   overcast-combat 0xa9b5c2 -> 0.70 -> k 0.98
+ *   chase-day 0xa8c4dc -> 0.75 -> k 1.00
  */
 function beaconK(ctx) {
-  const sun = ctx.preset && Number.isFinite(ctx.preset.sunIntensity) ? ctx.preset.sunIntensity : 3;
-  return clamp(0.40 + 0.17 * sun, 0.48, 1);
+  const hex = ctx.preset && Number.isFinite(ctx.preset.skyColor) ? ctx.preset.skyColor : 0x7ab4e8;
+  const r = ((hex >> 16) & 255) / 255;
+  const g = ((hex >> 8) & 255) / 255;
+  const b = (hex & 255) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return clamp(0.48 + 0.72 * lum, 0.48, 1);
 }
 
 /**
@@ -800,7 +815,8 @@ export function update(ctx, dt) {
     if (dx * dx + dz * dz <= r * r) collect(site, p.inCar ? 'on the move' : 'on foot');
   }
 
-  if (S.beacon) S.beacon.step(d);
+  // `p` is where the player is, so the marker can thin out as it is approached.
+  if (S.beacon) S.beacon.step(d, p || undefined);
 
   /* The HUD is written at 12 Hz, not 60. Its finest reading is a tenth of a
      second, the distance is in whole metres and the arrow in whole degrees, so

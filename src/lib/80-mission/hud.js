@@ -74,12 +74,17 @@ export function makeMissionHud(container) {
     /* A SCRIM, not a box. This thing has to be read against a white noon sky,
        against a sunlit facade and against black wet asphalt, and a text shadow
        alone does not carry the 11 px rows over a backlit tree — measured on
-       onfoot-day, where the BEST line sat on foliage and disappeared. The
-       gradient is transparent well before its edges, so there is no panel
-       outline in the frame, only a darkening under the type. */
-    'padding:10px 30px 12px',
-    'background:radial-gradient(ellipse 62% 74% at 50% 42%,'
-      + 'rgba(4,8,14,.62) 0%,rgba(4,8,14,.42) 46%,rgba(4,8,14,0) 100%)',
+       onfoot-day, where the BEST line sat on foliage and disappeared.
+       The radii are 50% BECAUSE A BACKGROUND DOES NOT PAINT OUTSIDE ITS BOX: a
+       wider ellipse is still at a third of its alpha when it reaches the
+       element edge and is guillotined there, which drew a visible dark
+       rectangle on a clear noon sky — exactly the panel outline a scrim is
+       meant to avoid. At 50% it reaches zero ON the box edge, so the padding
+       is what decides how far the shading spreads and there is nothing in the
+       frame but darkening under the type. */
+    'padding:12px 56px 14px',
+    'background:radial-gradient(ellipse 50% 50% at 50% 50%,'
+      + 'rgba(4,8,14,.74) 0%,rgba(4,8,14,.48) 46%,rgba(4,8,14,0) 100%)',
   ].join(';');
 
   el.innerHTML = `

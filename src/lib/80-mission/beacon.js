@@ -179,7 +179,10 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   token.renderOrder = 7;
   group.add(token);
 
-  const state = { t: 0, pulse: 0, site: null, y: 0, k: opts.intensity != null ? opts.intensity : 1 };
+  const state = {
+    t: 0, pulse: 0, site: null, y: 0, near: 1,
+    k: opts.intensity != null ? opts.intensity : 1,
+  };
 
   /** Drop the ring onto whatever the ground does under it. */
   function conformRing(cx, cz) {
@@ -231,13 +234,30 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
     /** A hit — flare, so collecting reads even when the HUD is off-screen. */
     pulse() { state.pulse = 1.6; },
 
-    step(dt) {
+    /**
+     * @param {number} dt
+     * @param {{x:number,z:number}} [viewer]  where the player is, for the near
+     *   fade. Omit and the marker stays at full strength.
+     */
+    step(dt, viewer) {
       if (!group.visible) return;
       state.t += dt;
       state.pulse = Math.max(0, state.pulse - dt * 1.6);
       const breathe = 0.78 + 0.22 * Math.sin(state.t * 2.4);
       const flare = 1 + state.pulse * 1.4;
-      const k = state.k;
+
+      /* NEAR FADE. A marker is for finding a place, not for standing in front
+         of one: at 22 m the column is 190 px wide and additive over a sunlit
+         street, so it whitens the block you are driving into and hides the
+         traffic you are about to hit — measured on onfoot-day at 22 m, which is
+         about two seconds out at city speed. It thins to a quarter by the time
+         you are on the trigger, where you no longer need telling. Full strength
+         is back by 38 m, which is where finding it still matters. */
+      if (viewer) {
+        const d = Math.hypot(group.position.x - viewer.x, group.position.z - viewer.z);
+        state.near = Math.max(0.25, Math.min(1, (d - radius * 0.9) / 28));
+      }
+      const k = state.k * state.near;
       pillarMat.opacity = Math.min(1, 0.30 * breathe * flare * k);
       coreMat.opacity = Math.min(1, 0.26 * (1.6 - breathe * 0.5) * flare * k);
       ringMat.opacity = Math.min(1, 0.62 * breathe * flare * k);
