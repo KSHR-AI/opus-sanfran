@@ -95,9 +95,11 @@ export const DEFAULTS = {
    * Distinct cells of the 3x3 district grid the sites must touch. `null` means
    * "as many as there are sites, up to six" — i.e. at three deliveries every
    * one of the six sites has to be in a cell of its own, which is the strongest
-   * spread a 3x3 grid can ask for and is met on 60 of 60 seeds within a handful
-   * of restarts. A literal here would quietly become unsatisfiable (and so
-   * always fall through to best-effort) if the delivery count ever drops again.
+   * spread this grid can ask for at this count and is met on 60 of 60 seeds
+   * within a handful of restarts. Six is also the CAP: eight sites cannot be
+   * made to occupy eight of nine cells often enough to be a floor, and a
+   * literal here would quietly become unsatisfiable — and so silently fall
+   * through to best-effort for ever — the next time the count changes.
    */
   minCells: null,
 
@@ -219,7 +221,7 @@ export function coverageOf(sites, district, opts = {}) {
     cellsSeen.add(cz * 3 + cx);
   }
   const cells = cellsSeen.size;
-  const needCells = O.minCells == null ? Math.min(sites.length, 9) : O.minCells;
+  const needCells = O.minCells == null ? Math.min(sites.length, 6) : O.minCells;
   const ok = spanX >= O.minSpanX && spanZ >= O.minSpanZ && cells >= needCells;
   return {
     ok,

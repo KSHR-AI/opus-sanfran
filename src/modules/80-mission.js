@@ -232,14 +232,15 @@ function driving() {
 function playerPoint() {
   const v = S.vehicles;
   const g = S.gameplay;
-  const driving_ = driving();
+  const atWheel = driving();
   const pl = S.player;
   const body = pl && pl.position ? pl.position : null;
 
-  if (body && !(driving_ && !g)) {
-    return { x: body.x, y: body.y, z: body.z, inCar: driving_ };
+  // The body, unless there is no 70-gameplay to have carried it onto the car.
+  if (body && !(atWheel && !g)) {
+    return { x: body.x, y: body.y, z: body.z, inCar: atWheel };
   }
-  const p = driving_ && v.hero && v.hero.group ? v.hero.group.position : null;
+  const p = atWheel && v.hero && v.hero.group ? v.hero.group.position : null;
   if (p) return { x: p.x, y: p.y, z: p.z, inCar: true };
   if (body) return { x: body.x, y: body.y, z: body.z, inCar: false };
   return null;
