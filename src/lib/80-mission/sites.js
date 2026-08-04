@@ -192,7 +192,7 @@ export function candidateSites(navgraph, terrain, rng, opts = {}) {
  *
  *   spanX / spanZ  the bounding box of the sites as a fraction of the district.
  *                  The cheap, unfoolable half: a run confined to the top of the
- *                  map cannot have a spanZ of 0.62 whatever else it does.
+ *                  map cannot make the spanZ floor whatever else it does.
  *   cells          distinct cells of a 3x3 grid over the district. A bounding
  *                  box is satisfied by two clusters at opposite corners with
  *                  nothing between them; counting cells is what makes the run
@@ -206,8 +206,8 @@ export function coverageOf(sites, district, opts = {}) {
   if (!sites.length) return { ok: false, spanX: 0, spanZ: 0, cells: 0, score: 0 };
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const s of sites) {
-    if (s.x < x0) x0 = s.x; if (s.x > x1) x1 = s.x;
-    if (s.z < z0) z0 = s.z; if (s.z > z1) z1 = s.z;
+    x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x);
+    z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z);
   }
   const D = district || { minX: x0, maxX: x1, minZ: z0, maxZ: z1 };
   const W = Math.max(1e-6, D.maxX - D.minX);
