@@ -15,7 +15,43 @@
  *
  * Everything is additive, depth-write off, and rendered late (renderOrder 6) so
  * it reads as light rather than as a plastic tube standing in the road.
+ *
+ * ------------------------------------------------------------- reading at range
+ *
+ * THREE PARTS, THREE JOBS, and they are not interchangeable:
+ *
+ *   ring    9.5 m on the road — WHERE the trigger is. Only useful up close.
+ *   pillar  a 26 m column, DEPTH TESTED. Clears traffic, buses, streetlights and
+ *           the props, so from anywhere on the same street you can see the drop
+ *           over the roof of whatever is queued in front of you. It is occluded
+ *           by buildings, which is correct: a marker that punches through a city
+ *           block at eye level stops reading as a place in the world.
+ *   spire   a 1.1 m thin beam, `depthTest: false`, to 78 m. This is the only
+ *           part that answers "over BUILDINGS at range" — it is drawn on top of
+ *           everything, so a dropoff two blocks away is a hairline of light
+ *           standing above the rooftops. It is deliberately the faintest thing
+ *           here (0.13 of an additive pass): at 60 m it is 25 px of haze, at
+ *           300 m it is 5 px, and at no range is it a wall across the frame.
+ *
+ * HEIGHT IS NOT THE LEVER FOR READABILITY. The first cut of this was a 60 m
+ * pillar, which at the 40 m range you actually approach a beacon at fills the
+ * whole vertical frame — the "beacon dominates the shot" failure. Angular width
+ * and contrast are what make a marker legible far away, so the pillar came down
+ * to 26 m and the range work moved to the narrow, always-on-top spire.
+ *
+ * BRIGHTNESS IS PRESET-DEPENDENT, and it has to be. These materials are
+ * `toneMapped: false`, so they bypass ACES entirely: an opacity that reads as a
+ * lit column under a midday sun is a blown-white slab against dusk's near-black
+ * wet road at exposure 1.15. `setIntensity(k)` scales every material, and
+ * 80-mission derives k from the preset's own sun.
  */
+
+/**
+ * The layer the over-the-rooftops spire lives on. Nothing else in this project
+ * touches `.layers`, so bit 1 is free. The main camera enables it; the wet
+ * road's mirror camera does not — see the spire, below.
+ */
+export const SPIRE_LAYER = 1;
 
 export const COLOURS = {
   pickup: 0xffc24a,     // amber — go and get it
@@ -23,17 +59,18 @@ export const COLOURS = {
   done: 0x8affa0,
 };
 
-/** 4 x 64 vertical alpha ramp: solid at the road, gone by the top. */
-function fadeTexture(THREE) {
+/** The column ramp: solid at the road, gone by the top. */
+const PILLAR_RAMP = [[0, 0.95], [0.18, 0.50], [0.50, 0.13], [0.86, 0.02], [1, 0]];
+/** The spire ramp: it has to still be THERE above the rooftops, so it holds. */
+const SPIRE_RAMP = [[0, 0.30], [0.12, 0.95], [0.60, 0.70], [0.88, 0.16], [1, 0]];
+
+/** 4 x 64 vertical alpha ramp, bottom of the texture at the road. */
+function fadeTexture(THREE, stops = PILLAR_RAMP) {
   const c = document.createElement('canvas');
   c.width = 4; c.height = 64;
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 64, 0, 0);
-  grad.addColorStop(0.00, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.18, 'rgba(255,255,255,0.50)');
-  grad.addColorStop(0.50, 'rgba(255,255,255,0.13)');
-  grad.addColorStop(0.86, 'rgba(255,255,255,0.02)');
-  grad.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+  for (const [at, a] of stops) grad.addColorStop(at, `rgba(255,255,255,${a})`);
   g.fillStyle = grad;
   g.fillRect(0, 0, 4, 64);
   const tex = new THREE.CanvasTexture(c);
@@ -50,23 +87,28 @@ function fadeTexture(THREE) {
  */
 export function makeBeacon(THREE, heightAt, opts = {}) {
   const radius = opts.radius != null ? opts.radius : 9.5;
+  /** Column height, metres. Over traffic, under the skyline. */
+  const PILLAR_H = opts.height != null ? opts.height : 26;
+  /** The over-the-rooftops beam. */
+  const SPIRE_H = opts.spire != null ? opts.spire : 78;
   const group = new THREE.Group();
   group.name = 'mission-beacon';
   group.visible = false;
   group.matrixAutoUpdate = true;
 
   const tex = fadeTexture(THREE);
+  const spireTex = fadeTexture(THREE, SPIRE_RAMP);
   const mat = (color, map) => new THREE.MeshBasicMaterial({
     color, map: map || null, transparent: true, opacity: 0.85,
     depthWrite: false, blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide, toneMapped: false, fog: false,
   });
 
-  /* ---- the pillar: a column of light you can see over a parked van -------- */
+  /* ---- the pillar: a column of light you see over a bus, not over a block -- */
   const pillarMat = mat(COLOURS.pickup, tex);
   const pillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 10, 28, 1, true), pillarMat);
-  pillar.position.y = 5.0;
+    new THREE.CylinderGeometry(radius * 0.34, radius * 0.30, PILLAR_H, 28, 1, true), pillarMat);
+  pillar.position.y = PILLAR_H * 0.5;
   pillar.renderOrder = 6;
   pillar.frustumCulled = false;
   group.add(pillar);
@@ -76,11 +118,46 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   const coreMat = mat(COLOURS.pickup, tex);
   coreMat.opacity = 0.4;
   const core = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.10, radius * 0.10, 12, 12, 1, true), coreMat);
-  core.position.y = 6.0;
+    new THREE.CylinderGeometry(radius * 0.10, radius * 0.09, PILLAR_H * 1.05, 12, 1, true), coreMat);
+  core.position.y = PILLAR_H * 0.53;
   core.renderOrder = 6;
   core.frustumCulled = false;
   group.add(core);
+
+  /* ---- the spire: the only part drawn over the city ---------------------- */
+  /* `depthTest: false` — this is the thing that answers "visible over
+     buildings". Kept hairline-thin and very faint so that being on top of the
+     frame at all times is a glint above the roofline and never a bar across
+     the street. renderOrder above the pillar so the two composite in order. */
+  const spireMat = mat(COLOURS.pickup, spireTex);
+  spireMat.depthTest = false;
+  spireMat.opacity = 0.13;
+  const spire = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.30, SPIRE_H, 8, 1, true), spireMat);
+  spire.position.y = SPIRE_H * 0.5;
+  spire.renderOrder = 8;
+  spire.frustumCulled = false;
+  /* AND IT IS KEPT OUT OF THE WET-ROAD MIRROR. 10-terrain-streets renders a
+     planar reflection by re-rendering the scene from a mirrored camera; a 78 m
+     beam that ignores depth reflects into a bright wedge running from the
+     vanishing point to the bottom of the frame, which at dusk is the single
+     most dominating thing in the shot (measured — first cut of this file). The
+     pillar, ring and token still reflect, because a column of light on a wet
+     street is exactly what should be in that mirror. Layer 1 is unused by every
+     other module; the main camera opts into it, the mirror's private camera
+     does not. */
+  spire.layers.set(SPIRE_LAYER);
+  group.add(spire);
+
+  /* Every VERTICAL part comes out of that mirror, not only the spire. A column
+     reflected in a wet road does not read as a reflection: the mirror image of
+     something 26 m tall runs from its base to the bottom edge of the frame,
+     widening as it approaches the downward vanishing point, so at dusk (wetness
+     0.9) the beacon's reflection is several times the on-screen area of the
+     beacon. The RING stays in the mirror — it lies flat on the road, so its
+     reflection is itself, and it is what keeps the marker wet-looking. */
+  pillar.layers.set(SPIRE_LAYER);
+  core.layers.set(SPIRE_LAYER);
 
   /* ---- the ring: exactly the trigger radius, drawn on the road ----------- */
   const SEG = 72;
@@ -102,7 +179,7 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   token.renderOrder = 7;
   group.add(token);
 
-  const state = { t: 0, pulse: 0, site: null, y: 0 };
+  const state = { t: 0, pulse: 0, site: null, y: 0, k: opts.intensity != null ? opts.intensity : 1 };
 
   /** Drop the ring onto whatever the ground does under it. */
   function conformRing(cx, cz) {
@@ -136,9 +213,20 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
       coreMat.color.setHex(c);
       ringMat.color.setHex(c);
       tokenMat.color.setHex(c);
+      spireMat.color.setHex(c);
       group.visible = true;
       state.pulse = 1;
     },
+
+    /**
+     * Global brightness, 0..1+. The materials are `toneMapped: false`, so the
+     * same opacity that reads as light at noon reads as white paint at dusk.
+     * 80-mission derives this from the preset's sun; see its BEACON_K.
+     */
+    setIntensity(k) { state.k = Number.isFinite(k) ? Math.max(0, k) : 1; return state.k; },
+    get intensity() { return state.k; },
+    /** What the marker is made of, for a test that wants to assert on it. */
+    get parts() { return { pillar, core, ring, token, spire }; },
 
     /** A hit — flare, so collecting reads even when the HUD is off-screen. */
     pulse() { state.pulse = 1.6; },
@@ -149,10 +237,12 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
       state.pulse = Math.max(0, state.pulse - dt * 1.6);
       const breathe = 0.78 + 0.22 * Math.sin(state.t * 2.4);
       const flare = 1 + state.pulse * 1.4;
-      pillarMat.opacity = Math.min(1, 0.30 * breathe * flare);
-      coreMat.opacity = Math.min(1, 0.26 * (1.6 - breathe * 0.5) * flare);
-      ringMat.opacity = Math.min(1, 0.62 * breathe * flare);
-      tokenMat.opacity = Math.min(1, 0.9 * flare);
+      const k = state.k;
+      pillarMat.opacity = Math.min(1, 0.30 * breathe * flare * k);
+      coreMat.opacity = Math.min(1, 0.26 * (1.6 - breathe * 0.5) * flare * k);
+      ringMat.opacity = Math.min(1, 0.62 * breathe * flare * k);
+      tokenMat.opacity = Math.min(1, 0.9 * flare * k);
+      spireMat.opacity = Math.min(1, 0.13 * (0.82 + 0.18 * breathe) * flare * k);
       token.rotation.y = state.t * 1.5;
       token.rotation.x = Math.sin(state.t * 1.1) * 0.35;
       token.position.y = 2.6 + Math.sin(state.t * 1.7) * 0.35;
@@ -162,11 +252,12 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
 
     dispose() {
       group.parent && group.parent.remove(group);
-      for (const m of [pillar, core, ring, token]) {
+      for (const m of [pillar, core, ring, token, spire]) {
         m.geometry.dispose();
         m.material.dispose();
       }
       tex.dispose();
+      spireTex.dispose();
     },
   };
 }

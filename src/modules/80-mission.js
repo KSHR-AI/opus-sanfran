@@ -53,7 +53,7 @@
  */
 
 import { generateSites, DEFAULTS as SITE_DEFAULTS } from '../lib/80-mission/sites.js';
-import { makeBeacon } from '../lib/80-mission/beacon.js';
+import { makeBeacon, SPIRE_LAYER } from '../lib/80-mission/beacon.js';
 import { makeMissionHud, formatTime } from '../lib/80-mission/hud.js';
 
 const TAG = '[80-mission]';
@@ -109,6 +109,10 @@ const S = {
   seed: 'mirage-sf',
   storeKey: '',
   genStats: null,
+
+  /* screenshot instrument — ?mission=1 / ?missionbeacon=x,z — see install() */
+  forceWake: false,
+  previewAt: null,
 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -385,6 +389,23 @@ function buildRun(ctx) {
 }
 
 /**
+ * How bright the marker is allowed to be, from the preset's own sun.
+ *
+ * The beacon materials are `toneMapped: false` and additive, so they are not
+ * touched by ACES or by `toneMappingExposure`: one fixed opacity cannot serve a
+ * 3.6-intensity midday sun and dusk's 0.55 at exposure 1.15 both. Sun intensity
+ * is the discriminator that separates all five presets in the right order —
+ * dusk 0.55, overcast-combat 1.1, chase-day 3.0, onfoot-day / cross-street 3.6
+ * — and the curve is deliberately shallow: the dark presets need the marker
+ * DIMMER, not absent, because the thing you drive at is also the thing that has
+ * to be findable when the streetlights are on.
+ */
+function beaconK(ctx) {
+  const sun = ctx.preset && Number.isFinite(ctx.preset.sunIntensity) ? ctx.preset.sunIntensity : 3;
+  return clamp(0.40 + 0.17 * sun, 0.48, 1);
+}
+
+/**
  * Wake up: put the beacon in the world and fade the HUD in.
  *
  * Everything visible this module owns happens HERE, on the first real input,
@@ -402,9 +423,15 @@ function wake(ctx) {
       }
       return S.groundAt ? S.groundAt(x, z) : 0;
     };
-    S.beacon = makeBeacon(ctx.THREE, h, { radius: CAR_RADIUS });
+    S.beacon = makeBeacon(ctx.THREE, h, { radius: CAR_RADIUS, intensity: beaconK(ctx) });
+    // Opt the main camera into the spire's layer. Additive and reversible: no
+    // other module reads or writes .layers, and every existing object stays on
+    // layer 0 where it was. See beacon.js SPIRE_LAYER for why the spire is not
+    // on it in the first place.
+    ctx.camera.layers.enable(SPIRE_LAYER);
     ctx.scene.add(S.beacon.group);
     S.beacon.setSite(currentSite());
+    if (S.previewAt) S.beacon.setSite({ ...S.previewAt });
   }
   if (S.hud) S.hud.reveal();
   console.log(`${TAG} awake — objective ${S.index}: `
@@ -482,6 +509,39 @@ export function install(ctx) {
   ctx.registry.on('player', (p) => { S.player = p; });
   ctx.registry.on('heat', (h) => { S.heat = h; });
   ctx.registry.on('actors', (a) => { if (a && a.groundAt) S.groundAt = a.groundAt; });
+
+  /* ------------------------------------------------- the screenshot instrument
+   *
+   * This module is dormant until a real input, and tools/shot.mjs sends none —
+   * which is what keeps the four judged frames byte-identical, and also means
+   * NEITHER the HUD NOR the beacon can be looked at in a preset frame. "It does
+   * not wreck the screenshots" is then trivially true and completely uninformative:
+   * the honest question is what the frame looks like WITH the marker in it.
+   *
+   *   ?mission=1            wake at boot, no input needed — HUD up, beacon out.
+   *   ?missionbeacon=x,z[,kind]
+   *                         put the beacon at these world coordinates instead of
+   *                         at the objective. Coordinates, not "40 m in front of
+   *                         the camera": a marker floated onto the camera's
+   *                         forward vector is a synthetic frame that proves
+   *                         nothing about a real lane in a real preset view.
+   *
+   * PURELY VISUAL. The trigger in update() reads S.sites, never the beacon, so
+   * a moved beacon cannot collect, skip or fake a delivery. Neither param does
+   * anything unless it is in the URL, and shot.mjs passes none by default. */
+  const P = ctx.params;
+  if (P) {
+    const m = P.get('mission');
+    S.forceWake = m === '1' || m === 'wake' || m === 'on';
+    const b = P.get('missionbeacon');
+    if (b) {
+      const [x, z, kind] = b.split(',');
+      if (Number.isFinite(+x) && Number.isFinite(+z)) {
+        S.previewAt = { x: +x, z: +z, kind: kind === 'dropoff' ? 'dropoff' : 'pickup', radius: CAR_RADIUS };
+        S.forceWake = true;
+      }
+    }
+  }
 
   S.hud = makeMissionHud(ctx.container);
 
@@ -576,7 +636,7 @@ export function update(ctx, dt) {
 
   // Dormant with 70-gameplay: no beacon, no clock, no HUD until real input.
   if (!S.awake) {
-    if (!(S.gameplay && S.gameplay.active)) return;
+    if (!S.forceWake && !(S.gameplay && S.gameplay.active)) return;
     wake(ctx);
   }
   if (!S.sites.length) { buildRun(ctx); if (!S.sites.length) return; }
