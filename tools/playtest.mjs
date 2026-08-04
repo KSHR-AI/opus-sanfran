@@ -1734,10 +1734,21 @@ async function districtSuite(page, check) {
     + `(|x| > 12), across ${sp.move.on} of 10 streets, reaching the outer third of ${sp.move.far}`);
 
   /* ---- 3. drive at each edge -------------------------------------------- */
+  /* ON the car, not 1.7 m off it, and that is not a detail.
+     This suite is about district containment, not about which car E picks, and
+     the two steps that follow it — the facade drive in collisionSuite, and
+     navigationSuite's obstacle — both act on whatever car this one ends up
+     driving. Standing 1.7 m off the kerb made a parked car competitive for the
+     nearest-car search, and then the car the steering test left standing in the
+     northbound lane at (2.8, -128) was never picked up again by anything: it
+     sat there through navigationSuite's whole 200 s window as a SECOND stalled
+     obstacle beside the one that suite means to place. Measured on onfoot-day:
+     89.0 s worst 5 m ball against a 75 s bound, 88.2 s worst junction approach
+     against 70 s. Standing on the car makes it unambiguously the nearest. */
   await page.evaluate(() => {
     const M = window.__MIRAGE;
     const p = M.registry.get('player'), a = M.registry.get('actors'), v = M.registry.get('vehicles');
-    p.actor.group.position.set(v.hero.x + 1.7, a.groundAt(v.hero.x + 1.7, v.hero.z + 1.0), v.hero.z + 1.0);
+    p.actor.group.position.set(v.hero.x, a.groundAt(v.hero.x, v.hero.z), v.hero.z);
   });
   let seated = await page.evaluate(SNAP);
   if (seated.mode !== 'car') {
@@ -2360,9 +2371,17 @@ async function possessionSuite(page, check) {
   const dOld = Math.hypot(onSecond.cam.x - oldCar.x, onSecond.cam.z - oldCar.z);
   const camMoved = Math.hypot(onSecond.cam.x - camOnFirst.x, onSecond.cam.z - camOnFirst.z);
   const sep = Math.hypot(onSecond.x - oldCar.x, onSecond.z - oldCar.z);
+  /* The two distances are the assertion; how far the camera TRAVELLED to get
+     there is reported but not asserted on. It looked like a good third bound
+     and it is not: if the first car happened to be pointing at the second, the
+     rig starts 8.9 m behind car one already on the line between them and only
+     has to slide along it — measured at 9 m of travel for a 27 m separation,
+     ending in a textbook chase position on the new car (8.9 m behind it, 18.7 m
+     from the old one, and 18.7 + 8.9 = the separation). That is the camera
+     following perfectly, and a travel bound failed it. */
   check('taking a second car moves the chase camera onto it',
     onSecond.driving && onSecond.heroIndex === second.i
-    && dNew < 12 && dOld > dNew + 6 && camMoved > 15,
+    && dNew < 12 && dOld > dNew + 6,
     `the two cars are ${sep.toFixed(0)} m apart; the camera ended ${dNew.toFixed(1)} m from `
     + `the new car (index ${second.i}) and ${dOld.toFixed(1)} m from the one just abandoned `
     + `(index ${target.i}), having travelled ${camMoved.toFixed(0)} m from where it sat `
