@@ -1,0 +1,553 @@
+{
+ "probe1": [
+  {
+   "name": "E takes the nearest car",
+   "nearestBefore": [
+    {
+     "key": "coupe",
+     "d": 3.4,
+     "speed": 0
+    },
+    {
+     "key": "pickup",
+     "d": 15.34,
+     "speed": 0
+    },
+    {
+     "key": "van",
+     "d": 19.53,
+     "speed": 0
+    },
+    {
+     "key": "van",
+     "d": 27.03,
+     "speed": 0
+    }
+   ],
+   "got": "coupe",
+   "mode": "car",
+   "heat": {
+    "level": 0,
+    "stars": 0
+   }
+  },
+  {
+   "name": "W into a stopped AI car for 4 s",
+   "jam": {
+    "target": {
+     "x": 3.2,
+     "z": -81.4,
+     "key": "sedan"
+    },
+    "from": {
+     "x": 3.2,
+     "z": -73.4
+    }
+   },
+   "moved": 3.25,
+   "speedAfter": 0.68,
+   "from": {
+    "x": 3.24,
+    "z": -73.42,
+    "yaw": 3.142,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "to": {
+    "x": 3.24,
+    "z": -76.67,
+    "yaw": 3.142,
+    "speed": 0.68,
+    "key": "coupe"
+   }
+  },
+  {
+   "name": "parked ON a future site while objective is 0",
+   "drovenOnto": {
+    "index": 4,
+    "kind": "pickup",
+    "delivery": 3,
+    "x": 30.4683196366299,
+    "y": -19.004326224951626,
+    "z": -321.75,
+    "yaw": -1.5707963267948966,
+    "radius": 9.5,
+    "street": "x-4",
+    "edgeId": "x-4W1:n1_-4>n0_-4"
+   },
+   "wasObjective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   },
+   "stateNow": "idle",
+   "deliveredNow": 0,
+   "objectiveStillIndex": 0,
+   "fired": false
+  },
+  {
+   "name": "walk into the beacon on foot",
+   "startedAt": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   },
+   "collectedMerelyByParking14mShort": false,
+   "modeAfterE": "foot",
+   "player": {
+    "x": -98.75,
+    "y": 7.09,
+    "z": 42.59
+   },
+   "objectiveNow": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   },
+   "state": "idle",
+   "carrying": false,
+   "foot": "radius should be 5.2 m"
+  },
+  {
+   "name": "take another car while carrying a package",
+   "carryingBefore": false,
+   "candidates": [
+    {
+     "key": "coupe",
+     "d": 5.2,
+     "speed": 0,
+     "x": -103.9,
+     "z": 42.6
+    },
+    {
+     "key": "coupe",
+     "d": 14.1,
+     "speed": 0,
+     "x": -89.8,
+     "z": 53.5
+    }
+   ],
+   "modeNow": "car",
+   "carNow": "coupe",
+   "carryingAfter": false,
+   "deliveredNow": 0,
+   "heat": {
+    "level": 0,
+    "stars": 0
+   }
+  },
+  {
+   "name": "boost an occupied car",
+   "tried": {
+    "key": "sedan",
+    "x": 3.4,
+    "z": -80.5,
+    "speed": 4
+   },
+   "took": null,
+   "heatBefore": {
+    "level": 0,
+    "stars": 0
+   },
+   "heatAfter": {
+    "level": 0,
+    "stars": 0
+   },
+   "mode": "foot",
+   "car": "coupe",
+   "consoleTail": [
+    "[70-gameplay] entered coupe at 3.4 m (parked — free)",
+    "[70-gameplay] entered coupe at 3.1 m (parked — free)"
+   ]
+  },
+  {
+   "name": "mission.busted() — the ~20 s penalty (API-only: no police module exists)",
+   "before": {
+    "elapsed": 0,
+    "carrying": false,
+    "penalty": 0,
+    "at": {
+     "x": -103.9,
+     "z": 42.6,
+     "yaw": 0,
+     "speed": 0,
+     "key": "coupe"
+    },
+    "objective": {
+     "index": 0,
+     "kind": "pickup",
+     "delivery": 1,
+     "x": -89.9,
+     "y": 6.3802914232218555,
+     "z": 42.58592474402394,
+     "radius": 9.5,
+     "street": "z-1",
+     "edgeId": "z-1S0:n-1_0>n-1_1"
+    }
+   },
+   "bust": {
+    "penalty": 20,
+    "elapsed": 0,
+    "carrying": false,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": 4.17789709025454,
+     "z": 5.350309080643314,
+     "yaw": 0,
+     "back": 50,
+     "street": "z-1"
+    }
+   },
+   "afterElapsed": 0,
+   "afterCarrying": false,
+   "afterPenalty": 20,
+   "movedTo": {
+    "x": -103.9,
+    "z": 42.6,
+    "yaw": 0,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "objectiveUnchanged": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   }
+  },
+  {
+   "name": "drive at the district boundary",
+   "placed": {
+    "x": 0,
+    "z": 62
+   },
+   "hero": {
+    "x": 0,
+    "z": 62,
+    "yaw": 3.142,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "inDistrict": true,
+   "hudText": " 0 / 5 DELIVERED | 00:00.0 | COLLECT · 36 m | BEST --:--.- · R RESTART · +20s PENALTY | WANTED ",
+   "after10s": {
+    "hero": {
+     "x": 0,
+     "z": 62,
+     "yaw": 3.142,
+     "speed": 0,
+     "key": "coupe"
+    },
+    "inDistrict": true,
+    "objective": {
+     "index": 0,
+     "kind": "pickup",
+     "delivery": 1,
+     "x": -89.9,
+     "y": 6.3802914232218555,
+     "z": 42.58592474402394,
+     "radius": 9.5,
+     "street": "z-1",
+     "edgeId": "z-1S0:n-1_0>n-1_1"
+    },
+    "distance": 33.3
+   }
+  },
+  {
+   "name": "R mid-run",
+   "preR": {
+    "state": "idle",
+    "elapsed": 0,
+    "delivered": 0,
+    "index": 0,
+    "best": null,
+    "penalty": 20
+   },
+   "postR": {
+    "state": "idle",
+    "elapsed": 0,
+    "delivered": 0,
+    "index": 0,
+    "best": null,
+    "penalty": 0
+   },
+   "hudText": " 0 / 5 DELIVERED | 00:00.0 | COLLECT · 34 m | BEST --:--.- · R RESTART | WANTED "
+  },
+  {
+   "name": "R twice more",
+   "state": "idle",
+   "elapsed": 0,
+   "index": 0,
+   "errors": 0
+  },
+  {
+   "name": "persisted best time",
+   "stored": {}
+  }
+ ],
+ "probe2": [
+  {
+   "name": "on foot: 3 s of W+Shift",
+   "from": {
+    "x": 0.39,
+    "y": 0.02,
+    "z": 0.57,
+    "speed": 0.23,
+    "visible": true
+   },
+   "to": {
+    "x": 0.39,
+    "y": 0.73,
+    "z": 15.34,
+    "speed": 5.1,
+    "visible": true
+   },
+   "metres": 14.77,
+   "expected": "~14 m at 5.1 m/s"
+  },
+  {
+   "name": "E pressed with the nearest car out of range",
+   "nearestCarMetres": 16.7,
+   "enterRange": 6,
+   "mode": "foot",
+   "hudBeforeE": " 0 / 5 DELIVERED | 00:00.0 | COLLECT · 94 m | BEST --:--.- · R RESTART | WANTED ",
+   "hudAfterE": " 0 / 5 DELIVERED | 00:00.0 | COLLECT · 94 m | BEST --:--.- · R RESTART | WANTED ",
+   "onScreenFeedback": "none — console only",
+   "consoleTail": [
+    "[70-gameplay] nothing to get into — nearest car is 16.7 m away"
+   ]
+  },
+  {
+   "name": "seated",
+   "mode": "car",
+   "car": "coupe"
+  },
+  {
+   "name": "reached the first pickup by driving",
+   "carrying": true,
+   "state": "running",
+   "elapsed": 0,
+   "objective": {
+    "index": 1,
+    "kind": "dropoff",
+    "delivery": 1,
+    "x": 32.230893355980534,
+    "y": 1.0080141959414277,
+    "z": -15.25,
+    "radius": 9.5,
+    "street": "x0",
+    "edgeId": "x0W0:n1_0>n0_0"
+   },
+   "hudText": " 0 / 5 DELIVERED | 00:00.0 | DELIVER · 131 m | BEST --:--.- · R RESTART | WANTED "
+  },
+  {
+   "name": "leave the car mid-leg and take a DIFFERENT one while carrying",
+   "carA": "coupe",
+   "afterOut": {
+    "mode": "foot",
+    "carrying": true,
+    "player": {
+     "x": -87.97,
+     "y": 5.96,
+     "z": 35.27,
+     "speed": 0,
+     "visible": true
+    },
+    "clockStillRunning": 0.433
+   },
+   "clockAfter1_5sOnFoot": 1.963,
+   "walkedTo": {
+    "d": 2.8,
+    "key": "sedan",
+    "speed": 11
+   },
+   "modeNow": "car",
+   "carNow": "coupe",
+   "carryingStill": true,
+   "delivered": 0,
+   "heat": {
+    "level": 0,
+    "stars": 0
+   }
+  },
+  {
+   "name": "busted() while driving",
+   "mode": "car",
+   "posBefore": {
+    "x": -89.69,
+    "z": 35.22,
+    "yaw": -0.032,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "bust": {
+    "penalty": 20,
+    "elapsed": 22.166,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": 4.489921214546534,
+     "z": 11.218956226030336,
+     "yaw": 0,
+     "back": 24,
+     "street": "z-1"
+    }
+   },
+   "posAfter": {
+    "x": -89.9,
+    "z": 11.22,
+    "yaw": 0,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "moved": 24,
+   "elapsedBefore": 2.166,
+   "elapsedAfter": 22.433,
+   "penalty": 20,
+   "carryingBefore": true,
+   "carryingAfter": true,
+   "hudText": " 0 / 5 DELIVERED | 00:22.4 | DELIVER · 125 m | BEST --:--.- · R RESTART · +20s PENALTY | WANTED "
+  },
+  {
+   "name": "stop short, get out, walk into the beacon",
+   "goal": {
+    "index": 1,
+    "kind": "dropoff",
+    "delivery": 1,
+    "x": 32.230893355980534,
+    "y": 1.0080141959414277,
+    "z": -15.25,
+    "radius": 9.5,
+    "street": "x0",
+    "edgeId": "x0W0:n1_0>n0_0"
+   },
+   "stoppedAt": {
+    "x": 46.69,
+    "z": -15.14,
+    "yaw": 4.717,
+    "speed": 0.27,
+    "key": "coupe"
+   },
+   "distanceWhenStopped": 14.5,
+   "triggeredFromTheCar": false,
+   "outAt": {
+    "x": 46.7,
+    "y": 2.04,
+    "z": -13.42,
+    "speed": 0,
+    "visible": true
+   },
+   "playerAfterWalk": {
+    "x": 21.95,
+    "y": 0.36,
+    "z": -16.55,
+    "speed": 5.1,
+    "visible": true
+   },
+   "walked": 24.9,
+   "distanceNow": 10.4,
+   "objectiveNow": {
+    "index": 2,
+    "kind": "pickup",
+    "delivery": 2,
+    "x": -86.1,
+    "y": -18.10410234944049,
+    "z": -213.91681873761115,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1N0:n-1_-2>n-1_-3"
+   },
+   "delivered": 1,
+   "carrying": false,
+   "footRadius": "documented 5.2 m"
+  },
+  {
+   "name": "boost an occupied car (walk into moving traffic, press E)",
+   "heatBefore": {
+    "level": 0,
+    "stars": 0
+   },
+   "target": {
+    "d": 3.8,
+    "key": "sedan",
+    "speed": 5.9
+   },
+   "modeNow": "car",
+   "carNow": "sedan",
+   "heatAfter": {
+    "level": 1,
+    "stars": 1
+   },
+   "hudText": " 1 / 5 DELIVERED | 01:08.6 | COLLECT · 257 m | BEST --:--.- · R RESTART · +20s PENALTY | WANTED ",
+   "consoleTail": [
+    "[70-gameplay] entered coupe at 4.7 m (parked — free)",
+    "[70-gameplay] entered coupe at 1.7 m (parked — free)",
+    "[70-gameplay] WANTED 1 — boost-occupied: boosted a moving sedan at 5.9 m/s",
+    "[70-gameplay] entered sedan at 3.8 m (OCCUPIED — driver evicted, wanted level up)"
+   ]
+  },
+  {
+   "name": "drive north at the district boundary (z max 72.4)",
+   "at": {
+    "x": 0,
+    "z": 55
+   },
+   "after6s": {
+    "x": 0,
+    "z": 67.47,
+    "yaw": 0,
+    "speed": 0.03,
+    "key": "sedan"
+   },
+   "inDistrict": true,
+   "hudText": " 1 / 5 DELIVERED | 01:15.0 | COLLECT · 294 m | BEST --:--.- · R RESTART · +20s PENALTY | WANTED ",
+   "errors": 0
+  },
+  {
+   "name": "R in the middle of a run",
+   "preR": {
+    "state": "running",
+    "elapsed": 75.311,
+    "delivered": 1,
+    "index": 2,
+    "carrying": false,
+    "penalty": 20,
+    "best": null
+   },
+   "postR": {
+    "state": "idle",
+    "elapsed": 0,
+    "delivered": 0,
+    "index": 0,
+    "carrying": false,
+    "penalty": 0,
+    "best": null
+   },
+   "hudText": " 0 / 5 DELIVERED | 00:00.0 | COLLECT · 93 m | BEST --:--.- · R RESTART | WANTED "
+  }
+ ],
+ "errors": []
+}

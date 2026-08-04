@@ -1,0 +1,627 @@
+{
+ "state": "complete",
+ "delivered": 5,
+ "missionFinalTime": 309.84,
+ "wallClockRunSeconds": 313.03,
+ "frame": {
+  "frames": 39457,
+  "wall": 337.58,
+  "sumDt": 337.49,
+  "clampedDt": 333.82,
+  "over50": 66,
+  "worstMs": 200.7,
+  "fps": 116.9,
+  "clockLostSeconds": 3.67
+ },
+ "storage": {
+  "mirage.mission.best.mirage-sf": "{\"time\":309.84,\"layout\":\"fzdt7e\",\"seed\":\"mirage-sf\",\"at\":\"2026-08-04T07:03:20.479Z\"}"
+ },
+ "afterReload": {
+  "best": 309.84,
+  "state": "idle",
+  "hudText": " 0 / 5 DELIVERED\n00:00.0\nCOLLECT · 100 m\nBEST 05:09.8\nWANTED ",
+  "delivered": 0
+ },
+ "blockedTicks": 825,
+ "totalDriveTicks": 6286,
+ "legs": [
+  {
+   "from": 0,
+   "to": 1,
+   "secs": 23.82
+  },
+  {
+   "from": 1,
+   "to": 2,
+   "secs": 35.14
+  },
+  {
+   "from": 2,
+   "to": 3,
+   "secs": 25.82
+  },
+  {
+   "from": 3,
+   "to": 4,
+   "secs": 27.26
+  },
+  {
+   "from": 4,
+   "to": 5,
+   "secs": 53.31
+  },
+  {
+   "from": 5,
+   "to": 6,
+   "secs": 20.64
+  },
+  {
+   "from": 6,
+   "to": 7,
+   "secs": 21.23
+  },
+  {
+   "from": 7,
+   "to": 8,
+   "secs": 18.59
+  },
+  {
+   "from": 8,
+   "to": 9,
+   "secs": 54.72
+  }
+ ],
+ "log": [
+  {
+   "wall": 1785826663221,
+   "what": "boot",
+   "mode": "foot",
+   "active": true,
+   "awake": true,
+   "player": {
+    "x": 0.38848114693171576,
+    "y": 0.02148938010159185,
+    "z": 0.5873892293699012
+   },
+   "objective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   }
+  },
+  {
+   "wall": 1785826663581,
+   "what": "pressed E",
+   "mode": "car",
+   "car": "coupe",
+   "d": 3.4,
+   "wasMoving": 0
+  },
+  {
+   "wall": 1785826663582,
+   "what": "seated",
+   "mode": "car",
+   "seated": true,
+   "hero": {
+    "x": 3.375,
+    "z": -1.05,
+    "yaw": 3.141592653589793,
+    "speed": 0,
+    "key": "coupe"
+   },
+   "heat": 0
+  },
+  {
+   "wall": 1785826663814,
+   "what": "objective",
+   "index": 0,
+   "kind": "pickup",
+   "delivered": 0,
+   "elapsed": 0,
+   "carrying": false
+  },
+  {
+   "wall": 1785826667796,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -5.3,
+    "z": -13.7
+   },
+   "obj": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   }
+  },
+  {
+   "wall": 1785826674788,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -0.3,
+    "z": -22.4
+   },
+   "obj": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -89.9,
+    "y": 6.3802914232218555,
+    "z": 42.58592474402394,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_0>n-1_1"
+   }
+  },
+  {
+   "wall": 1785826687615,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 0.008,
+   "carrying": true
+  },
+  {
+   "wall": 1785826706201,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 85.9,
+    "z": 58.2
+   },
+   "obj": {
+    "index": 1,
+    "kind": "dropoff",
+    "delivery": 1,
+    "x": 32.230893355980534,
+    "y": 1.0080141959414277,
+    "z": -15.25,
+    "radius": 9.5,
+    "street": "x0",
+    "edgeId": "x0W0:n1_0>n0_0"
+   }
+  },
+  {
+   "wall": 1785826711283,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 86.4,
+    "z": 58.2
+   },
+   "obj": {
+    "index": 1,
+    "kind": "dropoff",
+    "delivery": 1,
+    "x": 32.230893355980534,
+    "y": 1.0080141959414277,
+    "z": -15.25,
+    "radius": 9.5,
+    "street": "x0",
+    "edgeId": "x0W0:n1_0>n0_0"
+   }
+  },
+  {
+   "wall": 1785826722754,
+   "what": "objective",
+   "index": 2,
+   "kind": "pickup",
+   "delivered": 1,
+   "elapsed": 34.812,
+   "carrying": false
+  },
+  {
+   "wall": 1785826722907,
+   "what": "DELIVERED",
+   "n": 1,
+   "elapsed": 34.812
+  },
+  {
+   "wall": 1785826748571,
+   "what": "objective",
+   "index": 3,
+   "kind": "dropoff",
+   "delivered": 1,
+   "elapsed": 60.419,
+   "carrying": true
+  },
+  {
+   "wall": 1785826754212,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -80.5,
+    "z": -243.2
+   },
+   "obj": {
+    "index": 3,
+    "kind": "dropoff",
+    "delivery": 2,
+    "x": -53.12854406838306,
+    "y": 2.3033759180486513,
+    "z": -10.25,
+    "radius": 9.5,
+    "street": "x0",
+    "edgeId": "x0E1:n-1_0>n0_0"
+   }
+  },
+  {
+   "wall": 1785826775828,
+   "what": "objective",
+   "index": 4,
+   "kind": "pickup",
+   "delivered": 2,
+   "elapsed": 87.414,
+   "carrying": false
+  },
+  {
+   "wall": 1785826776010,
+   "what": "DELIVERED",
+   "n": 2,
+   "elapsed": 87.414
+  },
+  {
+   "wall": 1785826788207,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 69,
+    "z": -9.8
+   },
+   "obj": {
+    "index": 4,
+    "kind": "pickup",
+    "delivery": 3,
+    "x": 30.4683196366299,
+    "y": -19.004326224951626,
+    "z": -321.75,
+    "radius": 9.5,
+    "street": "x-4",
+    "edgeId": "x-4W1:n1_-4>n0_-4"
+   }
+  },
+  {
+   "wall": 1785826802443,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 88.2,
+    "z": -77.4
+   },
+   "obj": {
+    "index": 4,
+    "kind": "pickup",
+    "delivery": 3,
+    "x": 30.4683196366299,
+    "y": -19.004326224951626,
+    "z": -321.75,
+    "radius": 9.5,
+    "street": "x-4",
+    "edgeId": "x-4W1:n1_-4>n0_-4"
+   }
+  },
+  {
+   "wall": 1785826829137,
+   "what": "objective",
+   "index": 5,
+   "kind": "dropoff",
+   "delivered": 2,
+   "elapsed": 140.352,
+   "carrying": true
+  },
+  {
+   "wall": 1785826849774,
+   "what": "objective",
+   "index": 6,
+   "kind": "pickup",
+   "delivered": 3,
+   "elapsed": 160.806,
+   "carrying": false
+  },
+  {
+   "wall": 1785826849943,
+   "what": "DELIVERED",
+   "n": 3,
+   "elapsed": 160.806
+  },
+  {
+   "wall": 1785826857082,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -14.7,
+    "z": -392.2
+   },
+   "obj": {
+    "index": 6,
+    "kind": "pickup",
+    "delivery": 4,
+    "x": 86.1,
+    "y": -22.041628379966916,
+    "z": -355.0033096570987,
+    "radius": 9.5,
+    "street": "z1",
+    "edgeId": "z1S0:n1_-5>n1_-4"
+   }
+  },
+  {
+   "wall": 1785826871001,
+   "what": "objective",
+   "index": 7,
+   "kind": "dropoff",
+   "delivered": 3,
+   "elapsed": 181.767,
+   "carrying": true
+  },
+  {
+   "wall": 1785826877050,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 84.1,
+    "z": -317.7
+   },
+   "obj": {
+    "index": 7,
+    "kind": "dropoff",
+    "delivery": 4,
+    "x": 35.93207776041237,
+    "y": -26.372189514220246,
+    "z": -395.9,
+    "radius": 9.5,
+    "street": "x-5",
+    "edgeId": "x-5W0:n1_-5>n0_-5"
+   }
+  },
+  {
+   "wall": 1785826889584,
+   "what": "objective",
+   "index": 8,
+   "kind": "pickup",
+   "delivered": 4,
+   "elapsed": 200.225,
+   "carrying": false
+  },
+  {
+   "wall": 1785826889761,
+   "what": "DELIVERED",
+   "n": 4,
+   "elapsed": 200.225
+  },
+  {
+   "wall": 1785826913259,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -3.5,
+    "z": -102.8
+   },
+   "obj": {
+    "index": 8,
+    "kind": "pickup",
+    "delivery": 5,
+    "x": -3.375,
+    "y": 1.7033835902501195,
+    "z": 31.77238759263419,
+    "radius": 9.5,
+    "street": "z0",
+    "edgeId": "z0S0:n0_0>n0_1"
+   }
+  },
+  {
+   "wall": 1785826916967,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -2.8,
+    "z": -102.9
+   },
+   "obj": {
+    "index": 8,
+    "kind": "pickup",
+    "delivery": 5,
+    "x": -3.375,
+    "y": 1.7033835902501195,
+    "z": 31.77238759263419,
+    "radius": 9.5,
+    "street": "z0",
+    "edgeId": "z0S0:n0_0>n0_1"
+   }
+  },
+  {
+   "wall": 1785826933546,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -3.1,
+    "z": -28
+   },
+   "obj": {
+    "index": 8,
+    "kind": "pickup",
+    "delivery": 5,
+    "x": -3.375,
+    "y": 1.7033835902501195,
+    "z": 31.77238759263419,
+    "radius": 9.5,
+    "street": "z0",
+    "edgeId": "z0S0:n0_0>n0_1"
+   }
+  },
+  {
+   "wall": 1785826937529,
+   "what": "stuck — reversing",
+   "at": {
+    "x": -2.5,
+    "z": -28
+   },
+   "obj": {
+    "index": 8,
+    "kind": "pickup",
+    "delivery": 5,
+    "x": -3.375,
+    "y": 1.7033835902501195,
+    "z": 31.77238759263419,
+    "radius": 9.5,
+    "street": "z0",
+    "edgeId": "z0S0:n0_0>n0_1"
+   }
+  },
+  {
+   "wall": 1785826944305,
+   "what": "objective",
+   "index": 9,
+   "kind": "dropoff",
+   "delivered": 4,
+   "elapsed": 254.225,
+   "carrying": true
+  },
+  {
+   "wall": 1785826958246,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 85.6,
+    "z": 58
+   },
+   "obj": {
+    "index": 9,
+    "kind": "dropoff",
+    "delivery": 5,
+    "x": 66.33768171006814,
+    "y": -14.581696325696633,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n1_-2>n0_-2"
+   }
+  },
+  {
+   "wall": 1785826962062,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 86.3,
+    "z": 58.2
+   },
+   "obj": {
+    "index": 9,
+    "kind": "dropoff",
+    "delivery": 5,
+    "x": 66.33768171006814,
+    "y": -14.581696325696633,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n1_-2>n0_-2"
+   }
+  },
+  {
+   "wall": 1785826970776,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 89.4,
+    "z": 7.6
+   },
+   "obj": {
+    "index": 9,
+    "kind": "dropoff",
+    "delivery": 5,
+    "x": 66.33768171006814,
+    "y": -14.581696325696633,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n1_-2>n0_-2"
+   }
+  },
+  {
+   "wall": 1785826977158,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 89.3,
+    "z": 0.5
+   },
+   "obj": {
+    "index": 9,
+    "kind": "dropoff",
+    "delivery": 5,
+    "x": 66.33768171006814,
+    "y": -14.581696325696633,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n1_-2>n0_-2"
+   }
+  },
+  {
+   "wall": 1785826988796,
+   "what": "stuck — reversing",
+   "at": {
+    "x": 88.7,
+    "z": -76.5
+   },
+   "obj": {
+    "index": 9,
+    "kind": "dropoff",
+    "delivery": 5,
+    "x": 66.33768171006814,
+    "y": -14.581696325696633,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n1_-2>n0_-2"
+   }
+  },
+  {
+   "wall": 1785827000641,
+   "what": "DELIVERED",
+   "n": 5,
+   "elapsed": 309.84
+  },
+  {
+   "wall": 1785827000641,
+   "what": "COMPLETE",
+   "final": 309.84,
+   "best": 309.84,
+   "penalty": 0
+  },
+  {
+   "wall": 1785827004776,
+   "what": "after reload",
+   "best": 309.84,
+   "state": "idle",
+   "hudText": " 0 / 5 DELIVERED\n00:00.0\nCOLLECT · 100 m\nBEST 05:09.8\nWANTED ",
+   "delivered": 0
+  }
+ ],
+ "missionConsole": [
+  "[mirage] discovered 8 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js]",
+  "[70-gameplay] installed — start mode=foot, foot locomotion owned by 60-actors",
+  "[80-mission] run laid out — 10 sites, 3197.1 m of driving over 9 legs (327 / 320 / 467 / 503 / 220 / 189 / 341 / 462 / 368 m), layout fzdt7e, best none yet",
+  "[80-mission] installed — 5 deliveries, seed \"mirage-sf\", dormant until the first input",
+  "[70-gameplay] collision world: 1587 static footprints (646 cylinders, 27 off the grid) in 1718 grid cells, built in 1.10 ms, 11 pedestrians unstuck from walls",
+  "[70-gameplay] engaged in foot mode",
+  "[80-mission] awake — objective 0: pickup at -89.9, 42.6",
+  "[70-gameplay] entered coupe at 3.4 m (parked — free)",
+  "[80-mission] RUN STARTED — five deliveries, clock running",
+  "[80-mission] picked up package 1/5 on the move at -89.9, 42.6 — t=00:00.0",
+  "[80-mission] DELIVERED 1/5 on the move — t=00:34.8",
+  "[80-mission] picked up package 2/5 on the move at -86.1, -213.9 — t=01:00.4",
+  "[80-mission] DELIVERED 2/5 on the move — t=01:27.4",
+  "[80-mission] picked up package 3/5 on the move at 30.5, -321.8 — t=02:20.4",
+  "[80-mission] DELIVERED 3/5 on the move — t=02:40.8",
+  "[80-mission] picked up package 4/5 on the move at 86.1, -355.0 — t=03:01.8",
+  "[80-mission] DELIVERED 4/5 on the move — t=03:20.2",
+  "[80-mission] picked up package 5/5 on the move at -3.4, 31.8 — t=04:14.2",
+  "[80-mission] DELIVERED 5/5 on the move — t=05:09.8",
+  "[80-mission] RUN COMPLETE in 05:09.8 (NEW BEST)",
+  "[mirage] discovered 8 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js]",
+  "[70-gameplay] installed — start mode=foot, foot locomotion owned by 60-actors",
+  "[80-mission] run laid out — 10 sites, 3197.1 m of driving over 9 legs (327 / 320 / 467 / 503 / 220 / 189 / 341 / 462 / 368 m), layout fzdt7e, best 05:09.8",
+  "[80-mission] installed — 5 deliveries, seed \"mirage-sf\", dormant until the first input",
+  "[70-gameplay] collision world: 1587 static footprints (646 cylinders, 27 off the grid) in 1718 grid cells, built in 0.90 ms, 11 pedestrians unstuck from walls",
+  "[70-gameplay] engaged in foot mode",
+  "[80-mission] awake — objective 0: pickup at -89.9, 42.6"
+ ]
+}
