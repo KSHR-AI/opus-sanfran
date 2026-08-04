@@ -1,0 +1,577 @@
+/**
+ * 80-mission — THE DELIVERY RUN. The thing that makes this a game you can
+ * finish.
+ *
+ * Until this file there was a city, traffic, a body, a car you could take and a
+ * wanted level, and nothing whatsoever to DO with any of it: no goal, no clock,
+ * no end. A run is now five deliveries. The timer starts on the first pickup
+ * and stops on the fifth delivery, total elapsed time is the score, and the
+ * best time survives between runs.
+ *
+ * -------------------------------------------------------------- the design
+ *
+ * FIVE DELIVERIES, TEN SITES. Alternating pickup / dropoff, laid out on the
+ * lane graph by src/lib/80-mission/sites.js — see that file for why a site is
+ * `pointOn(edge, s)` and never "a point near a road", and for the four
+ * predicates every site is rejected against before it is accepted. The layout
+ * is deterministic per seed, which is what makes a persisted best time mean
+ * anything.
+ *
+ * DRIVE-THROUGH. Touching the beacon in a car collects it. There is no stop, no
+ * dismount, no button: this is a time attack, and "park, press E, walk three
+ * metres, press E" is four seconds of nothing, five times over, ten times a
+ * run. The radius is 9.5 m in a car (5.2 m on foot, because a pedestrian who
+ * walks into a beacon should not be told to go and find a car). At the boost
+ * ceiling of 46 m/s a car crosses 0.77 m per frame, so a 19 m chord cannot be
+ * tunnelled and no swept test is needed.
+ *
+ * ONE BEACON, MOVED. The current objective is always marked and nothing else
+ * is, because the design says the skill is routing, not searching.
+ *
+ * BUSTED COSTS TIME, IT DOES NOT END THE RUN. `penalise(seconds)` and
+ * `respawn()` are the two halves of it and `busted()` is both. The package is
+ * KEPT: `carrying` is not touched by either, so a bust on the way to a dropoff
+ * puts you back on the road still holding the thing, ~20 s worse off. No police
+ * exist yet — this is the hook they will call, and it is unit-tested by calling
+ * it directly (tools/playtest.mjs, missionSuite).
+ *
+ * ----------------------------------------------------------- what it touches
+ *
+ * NOTHING. It publishes registry 'mission' and reads 'navgraph', 'terrain',
+ * 'vehicles', 'gameplay', 'player', 'actors' and 'heat'. It adds one Group to
+ * the scene and one fixed DOM element. No other module was edited.
+ *
+ * DORMANCY (the screenshot contract). Like 70-gameplay it is a hard no-op until
+ * a real input event: the beacon is not added to the scene and the HUD is a
+ * fully transparent, pre-layerised element until then. tools/shot.mjs sends no
+ * input, so every preset screenshot is unchanged with this module loaded.
+ *
+ * CONTROLS.  R — restart the run.
+ */
+
+import { generateSites, DEFAULTS as SITE_DEFAULTS } from '../lib/80-mission/sites.js';
+import { makeBeacon } from '../lib/80-mission/beacon.js';
+import { makeMissionHud, formatTime } from '../lib/80-mission/hud.js';
+
+const TAG = '[80-mission]';
+
+/** Deliveries in a run. The design says five. */
+const DELIVERIES = 5;
+/** Trigger radius in a car, metres. Generous on purpose. */
+const CAR_RADIUS = SITE_DEFAULTS.radius;
+/** On foot. Smaller, because a body is not doing 40 m/s. */
+const FOOT_FACTOR = 0.55;
+/** The bust penalty the design asks for, in seconds. */
+const BUST_PENALTY = 20;
+/** How far back down the lane a respawn puts you, in metres, first choice first. */
+const RESPAWN_BACK = [24, 36, 50, 64, 15];
+/** A respawn must not land inside the objective it just cost you. */
+const RESPAWN_CLEAR = 14;
+
+const S = {
+  ready: false,
+  awake: false,           // has a real input happened? (mirrors gameplay.active)
+  ctx: null,
+  THREE: null,
+  registry: null,
+
+  navgraph: null,
+  terrain: null,
+  vehicles: null,
+  gameplay: null,
+  player: null,
+  groundAt: null,
+  heat: null,
+
+  /* ---- the run ---- */
+  state: 'idle',          // 'idle' -> 'running' -> 'complete'
+  sites: [],              // 10, alternating pickup / dropoff
+  legs: [],
+  layout: '',             // fingerprint of the site list; best times are keyed on it
+  index: 0,               // which site is the current objective
+  delivered: 0,
+  clock: 0,               // seconds of run time
+  penalty: 0,             // seconds added by busts
+  finalTime: null,
+  best: null,             // seconds, from localStorage
+  prevBest: null,         // what the best was before the run that just finished
+  beaten: false,
+  runs: 0,
+  events: [],             // { at, what, index, detail }
+
+  beacon: null,
+  hud: null,
+  hudAttached: false,
+  seed: 'mirage-sf',
+  storeKey: '',
+  genStats: null,
+  lastReport: -1,
+};
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+/* ============================================================ the run state */
+
+function currentSite() {
+  if (S.state === 'complete') return null;
+  return S.sites[S.index] || null;
+}
+
+/** Where the player IS, for trigger purposes: the car if seated, else the body. */
+function playerPoint() {
+  const v = S.vehicles;
+  if (v && v.seated) {
+    const p = v.hero && v.hero.group ? v.hero.group.position : null;
+    if (p) return { x: p.x, y: p.y, z: p.z, inCar: true };
+  }
+  const pl = S.player;
+  if (pl && pl.position) return { x: pl.position.x, y: pl.position.y, z: pl.position.z, inCar: false };
+  return null;
+}
+
+function log(what, detail) {
+  S.events.push({ at: +S.clock.toFixed(2), what, index: S.index, detail });
+  if (S.events.length > 64) S.events.shift();
+}
+
+/**
+ * Collect the current site. The ONE place the state machine advances.
+ *
+ * A pickup while idle is what starts the clock — not module install, not the
+ * first key press. The fifth dropoff is what stops it.
+ */
+function collect(site, how) {
+  if (site.kind === 'pickup') {
+    if (S.state === 'idle') {
+      S.state = 'running';
+      S.clock = 0;              // the penalty bank, if any, survives — see penalise
+      S.runs++;
+      console.log(`${TAG} RUN STARTED — five deliveries, clock running`);
+    }
+    S.index++;
+    log('pickup', `delivery ${site.delivery} picked up ${how}`);
+    console.log(`${TAG} picked up package ${site.delivery}/${DELIVERIES} ${how} `
+      + `at ${site.x.toFixed(1)}, ${site.z.toFixed(1)} — t=${formatTime(elapsed())}`);
+  } else {
+    S.delivered++;
+    S.index++;
+    log('delivery', `delivery ${site.delivery} dropped ${how}`);
+    console.log(`${TAG} DELIVERED ${S.delivered}/${DELIVERIES} ${how} — t=${formatTime(elapsed())}`);
+    if (S.delivered >= DELIVERIES) finish();
+  }
+  if (S.beacon) {
+    S.beacon.pulse();
+    S.beacon.setSite(currentSite());
+  }
+}
+
+function finish() {
+  S.state = 'complete';
+  S.finalTime = elapsed();
+  S.prevBest = S.best;
+  S.beaten = S.best == null || S.finalTime < S.best;
+  if (S.beaten) {
+    S.best = S.finalTime;
+    saveBest(S.finalTime);
+  }
+  log('complete', `${S.finalTime.toFixed(2)} s`);
+  console.log(`${TAG} RUN COMPLETE in ${formatTime(S.finalTime)} `
+    + `(${S.penalty ? `${S.penalty.toFixed(0)} s of that is penalties, ` : ''}`
+    + `${S.beaten ? 'NEW BEST' : `best is ${formatTime(S.best)}`})`);
+}
+
+function elapsed() {
+  if (S.state === 'idle') return 0;
+  return S.clock + S.penalty;
+}
+
+function restart(why = 'restart') {
+  S.state = 'idle';
+  S.index = 0;
+  S.delivered = 0;
+  S.clock = 0;
+  S.penalty = 0;
+  S.finalTime = null;
+  S.beaten = false;
+  S.events.length = 0;
+  if (S.heat && S.heat.clear) S.heat.clear('mission restart');
+  if (S.beacon) S.beacon.setSite(currentSite());
+  console.log(`${TAG} ${why} — back to delivery 1 of ${DELIVERIES}, clock zeroed`);
+  return true;
+}
+
+/* ------------------------------------------------------------- the busted -- */
+
+/**
+ * Add time to the run. Phase 4 calls this when the player is arrested.
+ *
+ * It works in EVERY state, deliberately, and each one means something:
+ *   running   the obvious case — the score goes up by `seconds`.
+ *   idle      banked. You were busted before your first pickup; it still costs
+ *             you, and it lands the moment the clock starts. The alternative is
+ *             a free crime spree before the run "counts", which is exactly the
+ *             hole a player would drive through.
+ *   complete  ignored. The run is scored; nothing can change it but a restart.
+ */
+function penalise(seconds = BUST_PENALTY) {
+  const s = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  if (S.state === 'complete' || s === 0) return S.penalty;
+  S.penalty += s;
+  log('penalty', `${s.toFixed(1)} s`);
+  console.log(`${TAG} +${s.toFixed(0)} s penalty — total ${S.penalty.toFixed(0)} s, `
+    + `elapsed now ${formatTime(elapsed())}`);
+  return S.penalty;
+}
+
+/**
+ * Put the player back on the road near where they were, KEEPING the package.
+ *
+ * Nothing here touches `index` or `delivered`, which is the whole of "you keep
+ * your package": the objective you were driving to is still the objective.
+ *
+ * WHERE. Back down the lane you were on, far enough that the respawn is a
+ * setback and not a checkpoint, and never inside the current objective's
+ * trigger — respawning onto the beacon would hand out a delivery as a reward
+ * for being arrested. It walks RESPAWN_BACK in order and takes the first
+ * position that is on the graph and clear of the objective.
+ *
+ * The car is faced with traffic (`edge.yaw` is the vehicles convention) and its
+ * speed is zeroed, which is what `releaseWheel` does when it drops a car — a
+ * respawn that keeps your 30 m/s would put you through the nearest facade on
+ * the frame you got control back.
+ */
+function respawn(opts = {}) {
+  const p = playerPoint();
+  if (!p || !S.navgraph) return null;
+  const site = currentSite();
+  const near = S.navgraph.nearestEdge(p.x, p.z);
+  if (!near) return null;
+
+  let spot = null;
+  const tryEdge = (edge, s0) => {
+    for (const back of RESPAWN_BACK) {
+      const s = clamp(s0 - back, edge.stopLine.from + 3, Math.max(edge.stopLine.from + 3, edge.stopLine.to - 3));
+      const q = S.navgraph.pointOn(edge, s);
+      if (S.terrain && S.terrain.isRoad && !S.terrain.isRoad(q.x, q.z)) continue;
+      if (site && Math.hypot(q.x - site.x, q.z - site.z) < site.radius + RESPAWN_CLEAR) continue;
+      if (Math.hypot(q.x - p.x, q.z - p.z) < 4) continue;   // not where we already are
+      return { x: q.x, y: q.y, z: q.z, yaw: edge.yaw, edge, s, back };
+    }
+    return null;
+  };
+
+  spot = tryEdge(near.edge, near.s);
+  if (!spot) {
+    // The whole edge was inside the objective (a bust ON the beacon). Fall back
+    // to any other edge that leads here, then to the far end of this one.
+    for (const conn of near.edge.from ? near.edge.from.in : []) {
+      spot = tryEdge(conn, conn.length);
+      if (spot) break;
+    }
+  }
+  if (!spot) return null;
+
+  const v = S.vehicles;
+  if (v && v.seated && v.place) {
+    v.place(spot.x, spot.z, spot.yaw);
+    // placeVehicle does not touch speed; releaseWheel is the only thing that
+    // zeroes it, and we are not releasing. Same field, same reason.
+    const hero = v.hero;
+    if (hero) { hero.speed = 0; hero.steer = 0; }
+  } else if (S.player && S.player.actor) {
+    const g = S.groundAt ? S.groundAt(spot.x, spot.z) : spot.y;
+    S.player.actor.group.position.set(spot.x, g, spot.z);
+    S.player.actor.group.rotation.y = spot.yaw + Math.PI;
+    S.player.actor.speed = 0;
+  }
+  log('respawn', `${spot.back} m back on ${spot.edge.streetId}`);
+  console.log(`${TAG} respawned ${spot.back} m back at ${spot.x.toFixed(1)}, ${spot.z.toFixed(1)} `
+    + `on ${spot.edge.streetId} — still carrying=${carrying()}`);
+  return { x: spot.x, y: spot.y, z: spot.z, yaw: spot.yaw, back: spot.back, street: spot.edge.streetId };
+}
+
+function carrying() { return S.state !== 'complete' && S.index % 2 === 1; }
+
+/* ================================================================== storage */
+
+/**
+ * Best time, per district seed AND per site layout.
+ *
+ * The layout fingerprint is not belt-and-braces: a best time set on a different
+ * set of ten beacons is not a time on THIS run, and if the generator is ever
+ * retuned every stored time silently becomes a lie. Mismatched layouts are
+ * ignored (and kept, so switching back restores your time).
+ */
+function bestStore() {
+  try {
+    const raw = localStorage.getItem(S.storeKey);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' ? v : null;
+  } catch { return null; }
+}
+
+function loadBest() {
+  const v = bestStore();
+  if (!v) return null;
+  if (v.layout && v.layout !== S.layout) {
+    console.log(`${TAG} stored best ${formatTime(v.time)} was set on a different site `
+      + 'layout — ignored');
+    return null;
+  }
+  return Number.isFinite(v.time) ? v.time : null;
+}
+
+function saveBest(t) {
+  try {
+    localStorage.setItem(S.storeKey, JSON.stringify({
+      time: +t.toFixed(2), layout: S.layout, seed: S.seed, at: new Date().toISOString(),
+    }));
+    return true;
+  } catch { return false; }
+}
+
+function fingerprint(sites) {
+  let h = 0x811c9dc5;
+  for (const s of sites) {
+    const str = `${s.kind}${s.x.toFixed(1)}${s.z.toFixed(1)}`;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  }
+  return h.toString(36);
+}
+
+/* =================================================================== build */
+
+function buildRun(ctx) {
+  if (!S.navgraph || S.sites.length) return false;
+  const rng = ctx.rng.fork('80-mission');
+  const gen = generateSites({ navgraph: S.navgraph, terrain: S.terrain, rng },
+    { deliveries: DELIVERIES, radius: CAR_RADIUS });
+  if (!gen.ok) {
+    console.warn(`${TAG} could not lay out a run: ${gen.reason}`);
+    return false;
+  }
+  S.sites = gen.sites;
+  S.legs = gen.legs;
+  S.genStats = { candidates: gen.candidates, restarts: gen.restarts, total: gen.total };
+  S.layout = fingerprint(gen.sites);
+  S.storeKey = `mirage.mission.best.${S.seed}`;
+  S.best = loadBest();
+  console.log(`${TAG} run laid out — ${gen.sites.length} sites, ${gen.total} m of driving `
+    + `over ${gen.legs.length} legs (${gen.legs.map((l) => Math.round(l.length)).join(' / ')} m), `
+    + `layout ${S.layout}, best ${S.best == null ? 'none yet' : formatTime(S.best)}`);
+  return true;
+}
+
+/**
+ * Wake up: put the beacon in the world and fade the HUD in.
+ *
+ * Everything visible this module owns happens HERE, on the first real input,
+ * and never at install — which is what keeps the preset screenshots identical.
+ */
+function wake(ctx) {
+  if (S.awake) return;
+  S.awake = true;
+  if (!S.sites.length) buildRun(ctx);
+  if (!S.beacon && S.sites.length) {
+    const h = (x, z) => {
+      if (S.terrain && S.terrain.heightAt) {
+        const y = S.terrain.heightAt(x, z);
+        if (Number.isFinite(y)) return y;
+      }
+      return S.groundAt ? S.groundAt(x, z) : 0;
+    };
+    S.beacon = makeBeacon(ctx.THREE, h, { radius: CAR_RADIUS });
+    ctx.scene.add(S.beacon.group);
+    S.beacon.setSite(currentSite());
+  }
+  if (S.hud) S.hud.reveal();
+  console.log(`${TAG} awake — objective ${S.index}: `
+    + `${currentSite() ? `${currentSite().kind} at ${currentSite().x.toFixed(1)}, ${currentSite().z.toFixed(1)}` : 'none'}`);
+}
+
+/* ==================================================================== hud -- */
+
+const COLOUR = { pickup: '#ffc24a', dropoff: '#46e6ff', done: '#8affa0' };
+
+function drawHud(ctx) {
+  if (!S.hud) return;
+  const site = currentSite();
+  const p = playerPoint();
+
+  let headline;
+  let objective = null;
+  let bearing = null;
+  let colour = COLOUR.pickup;
+
+  if (S.state === 'complete') {
+    headline = `RUN COMPLETE · ${DELIVERIES}/${DELIVERIES} DELIVERED`;
+    objective = 'R  RUN IT AGAIN';
+    colour = COLOUR.done;
+  } else {
+    headline = `DELIVERY ${Math.min(S.delivered + 1, DELIVERIES)} / ${DELIVERIES}`
+      + (S.state === 'idle' ? ' · DRIVE TO THE PICKUP' : '');
+    if (site && p) {
+      const dx = site.x - p.x, dz = site.z - p.z;
+      const d = Math.hypot(dx, dz);
+      objective = `${site.kind === 'pickup' ? 'PICKUP' : 'DROP OFF'} · ${d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(2)} km`}`;
+      colour = COLOUR[site.kind];
+      // Screen-relative bearing: 0 = straight ahead, +90 = to the right.
+      const cam = ctx.camera;
+      const f = S.camFwd || (S.camFwd = new ctx.THREE.Vector3());
+      cam.getWorldDirection(f);
+      const fl = Math.hypot(f.x, f.z) || 1;
+      const fx = f.x / fl, fz = f.z / fl;
+      const rx = -fz, rz = fx;                       // cross(forward, up)
+      const dl = d || 1;
+      bearing = Math.atan2((dx * rx + dz * rz) / dl, (dx * fx + dz * fz) / dl) * 57.29578;
+    }
+  }
+
+  let best;
+  if (S.state === 'complete' && S.beaten) {
+    best = `<b style="color:${COLOUR.done}">NEW BEST</b> · previous ${S.prevBest == null ? 'none' : formatTime(S.prevBest)}`;
+  } else if (S.best != null) {
+    best = `BEST ${formatTime(S.best)}${S.state === 'complete' ? ' · NOT BEATEN' : ''}`
+      + (S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : '');
+  } else {
+    best = `BEST --:--.-  ·  R RESTART${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`;
+  }
+
+  S.hud.set({ headline, clock: elapsed(), objective, bearing, colour, best });
+}
+
+/* ================================================================ install -- */
+
+export function install(ctx) {
+  S.ctx = ctx;
+  S.THREE = ctx.THREE;
+  S.registry = ctx.registry;
+  S.seed = (ctx.rng && ctx.rng.seed) || 'mirage-sf';
+  S.storeKey = `mirage.mission.best.${S.seed}`;
+
+  /* Everything is wired through registry.on rather than read here: if
+     50-vehicles ever fails to install there is no navgraph, and a module that
+     throws in install() is skipped entirely — the run would vanish along with
+     the traffic. This way it arrives late or not at all and the HUD says so. */
+  ctx.registry.on('navgraph', (g) => { S.navgraph = g; buildRun(ctx); });
+  ctx.registry.on('terrain', (t) => { S.terrain = t; });
+  ctx.registry.on('vehicles', (v) => { S.vehicles = v; });
+  ctx.registry.on('gameplay', (g) => { S.gameplay = g; });
+  ctx.registry.on('player', (p) => { S.player = p; });
+  ctx.registry.on('heat', (h) => { S.heat = h; });
+  ctx.registry.on('actors', (a) => { if (a && a.groundAt) S.groundAt = a.groundAt; });
+
+  S.hud = makeMissionHud(ctx.container);
+
+  /* R — restart. Not in 70-gameplay's MOVE_KEYS, so this listener is additive
+     and nothing else in the project sees the key. It also wakes this module on
+     its own, so a player who presses R before anything else gets a run. */
+  addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyR' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    wake(ctx);
+    restart('R pressed');
+  });
+
+  /* --------------------------------------------------------------- the API */
+  ctx.registry.set('mission', {
+    /** 'idle' -> 'running' -> 'complete'. */
+    get state() { return S.state; },
+    /** The score: run seconds plus penalties. 0 until the first pickup. */
+    get elapsed() { return +elapsed().toFixed(3); },
+    /** Run seconds WITHOUT penalties, for a HUD that wants to show the split. */
+    get runTime() { return +S.clock.toFixed(3); },
+    /** Seconds added by busts. Folded into `elapsed`; exposed on its own too. */
+    get penalty() { return +S.penalty.toFixed(3); },
+    /** Packages dropped off so far, 0..5. */
+    get delivered() { return S.delivered; },
+    /** Deliveries in a run. Five. */
+    total: DELIVERIES,
+    /** Are you holding a package right now? A bust must not change this. */
+    get carrying() { return carrying(); },
+    /** The site you are driving at, or null once the run is complete. */
+    get current() {
+      const s = currentSite();
+      if (!s) return null;
+      return { index: s.index, kind: s.kind, delivery: s.delivery,
+        x: s.x, y: s.y, z: s.z, radius: s.radius, street: s.street, edgeId: s.edgeId };
+    },
+    /** Best time for this seed and this layout, seconds, or null. */
+    get bestTime() { return S.best == null ? null : +S.best.toFixed(3); },
+    /** Did the run that just finished beat it? */
+    get beaten() { return S.beaten; },
+    /** The finished run's time, or null if one is not finished. */
+    get finalTime() { return S.finalTime == null ? null : +S.finalTime.toFixed(3); },
+    /** All ten sites, as data — no THREE objects, no lane-graph references. */
+    get sites() {
+      return S.sites.map((s) => ({ index: s.index, kind: s.kind, delivery: s.delivery,
+        x: s.x, y: s.y, z: s.z, yaw: s.yaw, radius: s.radius, street: s.street, edgeId: s.edgeId }));
+    },
+    /** Route metres and turn counts for each of the nine legs. */
+    get legs() { return S.legs.map((l) => ({ ...l })); },
+    /** What the layout cost to generate, and how long the run is. */
+    get layout() { return { id: S.layout, seed: S.seed, key: S.storeKey, ...(S.genStats || {}) }; },
+    /** The run log: pickups, deliveries, penalties, respawns, with timestamps. */
+    get events() { return S.events.slice(); },
+    /** Trigger radius in a car / on foot, metres. */
+    get radius() { return { car: CAR_RADIUS, foot: +(CAR_RADIUS * FOOT_FACTOR).toFixed(2) }; },
+    /** Is the beacon in the world and the HUD up? (False until first input.) */
+    get awake() { return S.awake; },
+
+    /**
+     * Arm the run without waiting for an input event. The clock still does not
+     * start until the first pickup — that is the design, and `start()` cannot
+     * override it.
+     */
+    start() { wake(S.ctx); return S.state; },
+    /** Back to delivery one, clock zeroed, best time kept. Same as R. */
+    restart() { wake(S.ctx); return restart('restart()'); },
+    /** A bust costs time. See penalise(). */
+    penalise(seconds = BUST_PENALTY) { return penalise(seconds); },
+    /** Put the player back on the road, still holding the package. */
+    respawn(opts) { return respawn(opts); },
+    /**
+     * Both halves of being arrested, the way phase 4 will want it: the penalty,
+     * the respawn, and the wanted level served. Split calls are still available
+     * for a police module that wants a different policy.
+     */
+    busted(seconds = BUST_PENALTY) {
+      const p = penalise(seconds);
+      const where = respawn();
+      if (S.heat && S.heat.clear) S.heat.clear('busted');
+      return { penalty: p, elapsed: +elapsed().toFixed(3), carrying: carrying(), respawnedAt: where };
+    },
+  });
+
+  S.ready = true;
+  console.log(`${TAG} installed — ${DELIVERIES} deliveries, seed "${S.seed}", `
+    + 'dormant until the first input');
+}
+
+/* ================================================================= update -- */
+
+export function update(ctx, dt) {
+  if (!S.ready) return;
+
+  // Dormant with 70-gameplay: no beacon, no clock, no HUD until real input.
+  if (!S.awake) {
+    if (!(S.gameplay && S.gameplay.active)) return;
+    wake(ctx);
+  }
+  if (!S.sites.length) { buildRun(ctx); if (!S.sites.length) return; }
+
+  const d = Math.min(Math.max(dt, 0), 0.05);
+  if (S.state === 'running') S.clock += d;
+
+  /* ---- the trigger --------------------------------------------------- */
+  const site = currentSite();
+  const p = playerPoint();
+  if (site && p) {
+    const r = site.radius * (p.inCar ? 1 : FOOT_FACTOR);
+    const dx = p.x - site.x, dz = p.z - site.z;
+    if (dx * dx + dz * dz <= r * r) collect(site, p.inCar ? 'on the move' : 'on foot');
+  }
+
+  if (S.beacon) S.beacon.step(d);
+  drawHud(ctx);
+}
