@@ -26,12 +26,24 @@
  *   player. A police force that ran those over would deadlock the city inside a
  *   minute, which is a worse bug than a slow pursuit.
  *
- * DORMANCY
- *   Same contract as every other module here. Escalation, pursuit and every heat
- *   source are gated on `gameplay.active`, so a screenshot run has exactly one
- *   police car in it — the ambient patrol — doing exactly what it was placed
- *   doing. The lightbar animates off `ctx.time.elapsed` and therefore reads in a
- *   still; see the flash-pattern note in lib/cruiser.js.
+ * DORMANCY, AND THE BUG IT CAUSED
+ *   Same contract as every other module here — but the gate used to be
+ *   `gameplay.active` ALONE, and that is what made two stars of heat dispatch
+ *   nobody. `active` is "has a key or a mouse event reached 70-gameplay yet",
+ *   which is the right question for a camera rig and the wrong one for the
+ *   police: heat can be raised through the registry by another module or by a
+ *   probe, and a wanted level with no input behind it is still a wanted level.
+ *   Measured, from a cold boot with `vehicles.takeWheel` called directly and
+ *   heat at 2: `police.chasing` 0 for nine seconds, `joins` 0, and `police.stats`
+ *   carrying NONE of the pursuit counters — because `S.pursuit` is built one
+ *   line below the gate and update() never got there.
+ *
+ *   So the gate is now `gameplay.active OR heat > 0`. A screenshot run sends no
+ *   input AND raises no heat, so it still has exactly one police car in it — the
+ *   ambient patrol, doing exactly what it was placed doing. The offence rules
+ *   stay on `active`, because those watch a player who has to exist first. The
+ *   lightbar animates off `ctx.time.elapsed` and therefore reads in a still; see
+ *   the flash-pattern note in lib/cruiser.js.
  */
 import * as THREE from 'three';
 import { dressAsCruiser } from '../lib/90-police/cruiser.js';
@@ -55,6 +67,27 @@ const PATROL_LIMIT_SCALE = 1.0;
 const SPAWN_MIN = 60;
 const SPAWN_MAX = 190;
 
+/* ------------------------------------------------------------ being caught
+ *
+ * A pursuit with no end is a chase animation, not a threat: the units close,
+ * ride your bumper and nothing happens. This is the end.
+ *
+ * WHAT COUNTS AS CAUGHT. A unit alongside you, inside BUST_RADIUS, while you
+ * are doing less than BUST_SPEED, for BUST_HOLD continuous seconds. All three
+ * matter. Radius alone busts you for a unit that clips past in the opposite
+ * lane; speed alone busts you at every red light; and without the hold, one
+ * frame of a car sliding past at 5.5 m is an arrest.
+ *
+ * BUST_SPEED is deliberately above walking pace and well below traffic speed:
+ * 6 m/s is a car that has been cornered, boxed in or stopped. Outrun them and
+ * nothing happens, which is the whole point of running.
+ */
+const BUST_RADIUS = 5.6;
+const BUST_SPEED = 6.0;
+const BUST_HOLD = 1.2;
+/** After an arrest, nobody may re-arrest inside this many seconds. */
+const BUST_COOL = 4.0;
+
 /* ------------------------------------------------------------------- state */
 
 const S = {
@@ -68,14 +101,21 @@ const S = {
   heat: null,
   gameplay: null,
   actors: null,
+  mission: null,
   /** Every cruiser ever built: { v, dress, unit, role, pursuing, joinedAt }. */
   fleet: [],
   pursuit: null,
   sinceJoin: 0,
+  /** The star count the DISPATCHER is working to — see wantedStars(). */
+  wanted: 0,
+  /** Seconds of continuous contact, and the cool-down after an arrest. */
+  bustFor: 0,
+  bustCool: 0,
+  lastBust: null,
   /** Diagnostics, published on registry 'police'. */
   stats: {
     spawned: 0, joins: 0, standDowns: 0, replans: 0, loops: 0,
-    contact: 0, closest: Infinity, minJoinGap: Infinity,
+    contact: 0, busts: 0, closest: Infinity, minJoinGap: Infinity,
   },
   offence: null,           // the heat sources — see lib/offences below
 };
@@ -171,11 +211,17 @@ function spawnPointFor(t) {
     if (score > bestScore) { bestScore = score; best = n; }
   }
   if (!best) return null;
-  // On a lane at the node, not in the middle of the box.
-  const e = best.out[0] || best.in[0];
-  if (!e) return { x: best.x, z: best.z };
-  const p = g.pointOn(e, Math.min(e.length * 0.5, 16));
-  return { x: p.x, z: p.z };
+  /* On a lane at the node, not in the middle of the box — and on the lane that
+     walks AWAY from the target. Taking `out[0]` blindly threw away up to 16 m of
+     the distance band the node was chosen for: measured, a unit answering a call
+     from a node 60 m out arrived on the graph 52.9 m from the player. */
+  let spot = { x: best.x, z: best.z }, spotD = -1;
+  for (const e of [...best.out, ...best.in]) {
+    const p = g.pointOn(e, Math.min(e.length * 0.5, 16));
+    const d = Math.hypot(p.x - t.x, p.z - t.z);
+    if (d > spotD) { spotD = d; spot = { x: p.x, z: p.z }; }
+  }
+  return spot;
 }
 
 /**
@@ -212,9 +258,18 @@ function spawnPursuer(x, z) {
     // somebody calls it in. `reseat` is the other half of takeWheel's eviction
     // and puts it back on the lane graph where it stands, which is cheaper than
     // a new car and is the only way the kerbside unit ever gets to do anything.
+    /* `reseat` TAKES A VEHICLE, NOT ONE OF OUR RECORDS. It used to be handed
+       `parked` — the record — which made `driverOf(rec)` null, `addDriver(rec,
+       undefined, undefined)` fall straight out of `graph.nearestEdge(undefined)`
+       and the whole call return null WITHOUT THROWING. So the branch existed,
+       ran, and could never once succeed: the standby cruiser at the kerb was
+       unrecruitable for the life of the session and every call built a new car
+       out of a wheel pool that has no free list. Verified in the page:
+       `reseat(rec)` returns null, `reseat(rec.v)` returns a driver. */
     const parked = S.fleet.find((r) => !r.pursuing && !driverOf(r) && far(r)
       && !(S.vehicles.seated && S.vehicles.hero === r.v));
-    if (parked && S.vehicles.reseat && S.vehicles.reseat(parked)) {
+    if (parked && S.vehicles.reseat
+      && S.vehicles.reseat(parked.v, { limitScale: PURSUIT_LIMIT_SCALE })) {
       rec = parked;
       console.log(`${TAG} unit ${1400 + rec.unit} pulling off the kerb`);
     }
@@ -279,9 +334,34 @@ function standDown(rec, why = 'heat cleared') {
  *            "cut you off" reduces to: arrive at a junction the player is about
  *            to cross, from a street they are not on.
  */
+/**
+ * THE STAR COUNT THE DISPATCH WORKS TO, WHICH IS NOT `Math.floor(heat.level)`.
+ *
+ * Heat is a continuous number that decays at 0.037/s, and every offence raises
+ * it by a round amount — so a two-star wanted level is the single instant the
+ * level passes through exactly 2.0. Floor it and the second unit is called in,
+ * drives 40 m, and is stood down again the moment the decay reaches 1.994:
+ * measured, a unit that joined at t = 8.7 s was sent home at t = 9.8 s, having
+ * accomplished nothing but a lightbar.
+ *
+ * So the dispatched level RATCHETS. It goes up the instant heat crosses a star,
+ * and it only comes down once heat has fallen a WHOLE star below it — which is
+ * the ~27 s per star 70-gameplay's decay is documented as giving you. Clearing
+ * the heat outright still drops it to zero on the same frame, because a served
+ * bust and a restarted run must call every unit off at once.
+ */
+function wantedStars(level) {
+  const max = UNITS_FOR_STARS.length - 1;
+  if (!(level > 0)) { S.wanted = 0; return 0; }
+  const raw = clamp(Math.floor(level), 0, max);
+  if (raw > S.wanted) S.wanted = raw;
+  else if (level <= S.wanted - 1 + 1e-6) S.wanted = raw;
+  return S.wanted;
+}
+
 function escalate(dt) {
   const heat = S.heat;
-  const stars = heat ? clamp(Math.floor(heat.level), 0, UNITS_FOR_STARS.length - 1) : 0;
+  const stars = wantedStars(heat ? heat.level : 0);
   const want = UNITS_FOR_STARS[stars];
   const active = S.fleet.filter((r) => r.pursuing);
 
@@ -469,6 +549,62 @@ function tickOffences(dt) {
   }
 }
 
+/* ================================================================== arrest
+ *
+ * WHAT HAPPENS WHEN THEY ACTUALLY CATCH YOU.
+ *
+ * Without this the pursuit has no terminal state: units close to a metre, sit
+ * on the player's door and the game says nothing, so the only thing a chase can
+ * cost you is the time you spend driving away from it. 80-mission already owns
+ * the consequence and published the hook before any police existed —
+ * `busted(seconds)` is the penalty, the respawn and the served wanted level in
+ * one call, and it deliberately KEEPS the package you are carrying.
+ *
+ * This module's only job is to decide when. See BUST_* above for why it takes
+ * all three of proximity, slowness and time.
+ */
+function arrest(gap) {
+  const m = S.mission;
+  S.stats.busts++;
+  S.bustFor = 0;
+  S.bustCool = BUST_COOL;
+  S.wanted = 0;
+  const out = m && m.busted ? m.busted() : null;
+  // If 80-mission is not in this build, the wanted level still has to be served
+  // — otherwise the same units re-arrest the same player every frame.
+  if (!out && S.heat && S.heat.clear) S.heat.clear('busted');
+  for (const r of S.fleet) standDown(r, 'suspect in custody');
+  S.lastBust = {
+    at: S.ctx ? +S.ctx.time.elapsed.toFixed(2) : 0,
+    gap: +gap.toFixed(2),
+    penalty: out ? out.penalty : null,
+    carrying: out ? out.carrying : null,
+  };
+  console.log(`${TAG} BUSTED at ${gap.toFixed(1)} m`
+    + (out ? ` — +${(out.penalty || 0).toFixed(0)} s, respawned`
+      + `${out.carrying ? ' still carrying the package' : ''}` : ' — no mission to charge'));
+}
+
+function tickArrest(dt, t) {
+  if (S.bustCool > 0) { S.bustCool -= dt; S.bustFor = 0; return; }
+  if (!t) { S.bustFor = 0; return; }
+  let gap = Infinity;
+  for (const r of S.fleet) {
+    if (!r.pursuing) continue;
+    const d = Math.hypot(r.v.x - t.x, r.v.z - t.z);
+    if (d < gap) gap = d;
+  }
+  // Getting away is not being arrested, and neither is a unit two lanes over.
+  if (gap > BUST_RADIUS || t.speed > BUST_SPEED) {
+    // Bleed rather than reset: a car that bumps you, drops back a metre for a
+    // frame and closes again is one arrest, not the start of a new one.
+    S.bustFor = Math.max(0, S.bustFor - dt * 2);
+    return;
+  }
+  S.bustFor += dt;
+  if (S.bustFor >= BUST_HOLD) arrest(gap);
+}
+
 /* =================================================================== frame */
 
 /**
@@ -509,6 +645,9 @@ export function install(ctx) {
   registry.on('heat', (h) => { S.heat = h; });
   registry.on('gameplay', (g) => { S.gameplay = g; });
   registry.on('actors', (a) => { S.actors = a; });
+  // The consequence of being caught. 80-mission owns it; this module only says
+  // when. Optional — a build without it still gets a pursuit that stands down.
+  registry.on('mission', (m) => { S.mission = m; });
   registry.on('vehicles', (v) => {
     S.vehicles = v;
     if (!S.installed) seedPatrol();
@@ -526,6 +665,12 @@ export function install(ctx) {
     /** How many are actually on the player right now. */
     get chasing() { return S.fleet.filter((r) => r.pursuing).length; },
     get fleet() { return S.fleet.length; },
+    /** The star count being dispatched to, which ratchets — see wantedStars. */
+    get wanted() { return S.wanted; },
+    /** Seconds of continuous contact so far, out of the BUST_HOLD it takes. */
+    get closing() { return { held: +S.bustFor.toFixed(2), needs: BUST_HOLD, cool: +S.bustCool.toFixed(2) }; },
+    /** The last arrest: { at, gap, penalty, carrying } — or null. */
+    get lastBust() { return S.lastBust; },
     get stats() { return { ...S.stats, ...(S.pursuit ? S.pursuit.stats : {}) }; },
     /** The offence counters, including the speeding window that never fired. */
     get offences() {
@@ -599,12 +744,20 @@ export function update(ctx, dt) {
   // a piece of gameplay, and a screenshot has to be able to see it.
   tickLightbars(ctx.time.elapsed);
 
+  /* THE GATE THAT WAS THE BUG. `gameplay.active` alone means the police cannot
+     react to a wanted level raised by anything other than a keypress that this
+     module happened to be watching for — and heat is a published service any
+     module or probe may raise. A screenshot run raises none, so the dormancy
+     contract is unchanged: no input and no heat is still exactly one parked
+     cruiser. See the header. */
   const g = S.gameplay;
-  if (!g || !g.active) return;          // dormant until the first real input
+  const hot = !!(S.heat && S.heat.level > 0);
+  if (!hot && !(g && g.active)) return;
 
   if (!S.pursuit && S.navgraph) S.pursuit = createPursuit(S.navgraph);
 
-  tickOffences(d);
+  // The offence rules watch a live player, so they stay on the input gate.
+  if (g && g.active) tickOffences(d);
   escalate(d);
 
   if (S.pursuit) {
@@ -625,5 +778,6 @@ export function update(ctx, dt) {
       if (gap < S.stats.closest) S.stats.closest = gap;
       if (gap < 6) S.stats.contact++;
     }
+    tickArrest(d, t);
   }
 }

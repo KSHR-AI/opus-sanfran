@@ -132,6 +132,12 @@ const APPROACH_RADIUS = 18;
 export function createPursuit(graph) {
   const stats = {
     plans: 0, commits: 0, loops: 0, sameEdgeAhead: 0, noRoute: 0, cutPlans: 0,
+    overtakes: 0,
+    /* WHY AN OVERTAKE DID NOT START, counted only on the frames where the unit
+       was stationary and therefore actually needed one. Without this the only
+       observable is "the car is stopped and no rule is holding it", which is
+       what sent the last investigation to the wrong place twice. */
+    declined: { noBlock: 0, movingOn: 0, debounce: 0, notClear: 0, cooling: 0, corner: 0 },
   };
 
   /**
@@ -230,7 +236,11 @@ export function createPursuit(graph) {
    */
   function overtake(rec, a, dt, world, onRoad) {
     const stand = () => { rec.lat = 0; rec.passing = null; rec.passFor = 0; a.passLat = 0; };
-    if (a.phase !== 'edge') { stand(); return false; }
+    // Only count a refusal when the unit is stopped: an overtake declined by a
+    // car doing 15 m/s is the rule working, not a stall to explain.
+    const stalled = Math.abs(a.speed || 0) < 1;
+    const no = (why) => { if (stalled) stats.declined[why]++; return false; };
+    if (a.phase !== 'edge') { stand(); return no('corner'); }
     const pose = a.pos || a.pose();
     const sy = Math.sin(pose.yaw), cy = Math.cos(pose.yaw);
     const cruise = a.edge.speedLimit * (a.limitScale || 1);
@@ -286,26 +296,34 @@ export function createPursuit(graph) {
       armLateral(a, rec.lat);
       return true;
     }
-    if (rec.cool > 0) { rec.cool -= dt; return false; }
+    if (rec.cool > 0) { rec.cool -= dt; return no('cooling'); }
 
-    /* ---- worth starting one? -------------------------------------------- */
+    /* ---- worth starting one? --------------------------------------------
+     * THE FLOOR IS THE CAR YOU ARE ACTUALLY TOUCHING. This search used to start
+     * at fwd > 0.5 m, and a unit that has crept up to a stopped car's bumper
+     * sits at fwd = 0.4 — so the one obstacle it most needed to go round was
+     * the one obstacle it could not see, and no overtake ever started. Measured:
+     * a unit stationary 0.4 m off a stopped car for 20 s while the gap to the
+     * player went from 95 m to 260 m. Anything in front of our own nose counts;
+     * `o === a.v` already excludes ourselves. */
     let block = null;
     for (const o of world) {
       if (o === a.v || !o.spec) continue;
       const r = rel(o);
-      if (r.fwd < 0.5 || r.fwd > 24) continue;
+      if (r.fwd < -0.5 || r.fwd > 24) continue;
       if (Math.abs(r.lat) > 1.9) continue;         // our own lane, our own axis
       if (!block || r.fwd < block.fwd) block = { o, fwd: r.fwd, speed: Math.abs(o.speed || 0) };
     }
-    if (!block || block.speed > cruise * OVERTAKE_WHEN || a.speed > cruise * OVERTAKE_WHEN) {
+    if (!block) { rec.blockedFor = 0; return no('noBlock'); }
+    if (block.speed > cruise * OVERTAKE_WHEN || a.speed > cruise * OVERTAKE_WHEN) {
       rec.blockedFor = 0;
-      return false;
+      return no('movingOn');
     }
     rec.blockedFor = (rec.blockedFor || 0) + dt;
-    if (rec.blockedFor < OVERTAKE_DEBOUNCE) return false;
+    if (rec.blockedFor < OVERTAKE_DEBOUNCE) return no('debounce');
 
     const want = a.edge.side > 0 ? -OVERTAKE_LAT : OVERTAKE_LAT;
-    if (!laneClear(want, block.o)) return false;
+    if (!laneClear(want, block.o)) return no('notClear');
     rec.passing = block.o;
     rec.passFor = 0;
     rec.blockedFor = 0;
