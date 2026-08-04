@@ -341,6 +341,81 @@ export function buildLaneGraph(terrain) {
     return out;
   }
 
+  /**
+   * THE ROUTE `search` CANNOT EXPRESS: A TARGET BEHIND YOU ON YOUR OWN EDGE.
+   *
+   * `search(e, e)` returns `[e]` — "you have arrived" — which is the right
+   * answer when the thing you are chasing is further up the edge you are on,
+   * and useless when it is behind you. There is no reverse gear in a lane graph
+   * and a u-turn connection only exists where a street ends, so the honest
+   * answer is the one a driver gives: go round the block and come back onto
+   * this same edge.
+   *
+   * The chain is `[edge, ...the cheapest cycle back to edge]`. It is a real
+   * route, so `Driver.pickNext` consumes it exactly like any other: it shifts
+   * the leading edge, takes the exit toward the next one, and when the car
+   * lands back on `edge` at the far end the trailing entry has already been
+   * shifted off, so the route runs out on that edge and the existing
+   * "carry straight on" branch takes over. Nothing special is needed there.
+   *
+   * Cached like every other route, keyed on the edge alone.
+   */
+  function loopRoute(fromEdge) {
+    const e = resolveEdge(fromEdge);
+    if (!e) return null;
+    const key = `loop:${e.index}`;
+    let path = routeCache.get(key);
+    if (path === undefined) {
+      let best = null, bestCost = Infinity;
+      const traverse = e.length / e.speedLimit;
+      for (const c of e.exits) {
+        // A u-turn back onto the opposing lane is a legal exit where the graph
+        // offers one, and it is by far the cheapest way back — it is allowed to
+        // win here for exactly the same reason a driver would take it.
+        const tail = c.to === e ? [] : search(c.to, e);
+        if (!tail) continue;
+        let cost = traverse + c.cost;
+        for (const t of tail) cost += t.length / t.speedLimit;
+        if (cost < bestCost) { bestCost = cost; best = c.to === e ? [e] : [e, ...tail]; }
+      }
+      path = best;
+      if (routeCache.size >= ROUTE_CACHE_MAX) routeCache.delete(routeCache.keys().next().value);
+      routeCache.set(key, path);
+    }
+    return path ? path.slice() : null;
+  }
+
+  /**
+   * Every edge whose closest point is within `radius` of (x, z), nearest first.
+   *
+   * `nearestEdge` answers "which lane is this on", which is the wrong question
+   * for a pursuer: the lane a fleeing car is in and the lane you can reach it
+   * from soonest are routinely different edges of the same street, and the
+   * opposing lane is often a whole block cheaper. Same shape as `nearestEdge`.
+   */
+  function nearEdges(x, z, radius = 14, max = 8) {
+    const out = [];
+    const r2 = radius * radius;
+    for (const e of edges) {
+      const ex = e.bx - e.ax, ez = e.bz - e.az;
+      const len2 = ex * ex + ez * ez;
+      let t = len2 > 0 ? ((x - e.ax) * ex + (z - e.az) * ez) / len2 : 0;
+      t = clamp(t, 0, 1);
+      const px = e.ax + ex * t, pz = e.az + ez * t;
+      const dx = x - px, dz = z - pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > r2) continue;
+      out.push({
+        edge: e, t, s: t * e.length,
+        offset: dx * -e.dir.z + dz * e.dir.x,
+        distance: Math.sqrt(d2),
+        point: { x: px, z: pz, y: heightAt(px, pz) },
+      });
+    }
+    out.sort((a, b) => a.distance - b.distance);
+    return out.length > max ? out.slice(0, max) : out;
+  }
+
   /** Cached shortest edge chain between two edges. Never handed out by reference. */
   function edgeRoute(fromEdge, toEdge) {
     stats.routeCalls++;
@@ -496,9 +571,11 @@ export function buildLaneGraph(terrain) {
     nodes, edges, nodeById, edgeById,
     nodeAt: (i, j) => nodeByIJ.get(ij(i, j)) || null,
     nearestEdge,
+    nearEdges,
     route,
     routeInfo,
     edgeRoute,
+    loopRoute,
     follow,
     spawn,
     pointOn,

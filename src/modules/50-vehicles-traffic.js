@@ -1538,6 +1538,84 @@ export function install(ctx) {
     get sensorStats() { return S.sensed; },
     /** The driver of a given vehicle, or null. O(1) — it is asked per frame now. */
     driverOf(v) { return S.traffic ? S.traffic.driverOf(v) : null; },
+
+    /* ---- runtime spawning ------------------------------------------------ */
+    /**
+     * BUILD A VEHICLE AFTER INSTALL AND PUT IT ON THE ROAD.
+     *
+     * Every other spawner in this file runs once, inside install, off `S.rng`.
+     * This is the other kind: a car that did not exist when the world was built.
+     * 90-police is the caller — a pursuit unit cannot be seeded at boot, because
+     * whether there is one at all is a question about something the player has
+     * not done yet.
+     *
+     * DETERMINISM. It draws NOTHING from `S.rng`. Every colour, archetype and
+     * kerb slot in the city comes off that one stream in call order, so a draw
+     * here — made or not made depending on how the player is driving — would
+     * reshuffle the whole district. The caller passes the colour it wants; the
+     * per-driver speed multiplier is hashed from the spawn point, exactly as
+     * `addDriver` does for the boot fleet.
+     *
+     * THE WHEEL POOL IS FINITE AND HAS NO FREE LIST. `WheelPool.alloc` only ever
+     * moves forward and `write` silently drops a slot past `max`, so a car
+     * spawned over the ceiling would render with no wheels and log nothing.
+     * This refuses instead, loudly, and the caller is expected to recycle its
+     * fleet rather than spawn a fresh car per event. `wheelBudget` is published
+     * below so it can see the ceiling coming.
+     *
+     * opts: { key, hex, accent, variant, glow, parked, drive, speed, jitter,
+     *         yaw, limitScale }
+     *   drive:false  place it and leave it standing (no AI driver, no lane seat)
+     *   yaw          only used when drive is false
+     * Returns { v, driver } — `driver` is null for a parked spawn or when there
+     * is no lane graph — or null if it could not be built.
+     */
+    spawn(x, z, opts = {}) {
+      if (!S.installed) return null;
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+      const key = opts.key || 'sedan';
+      const arche = ARCHETYPES[key];
+      if (!arche) { console.warn(`${TAG} spawn: unknown archetype "${key}"`); return null; }
+      const need = 4;                       // every archetype here is four-wheeled
+      if (S.wheels.n + need > S.wheels.max) {
+        console.warn(`${TAG} spawn refused: the wheel pool is full `
+          + `(${S.wheels.n}/${S.wheels.max} used). Recycle a vehicle instead of spawning one.`);
+        return null;
+      }
+      const v = makeVehicle(key, opts.hex != null ? opts.hex : 0xdfe2e4, {
+        accent: opts.accent, variant: opts.variant, glow: opts.glow, parked: !!opts.parked,
+      });
+      let driver = null;
+      if (opts.drive !== false) {
+        if (addDriver(v, x, z, { speed: opts.speed, jitter: opts.jitter })) {
+          driver = S.traffic.driverOf(v);
+          if (driver && Number.isFinite(opts.limitScale)) driver.limitScale = opts.limitScale;
+        }
+      }
+      if (!driver) {
+        placeVehicle(v, x, z, Number.isFinite(opts.yaw) ? opts.yaw : 0);
+        S.scene.add(v.group);
+      }
+      S.wheels.flush();
+      console.log(`${TAG} spawned a ${key} at ${v.x.toFixed(1)}, ${v.z.toFixed(1)} `
+        + `${driver ? 'with an AI driver' : 'standing'} — wheels ${S.wheels.n}/${S.wheels.max}`);
+      return { v, driver };
+    },
+    /** How much of the shared wheel pool is spoken for. There is no free list. */
+    get wheelBudget() { return { used: S.wheels.n, max: S.wheels.max, spare: S.wheels.max - S.wheels.n }; },
+    /**
+     * Put an AI driver back on a vehicle that has none — the other half of
+     * `takeWheel`'s eviction, and what lets a caller recycle a car it spawned
+     * rather than build a new one. Returns the driver, or null.
+     */
+    reseat(v, opts = {}) {
+      if (!v || !S.traffic || S.traffic.driverOf(v)) return null;
+      if (v === S.hero && S.seated) return null;         // not out from under the player
+      if (!addDriver(v, v.x, v.z, opts)) return null;
+      const a = S.traffic.driverOf(v);
+      if (a && Number.isFinite(opts.limitScale)) a.limitScale = opts.limitScale;
+      return a;
+    },
     /**
      * TEST HOOK — run the traffic frame `secs` forward without waiting for it.
      *
