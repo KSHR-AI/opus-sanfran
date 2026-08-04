@@ -2556,6 +2556,91 @@ const MISSION_STAGE = ({ index, back }) => {
     site: { x: site.x, z: site.z, kind: site.kind } };
 };
 
+/**
+ * What the HUD ACTUALLY SAYS — scraped out of the DOM, not asked of the module.
+ *
+ * The mission API can report a clock, an objective and a wanted level while the
+ * element that is supposed to show them is empty, mispositioned or still at
+ * opacity 0. Everything here is read off the rendered nodes for that reason;
+ * the module's own view of the same frame comes back alongside it (`api`) so a
+ * disagreement between the two is visible rather than averaged away.
+ */
+const MISSION_HUD = () => {
+  const m = window.__MIRAGE.registry.get('mission');
+  const hud = document.getElementById('mission-hud');
+  const edge = document.getElementById('mission-edge');
+  const panel = document.getElementById('mission-done');
+  const txt = (id) => { const e = document.getElementById(id); return e ? e.textContent.trim() : null; };
+  const filled = (sel) => {
+    const els = [...document.querySelectorAll(sel)];
+    return { n: els.length, lit: els.filter((e) => /background:\s*currentColor/i.test(e.getAttribute('style') || '')).length };
+  };
+  const box = edge ? edge.getBoundingClientRect() : null;
+  return {
+    hudOpacity: hud ? +getComputedStyle(hud).opacity : 0,
+    edgeOpacity: edge ? +getComputedStyle(edge).opacity : 0,
+    panelOpacity: panel ? +getComputedStyle(panel).opacity : 0,
+    clock: txt('mh-clock'), count: txt('mh-count'), objective: txt('mh-objtext'),
+    best: txt('mh-best'), edgeDist: txt('me-dist'),
+    doneHead: txt('md-head'), doneTime: txt('md-time'), doneBest: txt('md-best'),
+    doneKey: panel ? panel.textContent.replace(/\s+/g, ' ').trim() : '',
+    pips: filled('#mh-pips i'), stars: filled('#mh-stars i'),
+    edgeAt: box ? { x: +(box.left + box.width / 2).toFixed(1), y: +(box.top + 18).toFixed(1) } : null,
+    view: { w: window.innerWidth, h: window.innerHeight },
+    api: { pointer: m.pointer, hud: m.hud, state: m.state, delivered: m.delivered,
+      current: m.current },
+  };
+};
+
+/** '01:23.4' -> 83.4. The HUD's own format, read back. */
+function clockToSeconds(s) {
+  const m = /^(\d\d):(\d\d\.\d)$/.exec(String(s || ''));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+}
+
+/**
+ * Point the CAR at the objective, or away from it, or across it. The chase
+ * camera follows the car, so this drives the edge arrow through the real rig
+ * rather than by writing to the camera — which is the only way the check can
+ * fail if the projection's sign convention is wrong.
+ */
+const MISSION_FACE = ({ turn, back }) => {
+  const M = window.__MIRAGE;
+  const g = M.registry.get('navgraph');
+  const v = M.registry.get('vehicles');
+  const site = M.registry.get('mission').current;
+  const near = g.nearestEdge(site.x, site.z);
+  const s = Math.max(near.edge.stopLine.from, near.s - back);
+  const p = g.pointOn(near.edge, s);
+  v.place(p.x, p.z, near.edge.yaw + turn);
+  if (v.hero) { v.hero.speed = 0; v.hero.steer = 0; }
+  return { x: +p.x.toFixed(1), z: +p.z.toFixed(1), d: +Math.hypot(p.x - site.x, p.z - site.z).toFixed(1) };
+};
+
+/** The marker itself: where it stands, what it is made of, how bright. */
+const MISSION_MARKER = () => {
+  const M = window.__MIRAGE;
+  const m = M.registry.get('mission');
+  const g = M.scene.getObjectByName('mission-beacon');
+  if (!g) return { present: false };
+  const part = {};
+  for (const o of g.children) {
+    const k = o.geometry.type === 'RingGeometry' ? 'ring'
+      : o.geometry.type === 'OctahedronGeometry' ? 'token'
+        : `cyl${o.geometry.parameters.height.toFixed(0)}`;
+    part[k] = { mask: o.layers.mask, opacity: +o.material.opacity.toFixed(4),
+      depthTest: o.material.depthTest, h: o.geometry.parameters.height || 0 };
+  }
+  return {
+    present: true, visible: g.visible,
+    at: { x: +g.position.x.toFixed(2), z: +g.position.z.toFixed(2) },
+    site: m.current ? { x: m.current.x, z: m.current.z, kind: m.current.kind } : null,
+    camMask: M.camera.layers.mask,
+    part,
+    intensity: m.beacon ? m.beacon.intensity : null,
+  };
+};
+
 /** Get the player into a car wherever the suites before this one left them. */
 const MISSION_SEAT = () => {
   const M = window.__MIRAGE;
@@ -2718,6 +2803,161 @@ async function missionSuite(page, check) {
     `drifted ${drift.toFixed(2)} m over 1 s of live traffic, having been moved `
     + `${resp.moved.toFixed(1)} m — ${(100 - (drift / resp.moved) * 100).toFixed(0)}% of the hop survived`);
 
+  /* ---- 2b. THE HUD: what the player can actually see -------------------- */
+  /* Everything below is read out of the DOM. A run against a clock you cannot
+     see is not playable, and "the module says the clock is 41 s" is not
+     evidence that anything is on screen. */
+  const h0 = await page.evaluate(MISSION_HUD);
+  check('the HUD is up and reads the run back to the player',
+    h0.hudOpacity > 0.5 && /^\d\d:\d\d\.\d$/.test(h0.clock || '')
+    && /^\d \/ 5 DELIVERED$/.test(h0.count || '')
+    && /^(COLLECT|DELIVER) · \d/.test(h0.objective || '')
+    && /BEST/.test(h0.best || ''),
+    `clock "${h0.clock}", "${h0.count}", "${h0.objective}", "${h0.best}" at opacity ${h0.hudOpacity}`);
+
+  /* The clock on screen has to be the SCORE — run time plus penalties — not
+     the run time. A twenty-second bust that does not appear on the readout is
+     a score the player cannot see themselves losing. */
+  const shown = clockToSeconds(h0.clock);
+  const truth = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    return { elapsed: m.elapsed, runTime: m.runTime, penalty: m.penalty };
+  });
+  check('the clock on screen is the score, penalties included',
+    Number.isFinite(shown) && Math.abs(shown - truth.elapsed) < 0.35
+    && truth.penalty === 20 && shown > truth.runTime + 19,
+    `HUD reads ${h0.clock} = ${shown} s against ${truth.runTime.toFixed(2)} s driven `
+    + `+ ${truth.penalty} s of penalty`);
+
+  check('the objective is one verb, and it is the one the run is on',
+    (h0.objective || '').startsWith(h0.api.hud.objective)
+    && h0.api.hud.objective === (h0.api.current.kind === 'dropoff' ? 'DELIVER' : 'COLLECT'),
+    `the current site is a ${h0.api.current.kind}, so the HUD says `
+    + `"${h0.api.hud.objective}" and shows "${h0.objective}"`);
+
+  check('five package pips, filled as they are delivered',
+    h0.pips.n === 5 && h0.pips.lit === h0.api.delivered,
+    `${h0.pips.lit} of ${h0.pips.n} pips lit at ${h0.api.delivered} delivered`);
+
+  /* The wanted stripe. It reads registry 'heat', which no police module raises
+     yet — so it is driven here through 70-gameplay's own heat.raise() and put
+     back afterwards. Five slots at zero is deliberate: a mechanic you cannot
+     see the shape of is a mechanic nobody knows exists. */
+  const heat0 = await page.evaluate(MISSION_HUD);
+  await page.evaluate(() => window.__MIRAGE.registry.get('heat').raise('playtest', 3, 'wanted stripe'));
+  await page.waitForTimeout(160);
+  const heat3 = await page.evaluate(MISSION_HUD);
+  await page.evaluate(() => window.__MIRAGE.registry.get('heat').clear('playtest'));
+  await page.waitForTimeout(160);
+  const heatBack = await page.evaluate(MISSION_HUD);
+  /* The baseline is READ, not assumed zero: getting into a car for this suite
+     can boost an occupied one, which is an offence, and a stripe that only
+     passes from a clean slate is testing the wrong thing anyway. */
+  check('the wanted stripe shows five slots and follows registry heat',
+    heat0.stars.n === 5 && heat3.stars.n === 5
+    && heat3.stars.lit === Math.min(5, heat0.stars.lit + 3)
+    && heatBack.stars.lit === 0
+    && heat0.stars.lit === heat0.api.hud.wanted,
+    `${heat0.stars.lit} lit at rest, ${heat3.stars.lit} after heat.raise(3), `
+    + `${heatBack.stars.lit} after heat.clear — ${heat0.stars.n} slots throughout`);
+
+  /* ---- 2c. THE WAYPOINT: the beacon, and the arrow for when it is gone --- */
+  const mk = await page.evaluate(MISSION_MARKER);
+  check('the beacon stands on the objective, and nowhere else does',
+    mk.present && mk.visible
+    && Math.hypot(mk.at.x - mk.site.x, mk.at.z - mk.site.z) < 0.05,
+    `marker at ${mk.at.x}, ${mk.at.z} against an objective at ${mk.site.x}, ${mk.site.z}`);
+
+  check('the column clears traffic and the spire clears the skyline',
+    !!mk.part.cyl26 && !!mk.part.cyl27 && !!mk.part.cyl78
+    && mk.part.cyl78.depthTest === false && mk.part.cyl26.depthTest === true,
+    `pillar ${mk.part.cyl26.h} m depth-tested, core ${mk.part.cyl27.h} m, `
+    + `spire ${mk.part.cyl78.h} m drawn over the city`);
+
+  /* The wet road re-renders the scene from a mirrored camera. A 26 m column
+     reflects into a wedge running from its base to the bottom of the frame,
+     which at dusk is the most dominating thing in the shot — so the vertical
+     parts are on layer 1, which the main camera opts into and the mirror's
+     private camera does not. The ring stays: it lies flat, so its mirror is
+     itself. */
+  check('the vertical marker is kept out of the wet-road mirror, the ring is not',
+    mk.part.cyl26.mask === 2 && mk.part.cyl27.mask === 2 && mk.part.cyl78.mask === 2
+    && mk.part.ring.mask === 1 && (mk.camMask & 2) === 2,
+    `pillar/core/spire on layer 1, ring on layer 0, camera mask ${mk.camMask}`);
+
+  /* Approach fade: the marker is for finding a place, not for standing in
+     front of one. Measured on the pillar's own material, far then near. */
+  await page.evaluate(MISSION_FACE, { turn: 0, back: 60 });
+  await page.waitForTimeout(220);
+  const far = await page.evaluate(MISSION_MARKER);
+  /* 18 m, not 12: the trigger is 9.5 m and this lane carries traffic, so a
+     sample taken any closer can be collected out from under the check by a car
+     nudging the hero forward. The site identity is asserted for the same
+     reason — two opacities from two different beacons prove nothing. */
+  await page.evaluate(MISSION_FACE, { turn: 0, back: 18 });
+  await page.waitForTimeout(220);
+  const near = await page.evaluate(MISSION_MARKER);
+  check('the marker thins out as you drive into it',
+    near.site.x === far.site.x && near.site.z === far.site.z
+    && near.part.cyl26.opacity < far.part.cyl26.opacity * 0.75
+    && near.part.cyl26.opacity > 0.01,
+    `pillar ${far.part.cyl26.opacity} at 60 m -> ${near.part.cyl26.opacity} at 18 m, `
+    + 'same objective throughout');
+
+  /* The edge arrow. Driven by turning the CAR, so the chase camera and the
+     projection are both in the loop — a check that wrote to the camera could
+     not fail on a sign error. */
+  await page.evaluate(MISSION_FACE, { turn: 0, back: 45 });
+  await page.waitForTimeout(1100);
+  const ahead = await page.evaluate(MISSION_HUD);
+  check('the arrow stays out of the way while the beacon is in the frame',
+    ahead.api.pointer.onScreen && !ahead.api.pointer.behind && ahead.edgeOpacity < 0.05,
+    `objective ${ahead.api.pointer.distance} m dead ahead at bearing `
+    + `${ahead.api.pointer.bearing} deg — arrow hidden`);
+
+  await page.evaluate(MISSION_FACE, { turn: Math.PI, back: 45 });
+  await page.waitForTimeout(1100);
+  const back = await page.evaluate(MISSION_HUD);
+  check('turning your back on the drop puts the arrow at the BOTTOM of the screen',
+    back.api.pointer.behind && back.edgeOpacity > 0.5
+    && back.edgeAt.y > back.view.h * 0.55
+    && Math.abs(back.edgeAt.x - back.view.w / 2) < 12
+    && Math.abs(Math.abs(back.api.pointer.angle) - 180) < 12,
+    `bearing ${back.api.pointer.bearing} deg, arrow at ${back.edgeAt.x}, ${back.edgeAt.y} `
+    + `in a ${back.view.w}x${back.view.h} frame, rotated ${back.api.pointer.angle} deg`);
+
+  /* THE CHECK THIS WHOLE FILE EXISTS FOR. A point behind the camera has a
+     negative w: `Vector3.project()` divides by it, both axes flip, and the
+     arrow points confidently at the opposite side of the screen. That failure
+     is invisible until someone turns around, which in a delivery run is every
+     time you overshoot a drop — and "is the arrow visible" cannot see it. So
+     the SIDE is asserted, from a rig that was actually turned. */
+  await page.evaluate(MISSION_FACE, { turn: -Math.PI / 2, back: 42 });
+  await page.waitForTimeout(1100);
+  const left = await page.evaluate(MISSION_HUD);
+  await page.evaluate(MISSION_FACE, { turn: Math.PI / 2, back: 42 });
+  await page.waitForTimeout(1100);
+  const right = await page.evaluate(MISSION_HUD);
+  check('the arrow goes to the side the objective is actually on',
+    left.api.pointer.bearing < -45 && left.edgeAt.x < left.view.w * 0.35
+    && right.api.pointer.bearing > 45 && right.edgeAt.x > right.view.w * 0.65,
+    `turned right: bearing ${left.api.pointer.bearing} deg, arrow at x=${left.edgeAt.x}; `
+    + `turned left: bearing ${right.api.pointer.bearing} deg, arrow at x=${right.edgeAt.x} `
+    + `(frame is ${left.view.w} wide)`);
+
+  /* One objective, one number. The panel is written at 12 Hz and the arrow
+     every frame, and the chase camera is 9 m behind the car — read the arrow's
+     distance off the CAMERA and the two disagree by that 9 m on screen at once.
+     A metre of tolerance for the two write rates, no more. */
+  const panelM = Number((left.objective || '').replace(/.*·\s*/, '').replace(/\s*m$/, ''));
+  const arrowM = Number(String(left.edgeDist).replace(/\s*m$/, ''));
+  check('the distance under the arrow is the distance on the panel',
+    Number.isFinite(panelM) && Number.isFinite(arrowM) && Math.abs(panelM - arrowM) <= 2,
+    `panel "${left.objective}" against "${left.edgeDist}" under the arrow`);
+
+  check('no completion panel while there is a run left to drive',
+    left.panelOpacity < 0.05 && left.api.state === 'running');
+
   /* ---- 3. the rest of the run, one site at a time ----------------------- */
   const advance = [];
   for (let i = 1; i < 10; i++) {
@@ -2735,6 +2975,19 @@ async function missionSuite(page, check) {
   const t1 = done.elapsed;
   await page.waitForTimeout(1200);
   const after = await page.evaluate(MISSION_API);
+
+  /* The result screen. The run ends on the fifth delivery and something has to
+     say so, with the number the whole thing was played for. */
+  const fin = await page.evaluate(MISSION_HUD);
+  check('the fifth delivery puts up a completion panel with the final time',
+    fin.panelOpacity > 0.9 && clockToSeconds(fin.doneTime) === clockToSeconds(fin.clock)
+    && Math.abs(clockToSeconds(fin.doneTime) - after.finalTime) < 0.35
+    && /RUN COMPLETE/.test(fin.doneHead || '') && /R\s*RUN IT AGAIN/.test(fin.doneKey || ''),
+    `"${fin.doneHead}" at opacity ${fin.panelOpacity} — ${fin.doneTime} against a final time `
+    + `of ${after.finalTime.toFixed(2)} s, "${fin.doneBest}", and "${(fin.doneKey || '').slice(-14)}"`);
+  check('the panel says all five are delivered and the arrow stands down',
+    fin.pips.lit === 5 && fin.count === '5 / 5 DELIVERED' && fin.edgeOpacity < 0.05,
+    `${fin.count}, edge arrow at opacity ${fin.edgeOpacity}`);
   check('the clock stops on the fifth delivery',
     Math.abs(after.elapsed - t1) < 0.001 && after.finalTime === t1,
     `${t1.toFixed(2)} s at the drop, ${after.elapsed.toFixed(2)} s 1.2 s later`);
@@ -2764,6 +3017,14 @@ async function missionSuite(page, check) {
     re.state === 'idle' && re.elapsed === 0 && re.delivered === 0 && re.penalty === 0
     && !re.carrying && re.current.index === 0 && Math.abs(re.best - stored.best) < 0.01,
     `state=${re.state} elapsed=${re.elapsed} best kept at ${re.best.toFixed(2)} s`);
+
+  await page.waitForTimeout(400);
+  const reHud = await page.evaluate(MISSION_HUD);
+  check('restart clears the result screen and puts the HUD back to delivery one',
+    reHud.panelOpacity < 0.05 && reHud.clock === '00:00.0'
+    && reHud.count === '0 / 5 DELIVERED' && reHud.objective.startsWith('COLLECT')
+    && /BEST \d\d:\d\d\.\d/.test(reHud.best || ''),
+    `"${reHud.count}", "${reHud.objective}", "${reHud.best}", result panel down`);
 
   // A slower run: the same ten sites, plus ten minutes of penalties.
   for (let i = 0; i < 10; i++) {
