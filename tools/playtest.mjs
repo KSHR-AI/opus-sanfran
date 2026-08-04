@@ -2775,6 +2775,269 @@ const MISSION_PHANTOM_READ = () => {
  * on them, which walks the same trigger in update() without sitting through
  * 2 km of city traffic in a suite that has to run on every preset.
  */
+/* ==================================================== the police suite ===
+ *
+ * 90-police is the only module whose whole subject is a REACTION: nothing it
+ * does is visible until the player commits an offence, so a screenshot cannot
+ * check any of it and neither can a boot-time census. What is asserted here is
+ * the full loop — the car exists and is liveried before anything happens, heat
+ * puts units on the player, those units run reds, they stand down when the heat
+ * clears, and the city keeps moving through all of it.
+ */
+
+/** Everything on the police service, plus what the scene says about the cars. */
+const POLICE_API = () => {
+  const M = window.__MIRAGE, R = M.registry;
+  const p = R.get('police');
+  const V = R.get('vehicles');
+  const H = R.get('heat');
+  if (!p) return { present: false };
+  const cars = V.all.filter((v) => v.police);
+  /* The lightbar's own state, read off the materials rather than off a flag:
+     "the bar is lit" is a claim about emissive intensity, and the flash pattern
+     promises one hot lens at every instant of the cycle. */
+  const bars = [];
+  M.scene.traverse((o) => {
+    if (o.isGroup && /^police-dress-/.test(o.name || '')) {
+      const lenses = [];
+      o.traverse((c) => {
+        if (c.isMesh && c.material && c.material.emissiveIntensity !== undefined
+          && c.material.emissiveMap) lenses.push(+c.material.emissiveIntensity.toFixed(3));
+      });
+      bars.push({ name: o.name, lenses, children: o.children.length });
+    }
+  });
+  return {
+    present: true,
+    units: p.units, chasing: p.chasing, fleet: p.fleet,
+    stats: p.stats, offences: p.offences, gap: p.gap,
+    cars: cars.length, bars,
+    wheels: V.wheelBudget,
+    heat: { level: H ? H.level : null, stars: H ? H.stars : null },
+    fns: ['spawnPursuer', 'standDown'].filter((k) => typeof p[k] === 'function'),
+  };
+};
+
+/** Does any pursuing unit's driver actually have the red-light flag set? */
+const POLICE_FLAGS = () => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), p = R.get('police');
+  const on = [], off = [];
+  for (const d of V.drivers) {
+    if (!d.v.police) continue;
+    (d.ignoreSignals ? on : off).push({
+      speed: +d.speed.toFixed(2), limit: +(d.limitScale || 1).toFixed(2),
+      why: d.holdWhy || null,
+    });
+  }
+  return { chasing: p.chasing, ignoring: on, obeying: off };
+};
+
+/** How much of the AI fleet is actually moving right now. */
+const TRAFFIC_FLOW = () => {
+  const V = window.__MIRAGE.registry.get('vehicles');
+  let moving = 0, stopped = 0, police = 0;
+  for (const d of V.drivers) {
+    if (d.v.police) { police++; continue; }
+    if (d.speed > 0.4) moving++; else stopped++;
+  }
+  return { moving, stopped, police, total: moving + stopped };
+};
+
+const SET_HEAT = (level) => {
+  const H = window.__MIRAGE.registry.get('heat');
+  H.clear('playtest');
+  if (level > 0) H.raise('playtest', level, 'police suite');
+  return H.level;
+};
+
+/** The two lane-graph additions the pursuit needs, asked of the graph itself. */
+const NAV_PURSUIT_API = () => {
+  const g = window.__MIRAGE.registry.get('navgraph');
+  if (!g || typeof g.loopRoute !== 'function' || typeof g.nearEdges !== 'function') {
+    return { present: false };
+  }
+  // A two-lane north-south block, and the point half way along it.
+  const e = g.edges.find((x) => x.axis === 'z' && x.length > 40);
+  const mid = g.pointOn(e, e.length * 0.5);
+  const loop = g.loopRoute(e);
+  let contiguous = !!loop && loop[0] === e;
+  if (loop) {
+    for (let i = 0; i + 1 < loop.length; i++) {
+      if (!loop[i].exits.some((c) => c.to === loop[i + 1])) contiguous = false;
+    }
+  }
+  const near = g.nearEdges(mid.x, mid.z, 14, 8);
+  const opposing = near.filter((n) => n.edge.dir.x * e.dir.x + n.edge.dir.z * e.dir.z < -0.9);
+  // route(e, e) is still the one-edge "you have arrived" answer — the loop is an
+  // addition, not a replacement, and traffic.js depends on the old behaviour.
+  const same = g.route(e, e);
+  return {
+    present: true,
+    edge: e.id,
+    loopLength: loop ? loop.length : 0,
+    loopReturns: !!loop && loop[loop.length - 1] === e,
+    contiguous,
+    near: near.length, opposing: opposing.length,
+    sameRoute: same ? same.length : 0,
+  };
+};
+
+/**
+ * Put the hero car on the lane `back` metres short of a target, aimed at it.
+ *
+ * NOT "`back` metres along the line from wherever the car happens to be": the
+ * nearest parked car is usually closer than `back`, so that lands the hero
+ * BEHIND itself, which in this city means inside a building. The lane graph
+ * knows where the road is; the aim is then taken from the lane point to the
+ * target, because a parked car sits at the kerb and driving straight down the
+ * lane would pass it.
+ */
+const AIM_AT = ({ x, z, back }) => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), g = R.get('navgraph');
+  const near = g.nearestEdge(x, z);
+  const p = g.pointOn(near.edge, Math.max(2, near.s - back));
+  const yaw = Math.atan2(x - p.x, z - p.z);
+  V.place(p.x, p.z, yaw);
+  return { x: V.hero.x, z: V.hero.z, yaw, from: near.edge.id };
+};
+
+/** A parked car to run into, and a pedestrian to run down. */
+const PICK_TARGETS = () => {
+  const M = window.__MIRAGE, R = M.registry;
+  const V = R.get('vehicles'), A = R.get('actors');
+  const h = V.hero;
+  const parked = V.all
+    .filter((v) => v !== h && !v.police && !R.get('vehicles').driverOf(v) && v.drivable !== false)
+    .map((v) => ({ x: v.x, z: v.z, d: Math.hypot(v.x - h.x, v.z - h.z), key: v.key }))
+    .sort((a, b) => a.d - b.d)[0] || null;
+  const peds = (A && A.peds ? A.peds : [])
+    .map((p) => {
+      const q = p.group ? p.group.position : p.position;
+      return { x: q.x, z: q.z, d: Math.hypot(q.x - h.x, q.z - h.z) };
+    })
+    .sort((a, b) => a.d - b.d).slice(0, 4);
+  return { parked, peds };
+};
+
+const HEAT_REASONS = () => {
+  const H = window.__MIRAGE.registry.get('heat');
+  return { level: +H.level.toFixed(2), reasons: H.reasons.map((r) => r.reason) };
+};
+
+async function policeSuite(page, check) {
+  const a0 = await page.evaluate(POLICE_API);
+  check('registry publishes the police service',
+    a0.present && a0.fns.length === 2,
+    a0.present ? `${a0.fleet} car(s) in the fleet, ${a0.chasing} chasing, `
+      + `hooks=[${a0.fns.join(',')}]` : 'no police service');
+  if (!a0.present) return;
+
+  /* The car itself is asserted BEFORE any input, in runPreset — by the time this
+     suite runs the standby cruiser has been called in, sent after the player and
+     stood down again, and a stood-down unit's bar is deliberately dark. */
+  check('the fleet cannot outgrow the shared wheel pool',
+    a0.fleet <= 5 && a0.wheels.spare >= 0 && a0.wheels.used <= a0.wheels.max,
+    `fleet ${a0.fleet}, wheels ${a0.wheels.used}/${a0.wheels.max}`);
+
+  /* ---- 2. the lane-graph additions ------------------------------------- */
+  const nav = await page.evaluate(NAV_PURSUIT_API);
+  check('the lane graph can express a lap back onto the edge you are on',
+    nav.present && nav.loopLength > 2 && nav.loopReturns && nav.contiguous,
+    nav.present ? `loopRoute(${nav.edge}) is ${nav.loopLength} contiguous edges `
+      + `and ends where it started` : 'no loopRoute on the navgraph');
+  check('route(e, e) still means "you have arrived", and nearEdges sees both lanes',
+    nav.present && nav.sameRoute === 1 && nav.near >= 2 && nav.opposing >= 1,
+    `route(e,e)=${nav.sameRoute} edge(s); nearEdges found ${nav.near} lanes `
+    + `within 14 m, ${nav.opposing} of them opposing`);
+
+  /* ---- 3. escalation --------------------------------------------------- */
+  const flow0 = await page.evaluate(TRAFFIC_FLOW);
+  await page.evaluate(SET_HEAT, 0);
+  await page.waitForTimeout(400);
+  const clean = await page.evaluate(POLICE_API);
+  check('no heat, no pursuit', clean.chasing === 0, `${clean.chasing} unit(s) chasing at heat 0`);
+
+  await page.evaluate(SET_HEAT, 1);
+  // Units do not teleport in: one joins every JOIN_INTERVAL (3.5 s) seconds.
+  await page.waitForTimeout(5200);
+  const one = await page.evaluate(POLICE_API);
+  const flags1 = await page.evaluate(POLICE_FLAGS);
+  check('one star puts exactly one unit on the player',
+    one.chasing === 1 && one.units.filter((u) => u.pursuing).length === 1,
+    `${one.chasing} chasing, roles=[${one.units.map((u) => u.role).join(',')}]`);
+  check('a pursuing unit runs red lights and drives above the posted limit',
+    flags1.ignoring.length === one.chasing && flags1.ignoring.every((u) => u.limit > 1.2),
+    `${flags1.ignoring.length} unit(s) with ignoreSignals, limit scale `
+    + `${flags1.ignoring.map((u) => u.limit).join('/')}`);
+  check('the unit that answered the call started off the player, not on top of them',
+    one.stats.minJoinGap > 40,
+    `it was ${one.stats.minJoinGap === null || !Number.isFinite(one.stats.minJoinGap)
+      ? 'inf' : one.stats.minJoinGap.toFixed(0)} m away when it answered; `
+    + `${Number.isFinite(one.gap) ? one.gap.toFixed(0) : 'inf'} m away now`);
+
+  await page.evaluate(SET_HEAT, 3);
+  await page.waitForTimeout(11000);
+  const three = await page.evaluate(POLICE_API);
+  const roles = three.units.filter((u) => u.pursuing).map((u) => u.role);
+  check('three stars bring more units, and they do not all trail',
+    three.chasing >= 2 && roles.includes('trail') && roles.includes('cut'),
+    `${three.chasing} chasing, roles=[${roles.join(',')}]`);
+
+  /* ---- 4. the city keeps moving ---------------------------------------- */
+  const flow1 = await page.evaluate(TRAFFIC_FLOW);
+  check('a pursuit does not seize the city',
+    flow1.moving >= Math.max(4, flow1.total * 0.25),
+    `${flow1.moving}/${flow1.total} AI cars moving with ${flow1.police} police on the road `
+    + `(${flow0.moving}/${flow0.total} before the call)`);
+
+  /* ---- 5. standing down ------------------------------------------------ */
+  await page.evaluate(SET_HEAT, 0);
+  await page.waitForTimeout(1200);
+  const done = await page.evaluate(POLICE_API);
+  const flags0 = await page.evaluate(POLICE_FLAGS);
+  check('clearing the heat stands every unit down, signals and all',
+    done.chasing === 0 && flags0.ignoring.length === 0,
+    `${done.chasing} chasing, ${flags0.ignoring.length} still ignoring signals, `
+    + `${flags0.obeying.length} back on the lane graph as traffic`);
+
+  /* ---- 6. what raises heat --------------------------------------------
+     The offences this module adds are things the player DOES, so they are
+     tested by doing them: drive into a parked car hard enough to be deliberate.
+     A clean run must draw nothing, which is checked at the end. */
+  /* The mission suite leaves the player ON FOOT, and every offence rule is
+     gated on being in a car — walking at a parked bumper proves nothing. */
+  let seat = await page.evaluate(SNAP);
+  if (seat.mode === 'foot') {
+    await page.keyboard.press('e');
+    await page.waitForTimeout(200);
+    seat = await page.evaluate(SNAP);
+  }
+  check('the police suite can get back into a car to commit an offence',
+    seat.mode === 'car', `mode=${seat.mode}`);
+  const targets = seat.mode === 'car' ? await page.evaluate(PICK_TARGETS) : { parked: null, peds: [] };
+  if (targets.parked) {
+    await page.evaluate(SET_HEAT, 0);
+    await page.evaluate(AIM_AT, { x: targets.parked.x, z: targets.parked.z, back: 22 });
+    await hold(page, 'w', 2600);
+    const ram = await page.evaluate(HEAT_REASONS);
+    check('ramming a parked car raises the wanted level',
+      ram.reasons.includes('ram-vehicle'),
+      `heat ${ram.level} after driving into a parked ${targets.parked.key}; `
+      + `reasons=[${ram.reasons.slice(-3).join(',')}]`);
+  }
+
+  const off = (await page.evaluate(POLICE_API)).offences;
+  check('ordinary fast driving is not speeding',
+    off.speeds === 0 && off.longestSpeedingWindow < off.needs,
+    `the longest run above ${off.threshold} m/s in this whole session was `
+    + `${off.longestSpeedingWindow} s, against the ${off.needs} s the rule wants`);
+
+  await page.evaluate(SET_HEAT, 0);
+  await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
+}
+
 async function missionSuite(page, check, spawn) {
   const a0 = await page.evaluate(MISSION_API);
   check('registry publishes the mission service',
@@ -3270,6 +3533,30 @@ async function runPreset(browser, baseUrl, preset, timeout) {
     `hud=${s0.missionHudShown ? 'visible' : 'transparent'}, `
     + `beacon=${s0.missionBeacon ? 'IN THE SCENE' : 'not in the scene'}`);
 
+  /* ---- the police car, before anybody has done anything wrong ---------
+     This is the state the dusk screenshot photographs, so it is asserted here
+     rather than in the police suite at the end of the session: by then the
+     standby unit has been called in and stood down, and a stood-down unit's
+     lightbar is deliberately dark. */
+  const p0 = await page.evaluate(POLICE_API);
+  check('registry publishes the police service, dormant',
+    p0.present && p0.fns.length === 2 && p0.chasing === 0 && p0.heat.level === 0,
+    p0.present ? `${p0.fleet} car(s) in the fleet, ${p0.chasing} chasing, heat ${p0.heat.level}`
+      : 'no police service');
+  check('there is a liveried police car in the world before anybody calls one',
+    p0.present && p0.cars >= 1 && p0.bars.length >= 1 && p0.bars[0].children >= 8,
+    p0.present ? `${p0.cars} police vehicle(s); dress group "${p0.bars[0] && p0.bars[0].name}" `
+      + `carries ${p0.bars[0] && p0.bars[0].children} fittings` : '');
+  /* THE LIGHTBAR HAS TO BE LIT, AND UNEVENLY. Both lenses dark is a bar that
+     photographs dead; both equally bright is not a flash pattern. The contract
+     is one hot lens and one on standby at every instant of the cycle, which is
+     what makes it readable in a still frozen at an arbitrary phase. */
+  const lens0 = (p0.present && p0.bars[0] && p0.bars[0].lenses) || [];
+  check('the lightbar is lit, with one head hot and the other on standby',
+    lens0.length === 2 && Math.min(...lens0) > 0
+    && Math.max(...lens0) > Math.min(...lens0) * 2.5,
+    `emissive ${lens0.join(' / ')}`);
+
   /* ---- the frame itself, before any input has moved the camera ---------
      This has to run here and not with the rest of the district suite: the
      moment the harness clicks the canvas the rig wakes up, and after that the
@@ -3492,6 +3779,14 @@ async function runPreset(browser, baseUrl, preset, timeout) {
      preset gets a fresh browser context, so it starts with no best time and
      both sides of "beaten" are exercised inside the suite. */
   await missionSuite(page, check, [s0.player, s0.hero]);
+
+  /* ---- 14. the police --------------------------------------------------
+     LAST, and after the mission for the same reason the mission runs after
+     possession: it raises the wanted level on purpose, which puts up to three
+     cruisers on the player and drives the hero car into a parked one. Nothing
+     upstream should have to be robust to that. It clears the heat and stands
+     every unit down before it returns. */
+  await policeSuite(page, check);
 
   const sEnd = await page.evaluate(SNAP);
   check('no page errors during the session', uncaught.length === 0 && sEnd.errors === 0,

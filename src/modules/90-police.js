@@ -75,7 +75,7 @@ const S = {
   /** Diagnostics, published on registry 'police'. */
   stats: {
     spawned: 0, joins: 0, standDowns: 0, replans: 0, loops: 0,
-    contact: 0, closest: Infinity,
+    contact: 0, closest: Infinity, minJoinGap: Infinity,
   },
   offence: null,           // the heat sources — see lib/offences below
 };
@@ -213,6 +213,12 @@ function joinPursuit(rec) {
   if (!a) return false;
   rec.pursuing = true;
   rec.joinedAt = S.ctx ? S.ctx.time.elapsed : 0;
+  // How far away it was when it answered. Published, because "the unit did not
+  // appear on top of the player" is the whole contract of the spawn point and
+  // it cannot be checked after the car has driven anywhere.
+  const t0 = targetState();
+  rec.joinGap = t0 ? Math.hypot(rec.v.x - t0.x, rec.v.z - t0.z) : Infinity;
+  if (rec.joinGap < S.stats.minJoinGap) S.stats.minJoinGap = rec.joinGap;
   // THE FINDING. Everything else about a pursuit is a rounding error next to it.
   a.ignoreSignals = true;
   a.limitScale = PURSUIT_LIMIT_SCALE;
@@ -312,8 +318,9 @@ const SPEED_FOR = 15.0;
 const HEAT_PED = 1.0;
 const HEAT_RAM = 0.5;
 const HEAT_SPEED = 0.5;
-/** Closing speed that makes a touch a ram, m/s. */
-const RAM_CLOSING = 7.5;
+/** Closing speed that makes a touch a ram, m/s. ~32 km/h of difference: a
+ *  crash, not a nudge in a queue. */
+const RAM_CLOSING = 9.0;
 
 function makeOffences() {
   return {
@@ -385,26 +392,53 @@ function tickOffences(dt) {
 
   /* ---- ramming ----------------------------------------------------------
      There is no impact event to listen to: the collision world pushes the car
-     out of whatever it hit and nothing reports the hit. So the closing speed is
-     measured directly — how fast the gap to a vehicle shut this frame — which
-     also distinguishes a deliberate ram from rolling into a bumper in traffic. */
+     out of whatever it hit and nothing reports the hit. So the contact is
+     measured geometrically and the closing speed differentiated — which is also
+     what separates a deliberate ram from rolling into a bumper in a queue.
+
+     TWO THINGS THIS HAS TO GET RIGHT, AND THE FIRST VERSION GOT BOTH WRONG.
+
+     A CAR IS NOT A CIRCLE. Modelling both bodies as discs of 0.42 x length
+     makes any vehicle within about 4 m a "contact" — which includes the whole
+     of the adjacent lane, so overtaking anything at speed booked the player for
+     ramming it. Measured on a 400 s drive: 70 offences. The test is now the
+     hero's own box against the other car's extent projected onto the hero's
+     axes, which is what "I hit it" actually means.
+
+     AND BEING HIT IS NOT RAMMING. An AI car running into the back of a player
+     stopped at a light shuts the gap exactly as fast as a player driving into
+     one. The offence is driving INTO something, so it has to be in front of us
+     and the player's own velocity has to account for most of the closing. */
   if (V.all && speed > 4) {
-    const rHero = hero.spec.len * 0.42;
+    const halfL = hero.spec.len * 0.5;
+    const halfW = hero.spec.wid * 0.5;
+    const sy = Math.sin(hero.yaw), cy = Math.cos(hero.yaw);
     for (const o of V.all) {
       if (o === hero || !o.spec) continue;
-      const d = Math.hypot(o.x - hero.x, o.z - hero.z);
-      if (d > 14) continue;
-      const gap = d - rHero - o.spec.len * 0.42;
+      const dx = o.x - hero.x, dz = o.z - hero.z;
+      if (dx * dx + dz * dz > 196) continue;                  // 14 m
+      const fwd = dx * sy + dz * cy;
+      const lat = dx * cy - dz * sy;
+      // The other car's half-extent along each of OUR axes.
+      const c = Math.abs(Math.cos(o.yaw - hero.yaw)), sn = Math.abs(Math.sin(o.yaw - hero.yaw));
+      const eF = 0.5 * (o.spec.len * c + o.spec.wid * sn);
+      const eL = 0.5 * (o.spec.len * sn + o.spec.wid * c);
+      const gap = Math.abs(fwd) - halfL - eF;
       const prev = O.prevGap.get(o);
       O.prevGap.set(o, { gap, at: now });
-      if (gap > 0.45) continue;
+      if (fwd < 0) continue;                                  // behind us: not our doing
+      if (gap > 0.35 || Math.abs(lat) > halfW + eL + 0.25) continue;
       /* The previous gap has to be from the PREVIOUS FRAME. A car that left the
          14 m window and came back leaves a stale reading behind it, and the
-         difference over that hole is not a closing speed: the first version
+         difference over that hole is not a closing speed: an early version
          booked the player for "ramming a coupe at 175 m/s". */
       if (!prev || now - prev.at > 0.1) continue;
       const closing = (prev.gap - gap) / Math.max(dt, 1e-3);
       if (closing < RAM_CLOSING) continue;
+      const d = Math.hypot(dx, dz) || 1;
+      const dirS = Math.sign(hero.speed || 1);
+      const byHero = (sy * (dx / d) + cy * (dz / d)) * speed * dirS;
+      if (byHero < closing * 0.6) continue;
       const last = O.lastRam.get(o) || -99;
       if (now - last < 3) continue;
       O.lastRam.set(o, now);
@@ -418,11 +452,23 @@ function tickOffences(dt) {
 
 /* =================================================================== frame */
 
+/**
+ * WHICH BARS ARE LIT.
+ *
+ *   pursuing            yes — that is what a pursuit looks like.
+ *   parked at the kerb  yes. A stopped cruiser with its bar on is a unit on a
+ *                       call, which is what the standby car is, and it is also
+ *                       what puts a working lightbar in every screenshot.
+ *   back in traffic     NO. A unit that has stood down is an ordinary car with
+ *                       police livery; leaving its bar strobing would make the
+ *                       city look like a permanent emergency.
+ *   stolen by the player NO.
+ */
 function tickLightbars(elapsed) {
   for (const r of S.fleet) {
-    // A patrol car runs its bar; a car the player has stolen does not.
     const stolen = S.vehicles && S.vehicles.seated && S.vehicles.hero === r.v;
-    r.dress.flash(elapsed, !stolen);
+    const lit = !stolen && (r.pursuing || !driverOf(r));
+    r.dress.flash(elapsed, lit);
   }
 }
 
