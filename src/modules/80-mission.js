@@ -106,7 +106,6 @@ const S = {
   seed: 'mirage-sf',
   storeKey: '',
   genStats: null,
-  lastReport: -1,
 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
