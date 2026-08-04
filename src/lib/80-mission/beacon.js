@@ -30,8 +30,9 @@ function fadeTexture(THREE) {
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 64, 0, 0);
   grad.addColorStop(0.00, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.18, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(0.55, 'rgba(255,255,255,0.16)');
+  grad.addColorStop(0.18, 'rgba(255,255,255,0.50)');
+  grad.addColorStop(0.50, 'rgba(255,255,255,0.13)');
+  grad.addColorStop(0.86, 'rgba(255,255,255,0.02)');
   grad.addColorStop(1.00, 'rgba(255,255,255,0.00)');
   g.fillStyle = grad;
   g.fillRect(0, 0, 4, 64);
@@ -64,8 +65,8 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   /* ---- the pillar: a column of light you can see over a parked van -------- */
   const pillarMat = mat(COLOURS.pickup, tex);
   const pillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.42, radius * 0.42, 11, 28, 1, true), pillarMat);
-  pillar.position.y = 5.5;
+    new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 10, 28, 1, true), pillarMat);
+  pillar.position.y = 5.0;
   pillar.renderOrder = 6;
   pillar.frustumCulled = false;
   group.add(pillar);
@@ -73,10 +74,10 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
   /* An inner, brighter core so the column still reads at 200 m, where the
      outer shell is two pixels of haze. */
   const coreMat = mat(COLOURS.pickup, tex);
-  coreMat.opacity = 0.55;
+  coreMat.opacity = 0.4;
   const core = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.13, radius * 0.13, 13, 12, 1, true), coreMat);
-  core.position.y = 6.5;
+    new THREE.CylinderGeometry(radius * 0.10, radius * 0.10, 12, 12, 1, true), coreMat);
+  core.position.y = 6.0;
   core.renderOrder = 6;
   core.frustumCulled = false;
   group.add(core);
@@ -148,9 +149,9 @@ export function makeBeacon(THREE, heightAt, opts = {}) {
       state.pulse = Math.max(0, state.pulse - dt * 1.6);
       const breathe = 0.78 + 0.22 * Math.sin(state.t * 2.4);
       const flare = 1 + state.pulse * 1.4;
-      pillarMat.opacity = Math.min(1, 0.5 * breathe * flare);
-      coreMat.opacity = Math.min(1, 0.42 * (1.6 - breathe * 0.5) * flare);
-      ringMat.opacity = Math.min(1, 0.55 * breathe * flare);
+      pillarMat.opacity = Math.min(1, 0.30 * breathe * flare);
+      coreMat.opacity = Math.min(1, 0.26 * (1.6 - breathe * 0.5) * flare);
+      ringMat.opacity = Math.min(1, 0.62 * breathe * flare);
       tokenMat.opacity = Math.min(1, 0.9 * flare);
       token.rotation.y = state.t * 1.5;
       token.rotation.x = Math.sin(state.t * 1.1) * 0.35;
