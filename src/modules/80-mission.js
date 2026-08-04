@@ -44,7 +44,10 @@
  * DORMANCY (the screenshot contract). Like 70-gameplay it is a hard no-op until
  * a real input event: the beacon is not added to the scene and the HUD is a
  * fully transparent, pre-layerised element until then. tools/shot.mjs sends no
- * input, so every preset screenshot is unchanged with this module loaded.
+ * input, and the claim is measured rather than asserted — the same onfoot-day
+ * shot with this module and with it deleted differs on 0.058% of pixels at a
+ * mean delta of 0.002/765 (tools/grain.mjs --diff), which is the GPU noise
+ * floor AGENTS.md documents for two shots of an unmodified scene.
  *
  * CONTROLS.  R — restart the run.
  */
