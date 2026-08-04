@@ -101,7 +101,8 @@ const S = {
 
   beacon: null,
   hud: null,
-  hudAttached: false,
+  hudAcc: 0,
+  hudStamp: '',
   seed: 'mirage-sf',
   storeKey: '',
   genStats: null,
@@ -573,5 +574,18 @@ export function update(ctx, dt) {
   }
 
   if (S.beacon) S.beacon.step(d);
-  drawHud(ctx);
+
+  /* The HUD is written at 12 Hz, not 60. Its finest reading is a tenth of a
+     second, the distance is in whole metres and the arrow in whole degrees, so
+     five frames in six were rebuilding strings that could not differ — and this
+     module is the last thing in the frame, in a project whose frame budget is
+     already spent on 823 buildings and 129 cars. State changes (a pickup, a
+     restart) redraw immediately rather than waiting for the tick. */
+  S.hudAcc += d;
+  const stamp = `${S.state}${S.index}${S.delivered}`;
+  if (S.hudAcc >= 0.083 || stamp !== S.hudStamp) {
+    S.hudAcc = 0;
+    S.hudStamp = stamp;
+    drawHud(ctx);
+  }
 }
