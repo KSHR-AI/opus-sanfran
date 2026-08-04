@@ -1,7 +1,7 @@
 /**
  * 80-mission / sites.js
  *
- * WHERE THE FIVE DELIVERIES ARE. No three.js, no module imports, no DOM — it is
+ * WHERE THE THREE DELIVERIES ARE. No three.js, no module imports, no DOM — it is
  * built purely from a lane graph and a terrain contract, so the run that a
  * player will drive can be generated and checked straight from node:
  *
@@ -19,7 +19,7 @@
  * on a carriageway, inside the district, pointing the way traffic goes, and
  * reachable from anywhere else on the graph.
  *
- * FOUR PREDICATES, ALL CHECKED BEFORE A SITE IS ACCEPTED:
+ * FIVE PREDICATES, ALL CHECKED BEFORE A SITE IS ACCEPTED:
  *
  *   1. MID-BLOCK.  `s` is clamped inside `[stopLine.from + margin,
  *      stopLine.to - margin]`. Those two scalars are already on every edge and
@@ -45,17 +45,27 @@
  *      hand-offs (dropoff -> next pickup), because a run with one trivial leg
  *      is a run with a boring delivery in it.
  *
+ *   5. CLEAR OF THE SPAWN.  `avoid: [{x, z, r}]`, which 80-mission fills with
+ *      the hero car and the body. A site inside the trigger radius of where the
+ *      player wakes up is a delivery the run banks on its first frame.
+ *
+ * AND ONE PREDICATE OVER THE WHOLE CHAIN: district coverage. Six sites can pass
+ * all five of the above and still sit in one corner of the map, so a finished
+ * chain is also scored by how much of the district it spans and how many cells
+ * of a 3x3 grid it touches — see coverageOf(). A chain that misses those floors
+ * is not shipped while a better one can still be found.
+ *
  * The chain is built greedily with backtracking: pick a first pickup, then keep
  * extending with a site that satisfies every predicate against everything
  * accepted so far. If a step runs out of candidates it unwinds one and tries
  * again; if the whole attempt runs out it restarts from a new first site. It is
  * deterministic for a given rng, which is what makes a persisted best time mean
- * anything — the same seed has to lay out the same ten beacons every boot.
+ * anything — the same seed has to lay out the same six beacons every boot.
  */
 
 export const DEFAULTS = {
   /** Deliveries in a run. Each one is a pickup site and a dropoff site. */
-  deliveries: 5,
+  deliveries: 3,
   /** Edges shorter than this have no usable mid-block window after margins. */
   minEdgeLength: 46,
   /** Metres of clearance kept between a site and each stop line. */
@@ -71,7 +81,33 @@ export const DEFAULTS = {
   /** Sample points per qualifying edge. 72 edges -> a few hundred candidates. */
   perEdge: 4,
   /** Whole-chain restarts before giving up. */
-  restarts: 60,
+  restarts: 240,
+
+  /* ---- district coverage — see coverageOf() ------------------------------
+     Six sites can satisfy every leg floor above and still sit in one corner of
+     the district, which is the whole point of these three. Measured against
+     the district rectangle, so they mean the same thing if it is ever resized. */
+  /** Fraction of the district's width the sites must span. */
+  minSpanX: 0.65,
+  /** Fraction of its depth. The district is 2.4x deeper than it is wide. */
+  minSpanZ: 0.70,
+  /**
+   * Distinct cells of the 3x3 district grid the sites must touch. `null` means
+   * "as many as there are sites, up to six" — i.e. at three deliveries every
+   * one of the six sites has to be in a cell of its own, which is the strongest
+   * spread a 3x3 grid can ask for and is met on 60 of 60 seeds within a handful
+   * of restarts. A literal here would quietly become unsatisfiable (and so
+   * always fall through to best-effort) if the delivery count ever drops again.
+   */
+  minCells: null,
+
+  /**
+   * Keep every site this far from a point the run must not start on top of —
+   * `avoid: [{x, z, r}]`, which 80-mission fills with the player's spawn.
+   * A pickup inside the 9.5 m trigger of where you wake up is a delivery the
+   * run banks before you have driven a metre.
+   */
+  avoid: [],
   /** Trigger radius, metres. Generous on purpose: this is a time attack. */
   radius: 9.5,
 };
@@ -124,6 +160,8 @@ export function candidateSites(navgraph, terrain, rng, opts = {}) {
       const p = navgraph.pointOn(edge, s);
       if (isRoad && !isRoad(p.x, p.z)) continue;
       if (!inside(p.x, p.z)) continue;
+      // Nowhere the caller has told us the run must not start on top of.
+      if (O.avoid && O.avoid.some((a) => (p.x - a.x) ** 2 + (p.z - a.z) ** 2 < a.r * a.r)) continue;
       out.push({
         edge, s,
         x: p.x, y: p.y, z: p.z,
@@ -138,7 +176,65 @@ export function candidateSites(navgraph, terrain, rng, opts = {}) {
 }
 
 /**
- * Lay out a whole run: `deliveries * 2` sites, alternating pickup / dropoff.
+ * DOES THIS RUN USE THE CITY, OR ONE CORNER OF IT?
+ *
+ * Every predicate above is LOCAL — it asks about one site, or about one leg
+ * between two of them. None of them can see the shape of the whole run, and
+ * with three deliveries there are only six sites to shape it with: a chain of
+ * 300 m legs that zig-zags around a single block satisfies every floor in
+ * DEFAULTS and leaves two thirds of the district unvisited. At five deliveries
+ * ten sites and eight spacing floors hid that; at three they do not, which is
+ * why this exists rather than being inherited.
+ *
+ * Three readings, all against the district rectangle so they survive a resize:
+ *
+ *   spanX / spanZ  the bounding box of the sites as a fraction of the district.
+ *                  The cheap, unfoolable half: a run confined to the top of the
+ *                  map cannot have a spanZ of 0.62 whatever else it does.
+ *   cells          distinct cells of a 3x3 grid over the district. A bounding
+ *                  box is satisfied by two clusters at opposite corners with
+ *                  nothing between them; counting cells is what makes the run
+ *                  actually pass through the middle.
+ *
+ * `score` is what the generator sorts near-misses by, so the best chain it saw
+ * is still the one it ships when nothing clears the floors outright.
+ */
+export function coverageOf(sites, district, opts = {}) {
+  const O = { ...DEFAULTS, ...opts };
+  if (!sites.length) return { ok: false, spanX: 0, spanZ: 0, cells: 0, score: 0 };
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const s of sites) {
+    if (s.x < x0) x0 = s.x; if (s.x > x1) x1 = s.x;
+    if (s.z < z0) z0 = s.z; if (s.z > z1) z1 = s.z;
+  }
+  const D = district || { minX: x0, maxX: x1, minZ: z0, maxZ: z1 };
+  const W = Math.max(1e-6, D.maxX - D.minX);
+  const H = Math.max(1e-6, D.maxZ - D.minZ);
+  const spanX = (x1 - x0) / W;
+  const spanZ = (z1 - z0) / H;
+  const cellsSeen = new Set();
+  for (const s of sites) {
+    const cx = clamp(Math.floor(((s.x - D.minX) / W) * 3), 0, 2);
+    const cz = clamp(Math.floor(((s.z - D.minZ) / H) * 3), 0, 2);
+    cellsSeen.add(cz * 3 + cx);
+  }
+  const cells = cellsSeen.size;
+  const needCells = O.minCells == null ? Math.min(sites.length, 9) : O.minCells;
+  const ok = spanX >= O.minSpanX && spanZ >= O.minSpanZ && cells >= needCells;
+  return {
+    ok,
+    spanX: +spanX.toFixed(3), spanZ: +spanZ.toFixed(3), cells,
+    grid: [...cellsSeen].sort((a, b) => a - b),
+    floors: { spanX: O.minSpanX, spanZ: O.minSpanZ, cells: needCells },
+    // Cells dominate; the spans break ties between chains that touch the same
+    // number of them.
+    score: +(cells * 2 + spanX + spanZ).toFixed(3),
+  };
+}
+
+/**
+ * Lay out a whole run: `deliveries * 2` sites, alternating pickup / dropoff,
+ * and covering the district rather than one corner of it.
  *
  * @param {object} deps  { navgraph, terrain, rng }
  * @param {object} opts  overrides for DEFAULTS
@@ -163,6 +259,8 @@ export function generateSites(deps, opts = {}) {
 
   const shuffled = shuffle(pool, rng);
   const sep2 = O.minSeparation * O.minSeparation;
+  /** The best-covering complete chain seen so far — see the note below. */
+  let best = null;
 
   for (let attempt = 0; attempt < O.restarts; attempt++) {
     const first = shuffled[Math.floor(rng() * shuffled.length)];
@@ -218,7 +316,8 @@ export function generateSites(deps, opts = {}) {
         edge: c.edge,
       }));
       const total = legs.reduce((n, l) => n + l.length, 0);
-      return {
+      const coverage = coverageOf(sites, navgraph.district, O);
+      const run = {
         sites,
         legs: legs.map((l, i) => ({
           from: i, to: i + 1,
@@ -228,11 +327,22 @@ export function generateSites(deps, opts = {}) {
         total: +total.toFixed(1),
         candidates: pool.length,
         restarts: attempt,
+        coverage,
         ok: true,
       };
+      /* THE COVERAGE FLOORS ARE A FILTER OVER WHOLE CHAINS, NOT A PREDICATE
+         DURING ONE. They are a property of all six sites together, so there is
+         nothing to test until a chain is finished — and rejecting a finished
+         chain is exactly what `restarts` is for. Near-misses are kept and the
+         best-scoring one ships if nothing clears the bar, because a slightly
+         lopsided run beats no run at all: `coverage.ok` says which happened and
+         80-mission logs it. */
+      if (coverage.ok) return run;
+      if (!best || coverage.score > best.coverage.score) best = run;
     }
   }
 
+  if (best) return best;
   return { sites: [], legs: [], total: 0, candidates: pool.length,
     restarts: O.restarts, ok: false, reason: 'no chain satisfied the spacing floors' };
 }

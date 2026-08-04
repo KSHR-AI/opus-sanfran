@@ -4,22 +4,27 @@
  *
  * Until this file there was a city, traffic, a body, a car you could take and a
  * wanted level, and nothing whatsoever to DO with any of it: no goal, no clock,
- * no end. A run is now five deliveries. The timer starts on the first pickup
- * and stops on the fifth delivery, total elapsed time is the score, and the
- * best time survives between runs.
+ * no end. A run is now THREE deliveries. The timer starts on the first pickup
+ * and stops on the last delivery, total elapsed time is the score, and the
+ * best time survives between runs — keyed on the delivery count as well as on
+ * the layout, so a three-delivery time is never compared with the five-delivery
+ * times this run used to post.
  *
  * -------------------------------------------------------------- the design
  *
- * FIVE DELIVERIES, TEN SITES. Alternating pickup / dropoff, laid out on the
+ * THREE DELIVERIES, SIX SITES. Alternating pickup / dropoff, laid out on the
  * lane graph by src/lib/80-mission/sites.js — see that file for why a site is
- * `pointOn(edge, s)` and never "a point near a road", and for the four
- * predicates every site is rejected against before it is accepted. The layout
- * is deterministic per seed, which is what makes a persisted best time mean
- * anything.
+ * `pointOn(edge, s)` and never "a point near a road", and for the predicates
+ * every site is rejected against before it is accepted. Six sites is few enough
+ * that the per-site and per-leg floors no longer imply a run that uses the city,
+ * so the generator also scores WHOLE CHAINS for district coverage (span in x
+ * and z, and cells of a 3x3 grid) and keeps restarting until one covers it —
+ * see coverageOf(). The layout is deterministic per seed, which is what makes a
+ * persisted best time mean anything.
  *
  * DRIVE-THROUGH. Touching the beacon in a car collects it. There is no stop, no
  * dismount, no button: this is a time attack, and "park, press E, walk three
- * metres, press E" is four seconds of nothing, five times over, ten times a
+ * metres, press E" is four seconds of nothing, three times over, six times a
  * run. The radius is 9.5 m in a car (5.2 m on foot, because a pedestrian who
  * walks into a beacon should not be told to go and find a car). At the boost
  * ceiling of 46 m/s a car crosses 0.77 m per frame, so a 19 m chord cannot be
@@ -38,11 +43,11 @@
  *
  * A time attack that does not show you the time is not playable, so this module
  * also owns the readout. THE PANEL, top centre, small mono type in the house
- * style of 70-gameplay's control hint: the elapsed clock at 32 px, five pips
- * and "n / 5 DELIVERED", the objective as one verb — COLLECT or DELIVER — with
- * the straight-line distance to it, the best time (and NEW BEST the moment it
+ * style of 70-gameplay's control hint: the elapsed clock at 32 px, one pip per
+ * delivery and "n / 3 DELIVERED", the objective as one verb — COLLECT or
+ * DELIVER — with the straight-line distance to it, the best time (and NEW BEST the moment it
  * falls), and a wanted stripe read from registry 'heat', which is five hollow
- * markers until a police module raises it. On the fifth delivery a panel takes
+ * markers until a police module raises it. On the last delivery a panel takes
  * the middle of the frame with the final time, the best, and R to run again.
  *
  * THE WAYPOINT IS TWO THINGS, because one is not enough. The beacon (beacon.js)
@@ -85,8 +90,24 @@ import { screenPointer, formatDistance } from '../lib/80-mission/pointer.js';
 
 const TAG = '[80-mission]';
 
-/** Deliveries in a run. The design says five. */
-const DELIVERIES = 5;
+/**
+ * Deliveries in a run. THREE — and it is a constant everywhere, including in
+ * the HUD's pip row, the completion panel and tools/playtest.mjs, because the
+ * count has now changed once and a literal 5 left behind in any of those is a
+ * readout that lies about the run being played.
+ */
+const DELIVERIES = 3;
+/**
+ * Nothing may be generated within this of where the player wakes up.
+ *
+ * A pickup inside the 9.5 m trigger of the spawn is collected on the first
+ * frame the module wakes: the run starts one delivery up, with the clock
+ * already going, before the player has driven a metre. At five deliveries the
+ * ten sites never happened to land there; at three, with a freshly generated
+ * layout, "it did not come up" is not a mechanism. 55 m is comfortably outside
+ * the trigger and still leaves the whole block available.
+ */
+const SPAWN_CLEAR = 55;
 /** Trigger radius in a car, metres. Generous on purpose. */
 const CAR_RADIUS = SITE_DEFAULTS.radius;
 /** On foot. Smaller, because a body is not doing 40 m/s. */
@@ -124,9 +145,10 @@ const S = {
 
   /* ---- the run ---- */
   state: 'idle',          // 'idle' -> 'running' -> 'complete'
-  sites: [],              // 10, alternating pickup / dropoff
+  sites: [],              // DELIVERIES * 2, alternating pickup / dropoff
   legs: [],
   layout: '',             // fingerprint of the site list; best times are keyed on it
+  coverage: null,         // how much of the district the layout uses — see sites.js
   index: 0,               // which site is the current objective
   delivered: 0,
   clock: 0,               // seconds of run time
@@ -164,15 +186,62 @@ function currentSite() {
   return S.sites[S.index] || null;
 }
 
-/** Where the player IS, for trigger purposes: the car if seated, else the body. */
+/**
+ * Where the PLAYER is, for trigger purposes.
+ *
+ * THE PHANTOM PICKUP. This used to answer `vehicles.hero.group.position`
+ * whenever `vehicles.seated` was true. Neither of those two fields is a
+ * statement about where the player is:
+ *
+ *   `seated`  is 50-vehicles' answer to "does the hero car have a driver at
+ *             all". Its own source comments the two ways it goes true without
+ *             anybody being put in a seat — the preset chase rig's `engage()`,
+ *             and `takeWheel()`, which is a PUBLISHED hook any module may call
+ *             (a police module boosting a getaway car is the next caller).
+ *   `hero`    is "which car is possessed", a getter that follows possession.
+ *             It is deliberately left pointing at a car after `releaseWheel()`.
+ *
+ * So the pair means "some car, somewhere, is spoken for" — and the run was
+ * collecting at THAT car's position. Reproduced: with the body standing 80 m
+ * from the objective and a parked car sitting on the beacon, one
+ * `vehicles.takeWheel(car)` banked the delivery instantly, logged as "on the
+ * move", with the car stationary and no driver in it. Nothing the player did
+ * moved the player.
+ *
+ * THE AUTHORITY IS THE BODY. 70-gameplay parks the (hidden) body on the car
+ * every frame it drives one — see the "keep the (hidden) body with the car"
+ * write at the end of its tickCar — so `player.position` is the right answer in
+ * BOTH modes, and it is the one of the two that cannot be repointed at a car
+ * the player is not in. `seated` is still read, but only to pick the trigger
+ * RADIUS (a car gets 9.5 m, a pedestrian 5.2), and only when 70-gameplay agrees
+ * that the player is at a wheel.
+ *
+ * The car is still the fallback for a world with no 60-actors (no body to read)
+ * or no 70-gameplay (the preset chase rig drives the car itself and nothing
+ * carries the body along). Neither happens in the shipped presets; both would
+ * otherwise silently disable the run.
+ */
+function driving() {
+  const v = S.vehicles;
+  const g = S.gameplay;
+  // 70-gameplay owns the seat, so its mode is what "the player is driving"
+  // means. Without that module, `seated` is the only answer there is.
+  return !!(v && v.seated) && (g ? g.mode === 'car' : true);
+}
+
 function playerPoint() {
   const v = S.vehicles;
-  if (v && v.seated) {
-    const p = v.hero && v.hero.group ? v.hero.group.position : null;
-    if (p) return { x: p.x, y: p.y, z: p.z, inCar: true };
-  }
+  const g = S.gameplay;
+  const driving_ = driving();
   const pl = S.player;
-  if (pl && pl.position) return { x: pl.position.x, y: pl.position.y, z: pl.position.z, inCar: false };
+  const body = pl && pl.position ? pl.position : null;
+
+  if (body && !(driving_ && !g)) {
+    return { x: body.x, y: body.y, z: body.z, inCar: driving_ };
+  }
+  const p = driving_ && v.hero && v.hero.group ? v.hero.group.position : null;
+  if (p) return { x: p.x, y: p.y, z: p.z, inCar: true };
+  if (body) return { x: body.x, y: body.y, z: body.z, inCar: false };
   return null;
 }
 
@@ -193,7 +262,7 @@ function collect(site, how) {
       S.state = 'running';
       S.clock = 0;              // the penalty bank, if any, survives — see penalise
       S.runs++;
-      console.log(`${TAG} RUN STARTED — five deliveries, clock running`);
+      console.log(`${TAG} RUN STARTED — ${DELIVERIES} deliveries, clock running`);
     }
     S.index++;
     log('pickup', `delivery ${site.delivery} picked up ${how}`);
@@ -385,7 +454,10 @@ function respawn(opts = {}) {
   if (!spot) return null;
 
   const v = S.vehicles;
-  if (v && v.seated && v.place) {
+  // Same authority as the trigger: put the CAR back only if the player is
+  // actually in one. `seated` alone would teleport a car they are not sitting
+  // in and leave the body standing where the bust happened.
+  if (v && driving() && v.place) {
     v.place(spot.x, spot.z, spot.yaw);
     // placeVehicle does not touch speed; releaseWheel is the only thing that
     // zeroes it, and we are not releasing. Same field, same reason.
@@ -408,12 +480,20 @@ function carrying() { return S.state !== 'complete' && S.index % 2 === 1; }
 /* ================================================================== storage */
 
 /**
- * Best time, per district seed AND per site layout.
+ * Best time, per district seed, per DELIVERY COUNT, and per site layout.
  *
  * The layout fingerprint is not belt-and-braces: a best time set on a different
- * set of ten beacons is not a time on THIS run, and if the generator is ever
+ * set of beacons is not a time on THIS run, and if the generator is ever
  * retuned every stored time silently becomes a lie. Mismatched layouts are
  * ignored (and kept, so switching back restores your time).
+ *
+ * THE DELIVERY COUNT IS IN THE KEY ITSELF, not only in the record. A run is now
+ * three deliveries and used to be five; 05:09.8 over five deliveries is not a
+ * time a three-delivery run could ever fail to beat, and comparing them would
+ * hand out a NEW BEST for doing 40% less driving. The old times keep their own
+ * key (`...best.<seed>` with no suffix), so nothing is destroyed and nothing
+ * from that era can be read back into this run. The record is validated too:
+ * a stored `deliveries` that disagrees is refused even under a matching key.
  */
 function bestStore() {
   try {
@@ -427,6 +507,11 @@ function bestStore() {
 function loadBest() {
   const v = bestStore();
   if (!v) return null;
+  if (Number.isFinite(v.deliveries) && v.deliveries !== DELIVERIES) {
+    console.log(`${TAG} stored best ${formatTime(v.time)} was set over ${v.deliveries} `
+      + `deliveries, not ${DELIVERIES} — ignored`);
+    return null;
+  }
   if (v.layout && v.layout !== S.layout) {
     console.log(`${TAG} stored best ${formatTime(v.time)} was set on a different site `
       + 'layout — ignored');
@@ -438,7 +523,8 @@ function loadBest() {
 function saveBest(t) {
   try {
     localStorage.setItem(S.storeKey, JSON.stringify({
-      time: +t.toFixed(2), layout: S.layout, seed: S.seed, at: new Date().toISOString(),
+      time: +t.toFixed(2), layout: S.layout, seed: S.seed, deliveries: DELIVERIES,
+      at: new Date().toISOString(),
     }));
     return true;
   } catch { return false; }
@@ -455,23 +541,53 @@ function fingerprint(sites) {
 
 /* =================================================================== build */
 
+/**
+ * Where the run must not put a beacon: on top of the player.
+ *
+ * Read from the world rather than hard-coded, so it follows 50-vehicles' hero
+ * spawn and 60-actors' body wherever they move to. Both are published before
+ * this module installs — see the handler order in install(), which registers
+ * them BEFORE 'navgraph', the one that triggers the build.
+ */
+function spawnAvoid() {
+  const out = [];
+  const v = S.vehicles;
+  if (v && v.hero && v.hero.group) {
+    const p = v.hero.group.position;
+    out.push({ x: p.x, z: p.z, r: SPAWN_CLEAR });
+  }
+  const pl = S.player;
+  if (pl && pl.position) out.push({ x: pl.position.x, z: pl.position.z, r: SPAWN_CLEAR });
+  return out;
+}
+
 function buildRun(ctx) {
   if (!S.navgraph || S.sites.length) return false;
   const rng = ctx.rng.fork('80-mission');
   const gen = generateSites({ navgraph: S.navgraph, terrain: S.terrain, rng },
-    { deliveries: DELIVERIES, radius: CAR_RADIUS });
+    { deliveries: DELIVERIES, radius: CAR_RADIUS, avoid: spawnAvoid() });
   if (!gen.ok) {
     console.warn(`${TAG} could not lay out a run: ${gen.reason}`);
     return false;
   }
   S.sites = gen.sites;
   S.legs = gen.legs;
+  S.coverage = gen.coverage || null;
   S.genStats = { candidates: gen.candidates, restarts: gen.restarts, total: gen.total };
   S.layout = fingerprint(gen.sites);
-  S.storeKey = `mirage.mission.best.${S.seed}`;
+  /* THE BEST TIME IS KEYED ON THE RUN, NOT JUST THE SEED. A three-delivery time
+     and a five-delivery time are not the same measurement, so the count is in
+     the key as well as in the layout fingerprint stored beside it: the old
+     five-delivery bests stay on disk under their own key, unreachable from here
+     and un-beatable by a shorter run. */
+  S.storeKey = `mirage.mission.best.${S.seed}.d${DELIVERIES}`;
   S.best = loadBest();
-  console.log(`${TAG} run laid out — ${gen.sites.length} sites, ${gen.total} m of driving `
-    + `over ${gen.legs.length} legs (${gen.legs.map((l) => Math.round(l.length)).join(' / ')} m), `
+  const c = S.coverage;
+  console.log(`${TAG} run laid out — ${DELIVERIES} deliveries, ${gen.sites.length} sites, `
+    + `${gen.total} m of driving over ${gen.legs.length} legs `
+    + `(${gen.legs.map((l) => Math.round(l.length)).join(' / ')} m), `
+    + (c ? `covering ${c.cells}/9 of the district (span ${c.spanX} x ${c.spanZ})`
+      + `${c.ok ? '' : ' — BELOW THE COVERAGE FLOORS, best of ' + gen.restarts + ' attempts'}, ` : '')
     + `layout ${S.layout}, best ${S.best == null ? 'none yet' : formatTime(S.best)}`);
   return true;
 }
@@ -565,7 +681,7 @@ function targetPoint(site) {
 
 /**
  * The panel — 12 Hz. Everything a player needs to make a decision:
- * how long they have been running, how many of the five are done, what the
+ * how long they have been running, how many of the three are done, what the
  * current objective IS and how far it is, what there is to beat, and how much
  * attention the police are paying.
  */
@@ -687,19 +803,25 @@ export function install(ctx) {
   S.THREE = ctx.THREE;
   S.registry = ctx.registry;
   S.seed = (ctx.rng && ctx.rng.seed) || 'mirage-sf';
-  S.storeKey = `mirage.mission.best.${S.seed}`;
+  S.storeKey = `mirage.mission.best.${S.seed}.d${DELIVERIES}`;
 
   /* Everything is wired through registry.on rather than read here: if
      50-vehicles ever fails to install there is no navgraph, and a module that
      throws in install() is skipped entirely — the run would vanish along with
      the traffic. This way it arrives late or not at all and the HUD says so. */
-  ctx.registry.on('navgraph', (g) => { S.navgraph = g; buildRun(ctx); });
+  /* ORDER MATTERS HERE, AND IT DID NOT USED TO. `registry.on` fires
+     immediately for a key that is already published, and 'navgraph' is the one
+     that triggers buildRun — so registering it first meant the layout was
+     generated with `S.terrain` still null, i.e. with the `isRoad` predicate
+     silently skipped, and with no idea where the player spawns. Everything the
+     generator reads is subscribed BEFORE the trigger. */
   ctx.registry.on('terrain', (t) => { S.terrain = t; });
   ctx.registry.on('vehicles', (v) => { S.vehicles = v; });
   ctx.registry.on('gameplay', (g) => { S.gameplay = g; });
   ctx.registry.on('player', (p) => { S.player = p; });
   ctx.registry.on('heat', (h) => { S.heat = h; });
   ctx.registry.on('actors', (a) => { if (a && a.groundAt) S.groundAt = a.groundAt; });
+  ctx.registry.on('navgraph', (g) => { S.navgraph = g; buildRun(ctx); });
 
   /* ------------------------------------------------- the screenshot instrument
    *
@@ -766,9 +888,9 @@ export function install(ctx) {
     get clockSource() {
       return { wall: !S.fixedDt, cap: WALL_CAP, lost: +S.wallLost.toFixed(3) };
     },
-    /** Packages dropped off so far, 0..5. */
+    /** Packages dropped off so far, 0..DELIVERIES. */
     get delivered() { return S.delivered; },
-    /** Deliveries in a run. Five. */
+    /** Deliveries in a run. Three. */
     total: DELIVERIES,
     /** Are you holding a package right now? A bust must not change this. */
     get carrying() { return carrying(); },
@@ -785,15 +907,18 @@ export function install(ctx) {
     get beaten() { return S.beaten; },
     /** The finished run's time, or null if one is not finished. */
     get finalTime() { return S.finalTime == null ? null : +S.finalTime.toFixed(3); },
-    /** All ten sites, as data — no THREE objects, no lane-graph references. */
+    /** All six sites, as data — no THREE objects, no lane-graph references. */
     get sites() {
       return S.sites.map((s) => ({ index: s.index, kind: s.kind, delivery: s.delivery,
         x: s.x, y: s.y, z: s.z, yaw: s.yaw, radius: s.radius, street: s.street, edgeId: s.edgeId }));
     },
-    /** Route metres and turn counts for each of the nine legs. */
+    /** Route metres and turn counts for each of the five legs. */
     get legs() { return S.legs.map((l) => ({ ...l })); },
     /** What the layout cost to generate, and how long the run is. */
-    get layout() { return { id: S.layout, seed: S.seed, key: S.storeKey, ...(S.genStats || {}) }; },
+    get layout() {
+      return { id: S.layout, seed: S.seed, key: S.storeKey, deliveries: DELIVERIES,
+        coverage: S.coverage ? { ...S.coverage } : null, ...(S.genStats || {}) };
+    },
     /** The run log: pickups, deliveries, penalties, respawns, with timestamps. */
     get events() { return S.events.slice(); },
     /** Trigger radius in a car / on foot, metres. */

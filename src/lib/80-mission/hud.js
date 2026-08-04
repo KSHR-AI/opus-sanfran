@@ -2,7 +2,7 @@
  * 80-mission / hud.js — the clock, the objective, the edge arrow and the
  * completion panel.
  *
- * Without this file the run is unplayable: five deliveries against a clock, and
+ * Without this file the run is unplayable: three deliveries against a clock, and
  * no way to see the clock, the score, how many are left or which way the drop
  * is. Everything a player needs to make a decision is in ONE block at the top
  * of the screen, in the same small mono type as 70-gameplay's control hint, and
@@ -167,7 +167,7 @@ export function makeMissionHud(container) {
 
   const last = {
     clock: '', obj: '', best: '', arrow: 1e9, colour: '',
-    delivered: -1, wanted: -1, count: '',
+    delivered: -1, total: 0, wanted: -1, count: '',
     edgeShown: null, ex: 1e9, ey: 1e9, ea: 1e9, edist: '', ecol: '',
     panelShown: null, ptime: '', pbest: '', pnote: '',
   };
@@ -178,7 +178,15 @@ export function makeMissionHud(container) {
      you how much worse this can get. */
   const OFF = 'border-color:rgba(214,228,242,.5);background:none';
 
-  /** Repaint the five package pips: filled = delivered. */
+  /**
+   * Repaint the package pips: one per delivery, filled = delivered.
+   *
+   * HOW MANY THERE ARE IS THE CALLER'S BUSINESS, ALWAYS. This used to be drawn
+   * five-up here and again on every `set` with a `v.total || 5` fallback, so
+   * the row was a literal that happened to agree with the run — and when the
+   * run became three deliveries the pips went on promising five. There is no
+   * default any more: nothing is drawn until a `set()` says how many.
+   */
   function paintPips(n, total) {
     let s = '';
     for (let i = 0; i < total; i++) {
@@ -198,7 +206,7 @@ export function makeMissionHud(container) {
     starBox.parentElement.style.opacity = level > 0 ? '1' : '.6';
   }
 
-  paintPips(0, 5);
+  paintPips(0, 0);
   paintStars(0);
 
   return {
@@ -216,7 +224,8 @@ export function makeMissionHud(container) {
      * @param {object} v
      *   clock      seconds
      *   delivered  packages dropped off, 0..total
-     *   total      5
+     *   total      deliveries in a run — 80-mission's DELIVERIES, never a
+     *              literal here: it is what decides how many pips are drawn
      *   objective  'COLLECT · 142 m'  (null hides the row)
      *   bearing    degrees clockwise from straight ahead, or null
      *   colour     css colour for the objective row + inline arrow
@@ -226,11 +235,13 @@ export function makeMissionHud(container) {
     set(v) {
       const t = formatTime(v.clock);
       if (t !== last.clock) { clock.textContent = t; last.clock = t; }
-      if (v.delivered !== last.delivered) {
-        paintPips(v.delivered, v.total || 5);
+      const total = Number.isFinite(v.total) ? v.total : last.total;
+      if (v.delivered !== last.delivered || total !== last.total) {
+        paintPips(v.delivered, total);
         last.delivered = v.delivered;
+        last.total = total;
       }
-      const c = `${v.delivered} / ${v.total || 5} DELIVERED`;
+      const c = `${v.delivered} / ${total} DELIVERED`;
       if (c !== last.count) { count.textContent = c; last.count = c; }
       if (v.objective !== last.obj) {
         objText.textContent = v.objective || '';
