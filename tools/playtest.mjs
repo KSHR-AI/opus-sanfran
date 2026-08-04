@@ -2811,6 +2811,7 @@ const POLICE_API = () => {
     present: true,
     units: p.units, chasing: p.chasing, fleet: p.fleet,
     stats: p.stats, offences: p.offences, gap: p.gap,
+    wanted: p.wanted, lastBust: p.lastBust, closing: p.closing,
     cars: cars.length, bars,
     wheels: V.wheelBudget,
     heat: { level: H ? H.level : null, stars: H ? H.stars : null },
@@ -2903,6 +2904,25 @@ const AIM_AT = ({ x, z, back }) => {
   return { x: V.hero.x, z: V.hero.z, yaw, from: near.edge.id };
 };
 
+/**
+ * Park the hero car on the lane it is nearest, facing with traffic, stopped.
+ *
+ * The police suite needs a target that HOLDS STILL: a pursuit measured against
+ * a car the mission suite is still teleporting between delivery sites is a
+ * measurement of nothing. Same `place` hook the respawn checks use.
+ */
+const PARK_ON_LANE = () => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), g = R.get('navgraph');
+  if (!V || !V.hero || !g) return null;
+  const near = g.nearestEdge(V.hero.x, V.hero.z);
+  if (!near) return null;
+  const p = g.pointOn(near.edge, Math.min(Math.max(near.s, 6), near.edge.length - 6));
+  V.place(p.x, p.z, near.edge.yaw);
+  V.hero.speed = 0;
+  return { x: +p.x.toFixed(1), z: +p.z.toFixed(1), edge: near.edge.id };
+};
+
 /** A parked car to run into, and a pedestrian to run down. */
 const PICK_TARGETS = () => {
   const M = window.__MIRAGE, R = M.registry;
@@ -2952,7 +2972,22 @@ async function policeSuite(page, check) {
     `route(e,e)=${nav.sameRoute} edge(s); nearEdges found ${nav.near} lanes `
     + `within 14 m, ${nav.opposing} of them opposing`);
 
-  /* ---- 3. escalation --------------------------------------------------- */
+  /* ---- 3. escalation ---------------------------------------------------
+     Seated and parked FIRST. The mission suite leaves the player on foot in
+     whatever corner the last delivery was in, and every number below — who is
+     dispatched, how far away they answered from, whether the gap comes down —
+     is a claim about a pursuit of a target that is where it says it is. */
+  let atWheel = await page.evaluate(SNAP);
+  if (atWheel.mode === 'foot') {
+    await page.keyboard.press('e');
+    await page.waitForTimeout(250);
+    atWheel = await page.evaluate(SNAP);
+  }
+  const parked = await page.evaluate(PARK_ON_LANE);
+  check('the police suite has a player to chase, sitting still in a car',
+    atWheel.mode === 'car' && !!parked,
+    `mode=${atWheel.mode}, parked on ${parked ? `${parked.edge} at ${parked.x}, ${parked.z}` : 'nowhere'}`);
+  await page.waitForTimeout(300);
   const flow0 = await page.evaluate(TRAFFIC_FLOW);
   await page.evaluate(SET_HEAT, 0);
   await page.waitForTimeout(400);
@@ -2977,6 +3012,46 @@ async function policeSuite(page, check) {
       ? 'inf' : one.stats.minJoinGap.toFixed(0)} m away when it answered; `
     + `${Number.isFinite(one.gap) ? one.gap.toFixed(0) : 'inf'} m away now`);
 
+  /* THE REGRESSION GUARD FOR THE BUG THIS SUITE EXISTS TO CATCH.
+     `chasing` counts units flagged as pursuing; it says nothing about whether
+     the per-unit pursuit update ever ran. When 90-police was gated on
+     `gameplay.active` alone, heat could sit at two stars with police.stats
+     carrying NO pursuit counters at all — plans and commits are only on the
+     object once the pursuit exists, and it is built below the gate. A unit
+     that is flagged as chasing and has planned nothing is a lightbar. */
+  check('the dispatched unit is actually being driven at the player',
+    one.stats.plans > 0 && one.stats.commits > 0,
+    `${one.stats.plans} plans and ${one.stats.commits} committed turns since the call `
+    + `(cut plans ${one.stats.cutPlans})`);
+
+  /* AND THE GAP HAS TO COME DOWN — everything above can pass with a unit
+     that is stationary in a side street.
+
+     THE PLAYER HAS TO HOLD STILL FOR THIS TO MEAN ANYTHING. The first version
+     measured wherever the mission suite happened to leave things and failed
+     about one run in three reporting "420 m -> 420 m": the suite stages sites
+     by teleporting the hero car across the district, so a unit dispatched to
+     one corner was measured against a target that had since moved to another.
+     The car is parked on a lane, deliberately, and left alone. */
+  await page.evaluate(PARK_ON_LANE);
+  await page.waitForTimeout(400);
+  const closing = [];
+  for (let i = 0; i < 20; i++) {
+    const a = await page.evaluate(POLICE_API);
+    closing.push({ gap: a.gap, busts: a.stats.busts, chasing: a.chasing });
+    if (a.stats.busts > 0) break;
+    await page.waitForTimeout(700);
+  }
+  const gaps = closing.map((c) => c.gap).filter((g) => Number.isFinite(g));
+  const gapFrom = gaps.length ? gaps[0] : Infinity;
+  const gapTo = gaps.length ? Math.min(...gaps) : Infinity;
+  const caught = closing[closing.length - 1].busts > 0;
+  check('the unit closes on the player instead of milling about',
+    caught || (Number.isFinite(gapFrom) && gapTo < gapFrom - 20),
+    caught ? `it closed ${Number.isFinite(gapFrom) ? gapFrom.toFixed(0) : '?'} m and caught them`
+      : `${gapFrom.toFixed(0)} m -> ${gapTo.toFixed(0)} m over `
+        + `${((closing.length - 1) * 0.7).toFixed(1)} s`);
+
   await page.evaluate(SET_HEAT, 3);
   await page.waitForTimeout(11000);
   const three = await page.evaluate(POLICE_API);
@@ -2984,6 +3059,25 @@ async function policeSuite(page, check) {
   check('three stars bring more units, and they do not all trail',
     three.chasing >= 2 && roles.includes('trail') && roles.includes('cut'),
     `${three.chasing} chasing, roles=[${roles.join(',')}]`);
+
+  /* THE DISPATCHED LEVEL RATCHETS, and this is what says so.
+     Heat is continuous and decays at 0.037/s, so `Math.floor(level)` means a
+     three-star pursuit is the instant the level is exactly 3.0 — the third
+     unit joined, drove 40 m and was called home again as the level touched
+     2.994. The heat service's own decay() is used to hurry the clock past the
+     grace window rather than sit through it. */
+  const decayed = await page.evaluate(() => {
+    const H = window.__MIRAGE.registry.get('heat');
+    H.decay(9);            // past the 8 s grace...
+    H.decay(1.5);          // ...and a little way down the slope
+    return H.level;
+  });
+  await page.waitForTimeout(900);
+  const ratchet = await page.evaluate(POLICE_API);
+  check('heat slipping below a whole star does not call a unit off',
+    ratchet.chasing === three.chasing && ratchet.wanted === 3,
+    `heat ${decayed.toFixed(3)} (was 3), still dispatching ${ratchet.wanted} stars `
+    + `to ${ratchet.chasing} unit(s)`);
 
   /* ---- 4. the city keeps moving ---------------------------------------- */
   const flow1 = await page.evaluate(TRAFFIC_FLOW);
@@ -3033,6 +3127,71 @@ async function policeSuite(page, check) {
     off.speeds === 0 && off.longestSpeedingWindow < off.needs,
     `the longest run above ${off.threshold} m/s in this whole session was `
     + `${off.longestSpeedingWindow} s, against the ${off.needs} s the rule wants`);
+
+  /* ---- 7. BEING CAUGHT ------------------------------------------------
+     A pursuit with no terminal state is a chase animation: units close to a
+     metre, sit on the player's door and the game says nothing. The catch is
+     staged rather than driven — the unit is put where a pursuit that worked
+     would have put it, and what is asserted is everything that happens next:
+     the penalty, the served wanted level, and every unit going home.
+
+     The mission is COMPLETE by the time this suite runs, and penalise() is
+     documented as ignoring a complete run, so the run is restarted first —
+     otherwise this would assert a penalty that is correctly refused. */
+  await page.evaluate(SET_HEAT, 0);
+  await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
+  await page.evaluate(() => window.__MIRAGE.registry.get('mission').restart());
+  await page.waitForTimeout(200);
+  let seat2 = await page.evaluate(SNAP);
+  if (seat2.mode === 'foot') { await page.keyboard.press('e'); await page.waitForTimeout(250); seat2 = await page.evaluate(SNAP); }
+  await page.evaluate(SET_HEAT, 1);
+  let joined = null;
+  for (let i = 0; i < 20; i++) {
+    const a = await page.evaluate(POLICE_API);
+    if (a.chasing > 0) { joined = a; break; }
+    await page.waitForTimeout(600);
+  }
+  const before = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    return { penalty: m.penalty, state: m.state, carrying: m.carrying };
+  });
+  /* Put the player's car beside the unit — a catch, staged — and KEEP it
+     there. Placing it once was not enough: the unit is doing 9 m/s, so it was
+     simply past and gone inside half a second and the arrest never got its
+     1.2 continuous seconds of contact. Re-placing every 150 ms is a unit that
+     has you boxed in, which is the situation the rule is for. `place` is the
+     same hook the respawn checks use: it moves the car the player is sitting
+     in and nothing else. */
+  const stage = () => page.evaluate(() => {
+    const R = window.__MIRAGE.registry, V = R.get('vehicles'), P = R.get('police');
+    const u = P.units.find((x) => x.pursuing);
+    if (!u) return null;
+    V.place(u.x + 3.0, u.z + 1.0, V.heroYaw());
+    V.hero.speed = 0;
+    return { at: { x: u.x, z: u.z }, unit: u.unit };
+  });
+  const staged = joined ? await stage() : null;
+  let busted = null;
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(150);
+    const a = await page.evaluate(POLICE_API);
+    if (a.stats.busts > 0) { busted = a; break; }
+    if (a.chasing > 0) await stage();
+  }
+  const after = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    return { penalty: m.penalty, state: m.state, carrying: m.carrying };
+  });
+  check('a unit that catches you arrests you, and it costs twenty seconds',
+    !!busted && busted.stats.busts >= 1 && after.penalty >= before.penalty + 20,
+    busted ? `unit ${staged && staged.unit} took them at `
+      + `${busted.lastBust.gap.toFixed(1)} m — penalty ${before.penalty} -> ${after.penalty} s`
+      : `no arrest: ${joined ? `${joined.chasing} chasing` : 'nobody ever joined'}, `
+        + `staged=${staged ? 'yes' : 'no'}`);
+  check('an arrest serves the wanted level and sends every unit home',
+    !!busted && busted.chasing === 0 && busted.heat.level === 0 && busted.wanted === 0,
+    busted ? `heat ${busted.heat.level}, ${busted.chasing} chasing, wanted ${busted.wanted}`
+      : 'no arrest to check');
 
   await page.evaluate(SET_HEAT, 0);
   await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
@@ -3279,17 +3438,33 @@ async function missionSuite(page, check, spawn) {
     h0.pips.n === DELIVERIES && h0.pips.lit === h0.api.delivered,
     `${h0.pips.lit} of ${h0.pips.n} pips lit at ${h0.api.delivered} delivered`);
 
-  /* The wanted stripe. It reads registry 'heat', which no police module raises
-     yet — so it is driven here through 70-gameplay's own heat.raise() and put
-     back afterwards. Five slots at zero is deliberate: a mechanic you cannot
-     see the shape of is a mechanic nobody knows exists. */
+  /* The wanted stripe. It reads registry 'heat', driven here through
+     70-gameplay's own heat.raise() and put back afterwards. Five slots at zero
+     is deliberate: a mechanic you cannot see the shape of is a mechanic nobody
+     knows exists.
+
+     WAIT FOR THE STRIPE, DO NOT SLEEP AT IT. 80-mission writes the HUD at
+     12 Hz off ACCUMULATED SIMULATED dt, and dt is clamped to 50 ms upstream —
+     so on a frame-starved headless run two updates can be 160 ms of wall clock
+     and still only 100 ms of HUD clock. This was a fixed 160 ms sleep, which
+     passed for as long as nothing else was running; the moment 90-police put
+     three more cars and their planning in the frame it started failing here
+     about one run in three, reporting "0 lit after heat.raise(3)" for a HUD
+     that painted correctly a frame later. The assertion is unchanged — it is
+     the waiting that was wrong. */
+  const stripeSettled = async (want) => {
+    for (let i = 0; i < 40; i++) {
+      const h = await page.evaluate(MISSION_HUD);
+      if (h.stars.lit === want) return h;
+      await page.waitForTimeout(50);
+    }
+    return page.evaluate(MISSION_HUD);
+  };
   const heat0 = await page.evaluate(MISSION_HUD);
   await page.evaluate(() => window.__MIRAGE.registry.get('heat').raise('playtest', 3, 'wanted stripe'));
-  await page.waitForTimeout(160);
-  const heat3 = await page.evaluate(MISSION_HUD);
+  const heat3 = await stripeSettled(Math.min(5, heat0.stars.lit + 3));
   await page.evaluate(() => window.__MIRAGE.registry.get('heat').clear('playtest'));
-  await page.waitForTimeout(160);
-  const heatBack = await page.evaluate(MISSION_HUD);
+  const heatBack = await stripeSettled(0);
   /* The baseline is READ, not assumed zero: getting into a car for this suite
      can boost an occupied one, which is an offence, and a stripe that only
      passes from a clean slate is testing the wrong thing anyway. */
