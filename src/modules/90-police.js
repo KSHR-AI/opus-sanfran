@@ -349,6 +349,13 @@ function standDown(rec, why = 'heat cleared') {
     // A unit that stands down mid-overtake would ride the wrong side of the
     // road for the rest of the session; traffic.js eases the offset back.
     a.passLat = 0;
+    /* AND IT WAITS ITS TURN AGAIN. `clearToProceed` holds this above the two
+       courtesy thresholds every frame it is pursuing; a unit that stands down
+       while STOPPED would keep the exemption until it moved once, and take one
+       more junction out of turn as an ordinary car. stepAgent zeroes it on the
+       first frame of motion anyway, so this is one junction of blast radius —
+       but a flag set by the pursuit is the pursuit's to put back. */
+    a.held = 0;
   }
   rec.lat = 0; rec.passing = null; rec.passFor = 0; rec.cool = 0;
   if (!rec.pursuing) return;

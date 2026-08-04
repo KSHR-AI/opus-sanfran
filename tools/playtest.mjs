@@ -3952,7 +3952,20 @@ async function runPreset(browser, baseUrl, preset, timeout) {
      completed run, which is not a world state anything upstream should have to
      be robust to. It is also the only suite that writes localStorage — each
      preset gets a fresh browser context, so it starts with no best time and
-     both sides of "beaten" are exercised inside the suite. */
+     both sides of "beaten" are exercised inside the suite.
+
+     THE WANTED LEVEL IS PUT BACK TO ZERO FIRST, and that is not tidiness.
+     `possessionSuite` boosts an OCCUPIED car, which is an offence and leaves
+     heat at 1 — inert until 90-police was wired to it, and now a dispatch. The
+     mission suite then spends a minute staging the player, frequently
+     stationary, which is exactly the situation an arrest is for: a unit closes
+     99 m in 21 s and calls mission.busted(). That would be correct behaviour
+     landing on two checks that assert EXACT arithmetic — "a bust penalty adds
+     exactly twenty seconds" and "the clock on screen is the score" — both of
+     which are testing 80-mission's busted(), not the police. So the police are
+     called off at the seam, and they get their own suite below. */
+  await page.evaluate(SET_HEAT, 0);
+  await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
   await missionSuite(page, check, [s0.player, s0.hero]);
 
   /* ---- 14. the police --------------------------------------------------
