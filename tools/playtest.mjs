@@ -2358,10 +2358,16 @@ async function possessionSuite(page, check) {
     .sort((a, b) => Math.hypot(a.x - c2.player.x, a.z - c2.player.z)
       - Math.hypot(b.x - c2.player.x, b.z - c2.player.z))[0];
   if (!second) { check('a third car well clear of the first is available to take', false); return; }
-  await page.evaluate(WARP_TO_CAR, second.i);
+  const w3 = await page.evaluate(WARP_TO_CAR, second.i);
   await page.waitForTimeout(120);
   await page.keyboard.press('e');
   await page.waitForTimeout(150);
+  const took = await page.evaluate(CAR_STATE, second.i);
+  check('E seats the player in the third car it is stood next to',
+    took.driving && took.heroIndex === second.i,
+    `stood ${w3.d.toFixed(2)} m from all[${second.i}]; the search offered `
+    + `${w3.would.map((q) => `all[${q.i}]@${q.d}m${q.occupied ? ' (occupied)' : ''}`).join(', ') || 'nothing'}`
+    + `; mode=${took.mode}, now driving index ${took.heroIndex}`);
   // Let the chase rig glide in — it lerps at 6.5/s from wherever it was, so a
   // one-frame reading would score the transition, not the destination.
   await page.waitForTimeout(1200);
