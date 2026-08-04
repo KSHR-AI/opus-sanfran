@@ -137,7 +137,26 @@ const PLAN = (memIn) => {
     cacc += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
   }
 
-  const err = wrap(Math.atan2(aim.x - h.x, aim.z - h.z) - h.yaw);
+  /* --- is a car sitting in front of us? (the thing that wedges a run) --- */
+  const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
+  let block = null;
+  for (const c of v.all) {
+    if (c === h) continue;
+    const rx = c.x - h.x, rz = c.z - h.z;
+    const ahead = rx * fx + rz * fz;
+    if (ahead < 1 || ahead > 14) continue;
+    const lat = rx * fz - rz * fx;
+    if (Math.abs(lat) > 3.0) continue;
+    if (!block || ahead < block.ahead) block = { ahead: +ahead.toFixed(1), lat: +lat.toFixed(1), speed: +(c.speed || 0).toFixed(1), key: c.key };
+  }
+  /* Overtake: shove the pursuit point sideways so the controller steers round
+     a stopped car instead of pressing W into its bumper for a minute. */
+  let aimx = aim.x, aimz = aim.z;
+  if (block && Math.abs(block.speed) < 3 && sp < 12) {
+    const side = block.lat >= 0 ? -1 : 1;                 // go round the free side
+    aimx += -fz * side * 4.2; aimz += fx * side * 4.2;
+  }
+  const err = wrap(Math.atan2(aimx - h.x, aimz - h.z) - h.yaw);
 
   /* --- speed target --- */
   let target = 30;
@@ -161,7 +180,7 @@ const PLAN = (memIn) => {
   }
   return {
     keys, why: '', err: +err.toFixed(3), curve: +curve.toFixed(2), sp: +sp.toFixed(1),
-    target, distToGoal: +distToGoal.toFixed(1), aim, ptsLeft: pts.length - bi,
+    target, distToGoal: +distToGoal.toFixed(1), aim, ptsLeft: pts.length - bi, block,
   };
 };
 
@@ -172,11 +191,16 @@ const KEYMAP = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', Space: 'Space', Shi
 async function main() {
   const { chromium } = await loadPlaywright();
   const server = await startStaticServer({ root: PROJECT_ROOT, port: 0 });
-  const browser = await chromium.launch({
-    headless: has('--headless'),
-    args: ['--use-angle=metal', '--enable-gpu', '--window-size=1280,820'],
-  });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  const profile = arg('--profile', null);
+  const launchOpts = { headless: has('--headless'), args: ['--use-angle=metal', '--enable-gpu', '--window-size=1280,820'] };
+  let browser, page;
+  if (profile) {
+    browser = await chromium.launchPersistentContext(profile, { ...launchOpts, viewport: { width: 1280, height: 760 } });
+    page = browser.pages()[0] || await browser.newPage();
+  } else {
+    browser = await chromium.launch(launchOpts);
+    page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  }
   const console_ = [];
   page.on('console', (msg) => {
     const line = { t: Date.now(), type: msg.type(), text: msg.text() };
@@ -217,6 +241,18 @@ async function main() {
   const t0 = Date.now();
   /* --- wake: one real key press --- */
   await tap('KeyW');
+  /* Frame instrument: the mission clock adds Math.min(dt, 0.05) per frame, so
+     anything over 50 ms is time the score never pays for. Measure the gap. */
+  await page.evaluate(() => {
+    window.__FR = { n: 0, sum: 0, clamped: 0, over50: 0, worst: 0, t0: performance.now(), last: performance.now() };
+    const tick = () => {
+      const t = performance.now(); const dt = (t - window.__FR.last) / 1000; window.__FR.last = t;
+      const F = window.__FR; F.n++; F.sum += dt; F.clamped += Math.min(Math.max(dt, 0), 0.05);
+      if (dt > 0.05) F.over50++; if (dt > F.worst) F.worst = dt;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
   let st = await page.evaluate(READ);
   rec('boot', { mode: st.mode, active: st.active, awake: st.mission && st.mission.awake, player: st.player, objective: st.mission && st.mission.current });
   await shot('boot');
@@ -266,6 +302,7 @@ async function main() {
   const deadline = t0 + MAXS * 1000;
   let ticks = 0;
   let lastShot = 0;
+  let blockedTicks = 0, totalDriveTicks = 0;
 
   while (Date.now() < deadline) {
     ticks++;
@@ -278,6 +315,8 @@ async function main() {
     await page.waitForTimeout(45);
     st = await page.evaluate(READ);
     if (!st.mission) { rec('mission gone'); break; }
+    totalDriveTicks++;
+    if (st.hero && Math.abs(st.hero.speed) < 2 && plan.block) blockedTicks++;
 
     // progress events
     if (st.mission.current && st.mission.current.index !== lastIndex) {
@@ -316,8 +355,30 @@ async function main() {
   }
   await setKeys([]);
   const end = await page.evaluate(READ);
+  const frame = await page.evaluate(() => {
+    const F = window.__FR; if (!F) return null;
+    const wall = (performance.now() - F.t0) / 1000;
+    return { frames: F.n, wall: +wall.toFixed(2), sumDt: +F.sum.toFixed(2), clampedDt: +F.clamped.toFixed(2),
+      over50: F.over50, worstMs: +(F.worst * 1000).toFixed(1), fps: +(F.n / wall).toFixed(1),
+      clockLostSeconds: +(F.sum - F.clamped).toFixed(2) };
+  });
+  const storage = await page.evaluate(() => { const o = {}; for (const k of Object.keys(localStorage)) if (k.startsWith('mirage')) o[k] = localStorage.getItem(k); return o; });
 
-  const out = {
+  /* Does the best time survive a reload, the way the design says it must? */
+  let afterReload = null;
+  if (end.mission && end.mission.state === 'complete') {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.__READY === true, null, { timeout: 90000 });
+    await page.waitForTimeout(500);
+    await tap('KeyW');
+    await page.waitForTimeout(400);
+    const r = await page.evaluate(READ);
+    afterReload = { best: r.mission.best, state: r.mission.state, hudText: r.hudText, delivered: r.mission.delivered };
+    rec('after reload', afterReload);
+    await shot('after-reload');
+  }
+
+  const out = { frame, storage, blockedTicks, totalDriveTicks,
     url, wallSecondsTotal: +((Date.now() - t0) / 1000).toFixed(2),
     firstPickupWall, finishWall,
     wallRunSeconds: firstPickupWall && finishWall ? +((finishWall - firstPickupWall) / 1000).toFixed(2) : null,
@@ -326,7 +387,7 @@ async function main() {
     delivered: end.mission && end.mission.delivered,
     best: end.mission && end.mission.best,
     penalty: end.mission && end.mission.penalty,
-    ticks, legs, log, shots,
+    ticks, legs, log, shots, afterReload,
     hudText: end.hudText,
     console: console_,
   };
