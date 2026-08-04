@@ -153,7 +153,9 @@ const PLAN = (memIn) => {
      a stopped car instead of pressing W into its bumper for a minute. */
   let aimx = aim.x, aimz = aim.z;
   if (block && Math.abs(block.speed) < 3 && sp < 12) {
-    const side = block.lat >= 0 ? -1 : 1;                 // go round the free side
+    /* `lat` above is the LEFT-ward component (right-hand normal is (-fz, fx)),
+       so a blocker on the left is passed on the right and vice versa. */
+    const side = block.lat >= 0 ? 1 : -1;
     aimx += -fz * side * 4.2; aimz += fx * side * 4.2;
   }
   const err = wrap(Math.atan2(aimx - h.x, aimz - h.z) - h.yaw);
@@ -231,8 +233,8 @@ async function main() {
     if (!SHOTDIR) return;
     fs.mkdirSync(SHOTDIR, { recursive: true });
     const f = path.join(SHOTDIR, `${String(shots.length).padStart(2, '0')}-${name}.png`);
-    await page.screenshot({ path: f });
-    shots.push(f);
+    try { await page.screenshot({ path: f, timeout: 8000 }); shots.push(f); }
+    catch (e) { process.stdout.write(`  (screenshot ${name} timed out — the page did not paint)\n`); }
   };
 
   const log = [];
