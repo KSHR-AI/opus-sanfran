@@ -217,6 +217,26 @@ const PLAN = (o) => {
   }
   const err = wrap(Math.atan2(aimx - h.x, aimz - h.z) - h.yaw);
 
+  /* A careful driver looks where the car is GOING — forwards or backwards —
+     and stops for people. The offence rule books a contact at 3.5 m/s, so
+     "careful" has to mean stopping, not slowing to 4. */
+  let pedAhead = null;
+  if (opt.careful) {
+    const act = R.get('actors');
+    const peds = act && act.peds ? act.peds : [];
+    const dir = (h.speed || 0) < -0.3 ? -1 : 1;
+    for (const ped of peds) {
+      const p = ped.group ? ped.group.position : ped.position;
+      if (!p) continue;
+      const dx = p.x - h.x, dz = p.z - h.z;
+      const fwd = (dx * Math.sin(h.yaw) + dz * Math.cos(h.yaw)) * dir;
+      const lat = dx * Math.cos(h.yaw) - dz * Math.sin(h.yaw);
+      if (fwd < 0.2 || fwd > 9) continue;
+      if (Math.abs(lat) > 1.9) continue;
+      if (pedAhead == null || fwd < pedAhead) pedAhead = fwd;
+    }
+  }
+
   const cap = opt.cap != null ? opt.cap : 30;
   let target = cap;
   if (curve > 0.35) target = Math.min(target, 15);
@@ -225,15 +245,30 @@ const PLAN = (o) => {
   if (!opt.noSlowAtGoal && distToGoal < 30) target = Math.min(target, 18);
   if (opt.unstick) target = 6;
   /* A careful driver also brakes for a car in front instead of shunting it. */
-  if (opt.careful && block && block.ahead < 10) target = Math.min(target, Math.max(2, block.speed));
+  /* Follow a MOVING car rather than shunting it. A stopped one is what the
+     overtake nudge above is for — matching its speed means parking behind the
+     kerbside row you started in and never leaving, which is how take three sat
+     at 3.4, -1.1 with the handbrake on. */
+  if (opt.careful && block && block.speed > 1.5 && block.ahead < 13) {
+    target = Math.min(target, Math.max(1, block.speed - 1));
+  }
+  /* The offence fires above 3.5 m/s, so a driver who crawls at 3 near people
+     cannot be booked even if one walks into the wing. Stopping dead instead is
+     how the first attempt sat at 4.0, -0.7 for eleven minutes: somebody stands
+     on that kerb and never leaves. */
+  if (pedAhead != null) target = Math.min(target, pedAhead < 3.0 ? 0 : 3.0);
   if (opt.stop) target = 0;
 
   const keys = [];
   const dead = 0.035;
   if (opt.unstick) {
-    keys.push('KeyS');
+    /* Reversing is where a careful run runs people over: the box test is
+       symmetric, so backing at 5 m/s into somebody on the pavement is the same
+       offence as driving into them. Crawl, and stop for anybody behind. */
+    if (pedAhead != null) { if (Math.abs(sp) > 0.4) keys.push('Space'); }
+    else if (sp > -3.2) keys.push('KeyS');
     keys.push(err > 0 ? 'KeyD' : 'KeyA');
-  } else if (opt.stop) {
+  } else if (opt.stop || target === 0) {
     if (sp > 0.6) keys.push('Space');
   } else {
     if (sp < target * 0.98) keys.push('KeyW');
@@ -573,12 +608,34 @@ async function breakTest(what, H) {
   const { page, tap, rec, shot, driveTick, seatParked, boostOccupied, READ, series, compact, setKeys, deadline } = H;
   const out = { what };
 
+  /**
+   * Wait for the law to actually get near, and SAY SO if it never does.
+   *
+   * Measured on the provoke run: boost at t=6.9, the first unit joined at t=13
+   * from 169 m and the gap did not fall under 45 m until t=52. Every window in
+   * here used to be 22-45 s, so each test proceeded on a timeout with nobody
+   * within two blocks and the JSON looked like a finding when it was a
+   * stopwatch. 120 s, and a distinct `neverGotNear` outcome.
+   */
+  const closeTo = async (metres, maxMs = 120000, opts = {}) => {
+    const end = Date.now() + maxMs;
+    let gapMin = Infinity;
+    while (Date.now() < end) {
+      const r = await driveTick(opts.drive || { cap: 22 });
+      const g = r.s.police ? r.s.police.gap : null;
+      if (g != null && g < gapMin) gapMin = g;
+      if (g != null && g < metres) return { got: true, gapMin: +gapMin.toFixed(1), waited: +((maxMs - (end - Date.now())) / 1000).toFixed(1) };
+      if (opts.acquired && r.s.police && r.s.police.escape.acquired) return { got: true, gapMin: +gapMin.toFixed(1), acquired: true };
+      if (r.s.mode !== 'car') return { got: false, why: 'left the car', gapMin: +gapMin.toFixed(1) };
+    }
+    return { got: false, neverGotNear: { gapMin: gapMin === Infinity ? null : +gapMin.toFixed(1), waited: +(maxMs / 1000).toFixed(1), wanted: metres } };
+  };
+
   if (what === 'double-bust') {
     await boostOccupied();
     let n = 0;
     for (let round = 0; round < 2 && Date.now() < deadline; round++) {
-      const t1 = Date.now() + 25000;
-      while (Date.now() < t1) { const r = await driveTick({ cap: 18 }); if (r.s.police && r.s.police.escape.acquired) break; }
+      out[`approach${round + 1}`] = await closeTo(25, 120000, { acquired: true, drive: { cap: 18 } });
       const before = await page.evaluate(READ);
       rec(`round ${round + 1}: stopping`, { heat: before.heat, chasing: before.police.chasing, penalty: before.mission.penalty });
       const t2 = Date.now() + 150000;
@@ -612,8 +669,7 @@ async function breakTest(what, H) {
 
   if (what === 'restart') {
     await boostOccupied();
-    const t1 = Date.now() + 30000;
-    while (Date.now() < t1) { const r = await driveTick({ cap: 26 }); if (r.s.police && r.s.police.chasing > 0 && r.s.police.gap != null && r.s.police.gap < 60) break; }
+    out.approach = await closeTo(60, 120000, { drive: { cap: 26 } });
     const before = await page.evaluate(READ);
     rec('restarting mid-chase', { heat: before.heat, chasing: before.police.chasing, gap: before.police.gap, elapsed: before.mission.elapsed });
     await setKeys([]);
@@ -634,8 +690,7 @@ async function breakTest(what, H) {
 
   if (what === 'bail') {
     await boostOccupied();
-    const t1 = Date.now() + 40000;
-    while (Date.now() < t1) { const r = await driveTick({ cap: 24 }); if (r.s.police && r.s.police.gap != null && r.s.police.gap < 30) break; }
+    out.approach = await closeTo(30, 150000, { drive: { cap: 24 } });
     const before = await page.evaluate(READ);
     rec('bailing out on foot', { gap: before.police.gap, chasing: before.police.chasing, heat: before.heat });
     await setKeys([]);
@@ -673,8 +728,7 @@ async function breakTest(what, H) {
 
   if (what === 'steal-cruiser') {
     await boostOccupied();
-    const t1 = Date.now() + 45000;
-    while (Date.now() < t1) { const r = await driveTick({ cap: 22 }); if (r.s.police && r.s.police.gap != null && r.s.police.gap < 20) break; }
+    out.approach = await closeTo(20, 150000, { drive: { cap: 22 } });
     await setKeys([]);
     await tap('KeyE');                                    // out of our car
     await page.waitForTimeout(250);
@@ -743,8 +797,7 @@ async function breakTest(what, H) {
     await boostOccupied();
     s = await page.evaluate(READ);
     rec('offended while carrying', { heat: s.heat, carrying: s.mission.carrying });
-    const t2 = Date.now() + 30000;
-    while (Date.now() < t2) { const r = await driveTick({ cap: 18 }); if (r.s.police.escape.acquired) break; }
+    out.approach = await closeTo(25, 120000, { acquired: true, drive: { cap: 18 } });
     const b0 = (await page.evaluate(READ)).police.stats.busts;
     const t3 = Date.now() + 180000;
     while (Date.now() < t3) {
