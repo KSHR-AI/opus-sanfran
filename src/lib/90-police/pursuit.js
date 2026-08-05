@@ -179,8 +179,24 @@ const CLOSE_IN = 34;
 /** The speed a pursuing cruiser is entitled to ANYWHERE, m/s, whatever the
  *  posted limit of the street it happens to be on. The player's car tops out at
  *  11/0.45 = 24.4 m/s, so this has to clear that with enough margin to actually
- *  reel someone in rather than merely keep pace. See closeIn(). */
-const PURSUIT_MIN_SPEED = 30;
+ *  reel someone in rather than merely keep pace. See closeIn().
+ *
+ *  WHY 36 AND NOT 30. 30 is a 5.6 m/s advantage, and a pursuit does not spend
+ *  its life at its entitlement: it corners, it queues, it restarts. Measured
+ *  over a driven 30 s chase the pack realised 10.4 of 30 — and even a PERFECT
+ *  30 is not enough arithmetic to win item 1, because closing 100 m of head
+ *  start at 5.6 m/s takes 18 s of unbroken straight and this district's longest
+ *  street is 16 s at the player's terminal speed. The margin has to survive
+ *  being spent. 36 buys 11.6 m/s of closing, i.e. a block of head start every
+ *  6.5 s, which is enough that an imperfect pursuit still converges.
+ *
+ *  It is not a licence to corner harder: `capsFor` in traffic.js scales the
+ *  posted-limit term of a corner and NEVER the curvature term, so an arc is
+ *  taken at exactly the same speed at 36 as at 30, and the approach brake to
+ *  one is unchanged. All of this number is spent on straights, which is the
+ *  half of the chase the player wins by flooring it — and none of it on the
+ *  half the player wins by driving well. */
+const PURSUIT_MIN_SPEED = 36;
 /** ...and the gap it settles at. Inside BUST_RADIUS, so contact actually holds. */
 const STANDOFF = 4.2;
 /** How hard it converges on that, per second. */

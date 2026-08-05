@@ -890,9 +890,22 @@ export function createTraffic(graph, opts = {}) {
     }
     updatePass(a, dt, gap, hold, extra);
     if (gap < Infinity) {
-      // Brake at a comfortable rate, so a queue forms smoothly instead of
-      // every car standing on its nose 5 m from the one in front.
-      let brake = approach(gap - GAP_MIN, 0, DECEL);
+      /* Brake at a comfortable rate, so a queue forms smoothly instead of
+       * every car standing on its nose 5 m from the one in front.
+       *
+       * A PURSUER DOES NOT LEAVE A COMFORTABLE GAP. Same flag, same shape: the
+       * distance this brake holds is `v^2 / 2d`, so at DECEL a unit entitled to
+       * 36 m/s starts giving way to the car in front 166 m out and is down to
+       * 12 m/s with 18 m of clear road still in front of it. At DECEL_HARD —
+       * the rate every car in this file is ALREADY allowed to brake at when
+       * something is genuinely in the way, and the rate the hard stop below
+       * assumes — that same 18 m is worth 16.4 m/s. It cannot drive into
+       * anything: `gap < GAP_MIN` still zeroes `hardStop`, the cone is
+       * unchanged, and braking was never scaled by entitlement for anybody.
+       * This buys back the APPROACH to a queue, not the queue: a unit nose to
+       * tail behind an 11 m/s civilian still does 11 m/s and still has to go
+       * round it. */
+      let brake = approach(gap - GAP_MIN, 0, a.pursuit ? DECEL_HARD : DECEL);
       /* Keep rolling while easing across. The lateral ease is per metre
        * travelled, so a car that brakes to a standstill in front of the thing
        * it is trying to pass can never get round it. The floor is dropped as
@@ -1030,8 +1043,29 @@ export function createTraffic(graph, opts = {}) {
       if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) { a.holdWhy = 'noRoom'; return true; }
     }
 
-    // The player is in that box, or driving at it. No timeout, ever.
-    if (heroBusy.get(node)) { a.holdWhy = 'hero'; return true; }
+    /* The player is in that box, or driving at it. No timeout, ever.
+     *
+     * EXCEPT FOR THE CAR THAT IS CHASING HIM, and that exception is the only
+     * hold rule in this file that was logically inverted rather than merely
+     * expensive. `a.pursuit` is the same shape of handle as `a.ignoreSignals`
+     * above — nothing in traffic sets it, it is default-undefined, and every
+     * civilian agent's behaviour is bit-identical with it absent.
+     *
+     * The rule says "yield the junction to the player", which is right for
+     * forty ordinary cars and absurd for the one with its lights on: a trailing
+     * unit is BEHIND the player by construction, so the player is in or bearing
+     * down on its next box at every single junction, and the rule fires
+     * continuously on exactly the unit that most needs to keep moving. It has
+     * no timeout, so there is nothing else to break the hold either. Measured
+     * on a driven chase it was 22 of 195 pursuing-unit samples in aggregate —
+     * and near enough all of them the tail car.
+     *
+     * What it was written to prevent is a T-bone at the crossing the player
+     * spawns next to. That protection does not go with it: the forward cone a
+     * dozen lines down brakes for the hero exactly like any other solid body,
+     * `GAP_MIN` still hard-stops, and a police car arriving on the player is
+     * the arrest, not the accident. */
+    if (heroBusy.get(node) && !a.pursuit) { a.holdWhy = 'hero'; return true; }
 
     // Never enter a box another car is moving through. Time-limited: a car
     // stalled IN the box would otherwise hold the approach for ever, and the

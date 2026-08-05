@@ -135,11 +135,52 @@ const PATROL_LIMIT_SCALE = 1.0;
  * one off. Braking is not scaled either — see the integrator in traffic.js.
  * This only closes the gap between what a pursuit car is allowed to do and
  * what it manages to do.
+ *
+ * 3.0 GIVES 9.3 m/s^2 AND THAT IS THE NUMBER THIS IS AT NOW, for the two
+ * reasons 2.0 did not cover.
+ *
+ *   The entitlement moved. PURSUIT_MIN_SPEED is 36; (36^2 - 25) / (2 * 6.2) is
+ *   102 m and a block is 76, so at 2.0 the raise would have bought nothing on
+ *   the only geometry there is. At 3.0 it is 68 m — inside a block, which is
+ *   the property this constant is chosen for and not a new one.
+ *
+ *   AND IT IS THE FIX FOR THE SECOND CLAUSE OF "THEY CATCH YOU IF YOU RUN".
+ *   A unit that has caught a STOPPED player is correctly parked at the standoff
+ *   at 0 m/s — closeIn drives it to the target's pace and the target's pace is
+ *   zero. The moment that player floors it the race is two launches, and the
+ *   hero car is a first-order system: v' = 11 - 0.45v, i.e. 11 m/s^2 off the
+ *   line, against a cruiser's 6.2. Measured from real contact at 4.1 m, holding
+ *   W and nothing else: gap 4.2 -> 10.8 -> 26.7 -> 47.2 -> 66.5 -> 90.3 ->
+ *   128.7 in nine seconds, with the unit reading 6.1, 3.13, 3.1, 0.23 m/s. That
+ *   whole trace is one integral of 6.2 m/s^2 and no rule at all. 9.3 does not
+ *   match 11, and should not — the player's car is the quicker car off the
+ *   line, which is a thing a player should feel — but it turns a permanent
+ *   escape into a few seconds of daylight that 36 m/s then eats back.
  */
-const PURSUIT_ACCEL_SCALE = 2.0;
-/** Where a new unit comes from: at least this far from the player, at most this. */
-const SPAWN_MIN = 48;
-const SPAWN_MAX = 190;
+const PURSUIT_ACCEL_SCALE = 3.0;
+/**
+ * WHERE A NEW UNIT COMES FROM: at least SPAWN_MIN from the player, at most
+ * SPAWN_MAX, and by preference about SPAWN_WANT.
+ *
+ * THE BAND WAS THE OTHER HALF OF "THEY NEVER CATCH YOU", and it is arithmetic
+ * rather than tuning. A pursuit closes at (pursuit speed - 24.4) m/s and item 1
+ * gives it 30 s, so the gap it can eat is 30 * (V - 24.4) IF it is at its
+ * entitlement the whole time, which nothing ever is. At the old 48-190 band a
+ * unit answered the call a measured 222 m behind a player already at speed —
+ * and 222 m needs V = 31.8 m/s sustained FLAWLESSLY for the full thirty
+ * seconds, on a grid whose longest straight is 390 m. The chase was lost at
+ * dispatch, before a single junction rule was consulted.
+ *
+ * 45-120, wanting 70, is the band where an imperfect pursuit still converges:
+ * at 36 m/s the arithmetic closes 70 m in 6 s and 120 m in 10.3 s, so the
+ * pursuit can spend two thirds of its thirty seconds stopped, cornering or
+ * queueing and still arrive. It is still far enough out that nobody watches a
+ * cruiser appear: 70 m behind a car doing 24 m/s is off the back of the frame,
+ * and the visibility test below is what actually guards that.
+ */
+const SPAWN_MIN = 45;
+const SPAWN_MAX = 120;
+const SPAWN_WANT = 70;
 
 /* ------------------------------------------------------------ being caught
  *
@@ -392,15 +433,27 @@ function spawnPointFor(t) {
   for (const n of g.nodes) {
     const d = Math.hypot(n.x - t.x, n.z - t.z);
     if (d < SPAWN_MIN || d > SPAWN_MAX) continue;
-    // How far off the camera axis this node is: +1 is dead behind the camera.
+    // How far off the camera axis this node is: +1 is straight down the view.
     const dx = n.x - cam.position.x, dz = n.z - cam.position.z;
     const len = Math.hypot(dx, dz) || 1;
     const facing = (dx / len) * view.x + (dz / len) * view.z;
-    // Prefer: out of view, and roughly in the direction the player is heading,
-    // so the unit arrives from ahead rather than trailing hopelessly behind.
+    /* NOT "OUT OF VIEW", "NOT WATCHED APPEARING".
+     *
+     * The old term was `-facing * 2.0`, a flat preference for anywhere the
+     * camera is not pointing — and the camera points where the player is
+     * going, so the strongest thing in the scoring function was a preference
+     * for spawning BEHIND a car that is driving away from you. Combined with a
+     * 190 m ceiling that is how a dispatch lands 222 m back.
+     *
+     * What actually has to be avoided is a cruiser materialising in frame,
+     * which needs both: inside the view cone AND near enough to read. Off the
+     * axis, or far enough that it is two pixels of roof, being in front of the
+     * player is free — and being in front is exactly where a unit that intends
+     * to catch somebody should come from. */
+    const seen = facing > 0.7 && d < 110 ? 1 : 0;
     const ahead = ((n.x - t.x) / d) * Math.sin(t.yaw) * t.dir
       + ((n.z - t.z) / d) * Math.cos(t.yaw) * t.dir;
-    const score = -facing * 2.0 + ahead * 1.2 - Math.abs(d - 140) / 200;
+    const score = ahead * 1.4 - seen * 4.0 - Math.abs(d - SPAWN_WANT) / 60;
     if (score > bestScore) { bestScore = score; best = n; }
   }
   if (!best) return null;
@@ -488,6 +541,13 @@ function joinPursuit(rec) {
   if (rec.joinGap < S.stats.minJoinGap) S.stats.minJoinGap = rec.joinGap;
   // THE FINDING. Everything else about a pursuit is a rounding error next to it.
   a.ignoreSignals = true;
+  /* AND THIS CAR IS NOW A POLICE CAR TO TRAFFIC.JS, which is a different claim
+     from `ignoreSignals` and buys two different things there: it does not yield
+     a junction to the person it is chasing, and it closes on the car in front
+     at the braking rate every agent already has rather than at the comfortable
+     one. Both are documented at the site. Default-undefined, so no civilian
+     agent is touched; put back in standDown with everything else. */
+  a.pursuit = true;
   /* THE SCALE THIS UNIT PURSUES AT, which from here on is NOT the same thing as
      `a.limitScale`. closeIn() rewrites limitScale every frame of the last
      twenty metres to hold the unit at the standoff, so the live value is a
@@ -513,6 +573,7 @@ function standDown(rec, why = 'heat cleared') {
   const a = driverOf(rec);
   if (a) {
     a.ignoreSignals = false;
+    a.pursuit = false;
     a.limitScale = PATROL_LIMIT_SCALE;
     /* AND IT DRIVES LIKE A CAR AGAIN. Same class of leak as `passLat` and
        `held` below: a flag the pursuit set is the pursuit's to put back, and a
