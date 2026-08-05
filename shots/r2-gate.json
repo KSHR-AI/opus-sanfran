@@ -1,0 +1,148 @@
+{
+  "scenario": "gate",
+  "result": {
+    "pass": true,
+    "peak": 21.53,
+    "wallS": 9.12,
+    "simS": 9.12,
+    "trace": [
+      {
+        "t": 0.58,
+        "sim": 0.58,
+        "speed": 5.57
+      },
+      {
+        "t": 1.13,
+        "sim": 1.13,
+        "speed": 9.69
+      },
+      {
+        "t": 1.67,
+        "sim": 1.68,
+        "speed": 12.87
+      },
+      {
+        "t": 2.22,
+        "sim": 2.22,
+        "speed": 15.39
+      },
+      {
+        "t": 2.78,
+        "sim": 2.78,
+        "speed": 17.38
+      },
+      {
+        "t": 3.33,
+        "sim": 3.33,
+        "speed": 18.91
+      },
+      {
+        "t": 3.87,
+        "sim": 3.88,
+        "speed": 20.09
+      },
+      {
+        "t": 4.45,
+        "sim": 4.45,
+        "speed": 21.07
+      },
+      {
+        "t": 5.01,
+        "sim": 5.01,
+        "speed": 0.18
+      },
+      {
+        "t": 5.56,
+        "sim": 5.56,
+        "speed": 0.24
+      },
+      {
+        "t": 6.13,
+        "sim": 6.13,
+        "speed": 1.22
+      },
+      {
+        "t": 6.71,
+        "sim": 6.71,
+        "speed": 6.02
+      },
+      {
+        "t": 7.35,
+        "sim": 7.35,
+        "speed": 10.62
+      },
+      {
+        "t": 7.93,
+        "sim": 7.93,
+        "speed": 13.8
+      },
+      {
+        "t": 8.52,
+        "sim": 8.52,
+        "speed": 16.27
+      },
+      {
+        "t": 9.12,
+        "sim": 9.12,
+        "speed": 18.16
+      }
+    ]
+  },
+  "final": {
+    "wall": 13.740700000047683,
+    "sim": 10.638366666666665,
+    "mode": "car",
+    "x": 3.12,
+    "z": -104.42,
+    "yaw": 3.1244139927872276,
+    "speed": 18.09,
+    "heat": 1,
+    "stars": 1,
+    "chasing": 0,
+    "fleet": 1,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 0
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": null,
+    "mission": {
+      "state": "idle",
+      "elapsed": 0,
+      "carrying": false,
+      "delivered": 0,
+      "penalty": 0,
+      "current": {
+        "index": 0,
+        "kind": "pickup",
+        "delivery": 1,
+        "x": -58.98366744953673,
+        "y": -15.501328042862319,
+        "z": -167.9,
+        "radius": 9.5,
+        "street": "x-2",
+        "edgeId": "x-2W0:n0_-2>n-1_-2"
+      }
+    },
+    "moving": 23,
+    "cars": 124,
+    "errors": []
+  }
+}
