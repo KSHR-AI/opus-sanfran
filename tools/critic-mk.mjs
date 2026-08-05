@@ -60,8 +60,8 @@ const READ = () => {
   /* Red-light instrument. A driver in the 'edge' phase is approaching
      `edge.to`; `stopS - s` is metres to the stop line. Anything inside the box
      with a red light and real speed is running it. */
-  const reds = { police: { at: 0, running: 0, stopped: 0 }, civil: { at: 0, running: 0, stopped: 0 } };
-  const redDetail = [];
+  const blank = () => ({ at: 0, running: 0, stopped: 0, stoppedClear: 0, ign: 0 });
+  const reds = { police: blank(), pursuing: blank(), civil: blank() };
   try {
     const drivers = v && v.drivers ? v.drivers : [];
     for (const a of drivers) {
@@ -71,11 +71,28 @@ const READ = () => {
       const col = sig ? sig.colorFor(a.edge.to, a.edge.axis) : 'green';
       if (col !== 'red') continue;
       const isCop = !!(a.v && a.v.police);
-      const bucket = isCop ? reds.police : reds.civil;
-      bucket.at++;
       const sp = Math.abs(a.speed || 0);
-      if (sp > 3) bucket.running++; else if (sp < 1) bucket.stopped++;
-      if (isCop) redDetail.push({ d: +d.toFixed(1), sp: +sp.toFixed(1), ign: !!a.ignoreSignals });
+      /* Is anything actually in front of it? A unit stopped behind a queue is
+         not a unit obeying a light, and that is the confound this separates. */
+      let ahead = Infinity;
+      for (const b of drivers) {
+        if (b === a || b.edge !== a.edge) continue;
+        const g = b.s - b.half - (a.s + a.half);
+        if (g >= -0.5 && g < ahead) ahead = g;
+      }
+      const clear = ahead > 12;
+      const put = (bk) => {
+        bk.at++;
+        if (sp > 3) bk.running++;
+        else if (sp < 1) { bk.stopped++; if (clear) bk.stoppedClear++; }
+        if (a.ignoreSignals) bk.ign++;
+      };
+      if (isCop) {
+        put(reds.police);
+        /* `pursuing` is the only bucket the design claim is about. A unit on
+           pursuit is the one that carries ignoreSignals. */
+        if (a.ignoreSignals) put(reds.pursuing);
+      } else put(reds.civil);
     }
   } catch (e) { /* instrument must never break the run */ }
 
@@ -103,7 +120,7 @@ const READ = () => {
       units: pol.units, stats: pol.stats, offences: pol.offences,
       lastBust: pol.lastBust,
     } : null,
-    reds, redDetail,
+    reds,
     hudText: hud ? hud.innerText : null,
     errors: (window.__ERRORS || []).length,
   };
