@@ -225,12 +225,32 @@ const FLEE = () => {
     if (acc >= look) break;
   }
   const aim = pts[li] || pts[pts.length - 1];
-  const err = wrap(Math.atan2(aim.x - h.x, aim.z - h.z) - h.yaw);
+  let aimx = aim.x, aimz = aim.z;
+  /* FULL THROTTLE, STEER ONLY. The throttle is never released and the brake is
+     never touched; the one concession to reality is that a car directly in our
+     path gets steered around rather than driven through, which is what a human
+     holding W does. Without it the trace measures my crashes, not their chase. */
+  let block = null;
+  for (const c of v.all) {
+    if (c === h) continue;
+    const rx = c.x - h.x, rz = c.z - h.z;
+    const ahead = rx * fx + rz * fz;
+    if (ahead < 1 || ahead > Math.max(14, sp * 1.1)) continue;
+    const lat = rx * fz - rz * fx;
+    if (Math.abs(lat) > 2.6) continue;
+    if (!block || ahead < block.ahead) block = { ahead: +ahead.toFixed(1), lat, speed: +(c.speed || 0).toFixed(1) };
+  }
+  if (block) {
+    const side = block.lat >= 0 ? 1 : -1;
+    const push = 4.4 * Math.max(0.4, 1 - block.ahead / 26);
+    aimx += -fz * side * push; aimz += fx * side * push;
+  }
+  const err = wrap(Math.atan2(aimx - h.x, aimz - h.z) - h.yaw);
   const keys = ['KeyW'];
   const dead = 0.03;
   if (err > dead) keys.push('KeyA'); else if (err < -dead) keys.push('KeyD');
   return { keys, err: +err.toFixed(3), lim: ne.edge.speedLimit, toEnd: +(ne.edge.length - ne.s).toFixed(1),
-    street: ne.edge.streetId, off: +ne.offset.toFixed(1) };
+    street: ne.edge.streetId, off: +ne.offset.toFixed(1), block: block ? block.ahead : null };
 };
 
 /**
@@ -446,17 +466,20 @@ async function scFlee(H) {
   // south has the longest straight the district offers — 456 m, which is all
   // there is. Then get pointed SOUTH and up to speed before the chase starts,
   // so the trace is a flee and not an acceleration curve.
-  const staged = await driveTo(H, 1.7, 45, 18, 90000);
-  let s = await H.read();
-  say(`at staging point ${staged}: ${s.x.toFixed(1)},${s.z.toFixed(1)}`);
+  // The player spawns on the hero street (z0, x ~ 0, limit 9.0) near z = -4,
+  // and it runs south to z = -394. That 390 m is the longest straight in the
+  // district: at 24.4 m/s it is 16 s, so a literal 30 s straight line does not
+  // exist here and the run has to carry on round the end.
   const mem = { goal: { x: 1.7, z: -380 }, replan: true, hot: true };
-  for (let i = 0; i < 60; i++) {
+  let s = null;
+  for (let i = 0; i < 170; i++) {
     const p = await H.page.evaluate(PLAN, mem); mem.replan = false;
     await H.setKeys(p.keys || []);
     await H.page.waitForTimeout(80);
+    s = await H.read();
+    if (s.z < -60 && s.speed > 19 && Math.abs(s.x) < 6) break;
   }
-  s = await H.read();
-  say(`pointed south on the hero street at ${s.x.toFixed(1)},${s.z.toFixed(1)} doing ${s.speed} m/s`);
+  say(`running south on the hero street at ${s.x.toFixed(1)},${s.z.toFixed(1)} doing ${s.speed} m/s`);
   const how = await stageChase(H, 3.0);
   note.push('heat raised via registry heat.raise (disclosed) — item 5 tests heat honestly');
 
@@ -508,6 +531,83 @@ async function scFlee(H) {
     maxCop: cops.length ? Math.max(...cops) : null,
     bust: end.bust, statsDelta: diffStats(stats0, stats1),
   };
+}
+
+/**
+ * WHY IS A PURSUER NOT DOING 30? Same straight-line flee as scFlee, but every
+ * sample also cracks open the traffic.js driver behind each cruiser: what it
+ * was entitled to (cruise), what it was doing (speed), and what was holding it.
+ */
+const DIAG = () => {
+  const R = window.__MIRAGE.registry;
+  const v = R.get('vehicles'); const pol = R.get('police');
+  const h = v.hero;
+  const out = [];
+  for (const c of v.all) {
+    if (!c.police) continue;
+    const a = v.driverOf(c);
+    if (!a) continue;
+    const d = Math.hypot(c.x - h.x, c.z - h.z);
+    out.push({
+      d: +d.toFixed(1), sp: +(a.speed || 0).toFixed(1),
+      cruise: +(a.cruise || 0).toFixed(1), ls: +(a.limitScale || 0).toFixed(2),
+      lim: a.edge ? a.edge.speedLimit : null, st: a.edge ? a.edge.streetId : null,
+      ph: a.phase, hold: a.holdWhy || null, holding: !!a.holding,
+      blocked: a.blockedBy ? +(Math.hypot(a.blockedBy.x - c.x, a.blockedBy.z - c.z)).toFixed(1) : null,
+      lat: +(a.passLat || 0).toFixed(2),
+      toEnd: a.edge && a.s != null ? +(a.edge.length - a.s).toFixed(1) : null,
+      rt: a.route ? a.route.length : null,
+    });
+  }
+  out.sort((p, q) => p.d - q.d);
+  return { units: out, chasing: pol.chasing, gap: pol.gap === Infinity ? null : +pol.gap.toFixed(1) };
+};
+
+async function scDiag(H) {
+  if (!(await seat(H, 'parked'))) return { error: 'no car' };
+  const mem = { goal: { x: 1.7, z: -380 }, replan: true, hot: true };
+  let s = null;
+  for (let i = 0; i < 170; i++) {
+    const p = await H.page.evaluate(PLAN, mem); mem.replan = false;
+    await H.setKeys(p.keys || []);
+    await H.page.waitForTimeout(80);
+    s = await H.read();
+    if (s.z < -60 && s.speed > 19 && Math.abs(s.x) < 6) break;
+  }
+  await stageChase(H, 3.0);
+  const rows = [];
+  for (let i = 0; i < 300; i++) {
+    const k = await H.page.evaluate(FLEE, {});
+    await H.setKeys(k.keys);
+    await H.page.waitForTimeout(100);
+    if (i % 5 === 4) {
+      const d = await H.page.evaluate(DIAG);
+      const q = await H.read();
+      rows.push({ t: +(i / 10).toFixed(1), me: q.speed, street: k.street, ...d });
+      if (i % 20 === 19) say(`  t=${(i / 10).toFixed(1)}s me=${q.speed} gap=${d.gap} :: ${d.units.slice(0, 3).map((u) => `${u.d}m sp${u.sp}/cr${u.cruise} ${u.ph}${u.hold ? '/' + u.hold : ''}${u.blocked ? '/blk' + u.blocked : ''}`).join(' | ')}`);
+    }
+  }
+  await H.setKeys([]);
+  // Roll it up: for the pursuing units only, how much of the time was each
+  // limiter the reason they were not at cruise?
+  const all = [];
+  for (const r of rows) for (const u of r.units) if (u.cruise > 20) all.push(u);
+  const n = all.length || 1;
+  const roll = {
+    samples: all.length,
+    meanSpeed: +(all.reduce((a, u) => a + u.sp, 0) / n).toFixed(2),
+    meanCruise: +(all.reduce((a, u) => a + u.cruise, 0) / n).toFixed(2),
+    fracAtCruise: +(all.filter((u) => u.sp > u.cruise * 0.85).length / n).toFixed(3),
+    fracCorner: +(all.filter((u) => u.ph === 'corner').length / n).toFixed(3),
+    fracHolding: +(all.filter((u) => u.holding).length / n).toFixed(3),
+    fracBlocked: +(all.filter((u) => u.blocked != null && u.blocked < 25).length / n).toFixed(3),
+    fracUnder1: +(all.filter((u) => u.sp < 1).length / n).toFixed(3),
+    fracNearEnd: +(all.filter((u) => u.toEnd != null && u.toEnd < 60).length / n).toFixed(3),
+    holdWhy: all.reduce((acc, u) => { if (u.hold) acc[u.hold] = (acc[u.hold] || 0) + 1; return acc; }, {}),
+    maxSpeed: Math.max(...all.map((u) => u.sp)),
+  };
+  say(`DIAG roll-up: ${JSON.stringify(roll)}`);
+  return { roll, rows };
 }
 
 /** Item 2 — carry a package, get cornered, confirm the bust. */
@@ -700,6 +800,7 @@ async function main() {
     });
     else if (SCENARIO === 'gate') result = await scGate(H);
     else if (SCENARIO === 'flee') result = await scFlee(H);
+    else if (SCENARIO === 'diag') result = await scDiag(H);
     else if (SCENARIO === 'bust') result = await scBust(H);
     else if (SCENARIO === 'escape') result = await scEscape(H);
     else if (SCENARIO === 'traffic') result = await scTraffic(H);
