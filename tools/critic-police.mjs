@@ -374,11 +374,11 @@ async function main() {
         const M = window.__MIRAGE; const R = M.registry;
         const v = R.get('vehicles'); const p = R.get('player');
         const n = v.drivableNear(p.position.x, p.position.z, 6.0);
-        return n.length ? { d: +n[0].d.toFixed(2), occupied: !!n[0].occupied, key: n[0].v.key, speed: +(n[0].speed || 0).toFixed(2) } : null;
+        return n.length ? { d: +n[0].d.toFixed(2), occupied: !!n[0].occupied, key: n[0].v.key, cop: !!n[0].v.police, speed: +(n[0].speed || 0).toFixed(2) } : null;
       });
       if (!near) continue;
       const okKind = kind === 'parked' ? (!near.occupied && Math.abs(near.speed) < 1.0)
-        : kind === 'cop' ? true : near.occupied;
+        : kind === 'cop' ? near.cop : near.occupied;
       if (!okKind) { rec('nearest car is the wrong kind, moving on', { near, want: kind }); continue; }
       await setKeys([]);
       await tap('KeyE');
@@ -696,6 +696,124 @@ async function main() {
     }
     const R2 = await dumpRec();
     await finish({ result: 'break-done', frame: R2 ? { frames: R2.frames, wall: R2.wall, clockLost: +(R2.sumDt - R2.clampedDt).toFixed(2) } : null });
+    return;
+  }
+
+  /* ================================================================= BREAK2
+   *
+   * Five independent tests, each of which re-establishes its own conditions.
+   * The first version chained them and every failure poisoned the next test:
+   * two of the five ran with heat 0 and nobody chasing.
+   */
+  if (SCENARIO === 'break2') {
+    /** Boost an occupied car until heat is actually up. Returns true if it is. */
+    const wanted = async (tries = 3) => {
+      for (let i = 0; i < tries; i++) {
+        let s = await page.evaluate(READ);
+        if (s.heat.level >= 1) return true;
+        if (s.mode === 'car') { await setKeys([]); await tap('KeyE'); await page.waitForTimeout(300); }
+        await seat('occupied', 90000);
+        s = await page.evaluate(READ);
+        if (s.heat.level >= 1) { rec('wanted', { level: s.heat.level, why: s.heat.reasons.slice(-1) }); return true; }
+        // Not in a car at all? Take any parked one and try again from there.
+        if (s.mode !== 'car') await seat('parked', 60000);
+      }
+      return false;
+    };
+    /** Drive hot until `cond(st)` or the budget runs out. */
+    const until = (cond, ms, mem = { hot: true }) => drive(async (s) => (cond(s) ? 'hit' : null), mem, ms);
+
+    if (!await startRun()) { await finish({ failed: 'start' }); return; }
+    rec('break2: run under way', { carrying: st.mission.carrying, delivered: st.mission.delivered });
+
+    /* --- 1 & 2: busted twice running, while carrying --------------------- */
+    for (let i = 0; i < 2; i++) {
+      if (st.mode !== 'car') await seat('parked', 60000);
+      const got = await wanted();
+      const before = await page.evaluate(READ);
+      const bust0 = before.police.lastBust ? before.police.lastBust.at : null;
+      const t = Date.now();
+      // Drive for four seconds so they have to come to us, then stop and take it.
+      const res = await drive(async (s, p, m) => {
+        if (Date.now() - t > 4000) { m.halt = true; m.hot = false; }
+        if (s.police.lastBust && s.police.lastBust.at !== bust0) return 'busted';
+        if (s.heat.level === 0 && Date.now() - t > 8000) return 'heat-expired';
+        return null;
+      }, { hot: true, halt: false }, 90000);
+      st = await page.evaluate(READ);
+      out.phases[`bust${i}`] = {
+        res, boosted: got,
+        before: { elapsed: before.mission.elapsed, carrying: before.mission.carrying, delivered: before.mission.delivered, penalty: before.mission.penalty, heat: before.heat.level, gap: before.police.gap },
+        after: { elapsed: st.mission.elapsed, carrying: st.mission.carrying, delivered: st.mission.delivered, penalty: st.mission.penalty, heat: st.heat.level, mode: st.mode, state: st.mission.state, gap: st.police.gap },
+        lastBust: st.police.lastBust, hud: st.police.hud, errors: st.errors,
+        secondsFromWantedToOutcome: +((Date.now() - t) / 1000).toFixed(1),
+      };
+      rec(`BUST TEST ${i}`, out.phases[`bust${i}`]);
+      await shot(`bust${i}`);
+    }
+
+    /* --- 3: restart mid-chase, with a unit genuinely on us --------------- */
+    if (st.mode !== 'car') await seat('parked', 60000);
+    const w3 = await wanted();
+    const r3 = await until((s) => s.police.chasing > 0 && s.police.gap != null && s.police.gap < 90, 60000);
+    st = await page.evaluate(READ);
+    const pre3 = { boosted: w3, waited: r3, heat: st.heat.level, chasing: st.police.chasing, gap: st.police.gap, fleet: st.police.fleet, elapsed: st.mission.elapsed, penalty: st.mission.penalty, delivered: st.mission.delivered };
+    await setKeys([]); await tap('KeyR'); await page.waitForTimeout(1600);
+    st = await page.evaluate(READ);
+    out.phases.restartMidChase = { pre: pre3, post: { heat: st.heat.level, chasing: st.police.chasing, gap: st.police.gap, fleet: st.police.fleet, elapsed: st.mission.elapsed, delivered: st.mission.delivered, penalty: st.mission.penalty, state: st.mission.state, mode: st.mode }, errors: st.errors };
+    rec('RESTART MID-CHASE', out.phases.restartMidChase);
+    await shot('restart');
+
+    /* --- 4: bail out on foot with a unit on us --------------------------- */
+    if (st.mode !== 'car') await seat('parked', 60000);
+    const w4 = await wanted();
+    const r4 = await until((s) => s.police.chasing > 0 && s.police.gap != null && s.police.gap < 60, 60000);
+    st = await page.evaluate(READ);
+    const pre4 = { boosted: w4, waited: r4, gap: st.police.gap, chasing: st.police.chasing, heat: st.heat.level, mode: st.mode };
+    await setKeys([]);
+    if (st.mode === 'car') { await tap('KeyE'); await page.waitForTimeout(400); }
+    const bail = [];
+    for (let i = 0; i < 50; i++) {
+      await page.evaluate(() => {
+        const R = window.__MIRAGE.registry; const g = R.get('gameplay'); const p = R.get('player'); const pol = R.get('police');
+        let bx = 0, bz = 0, bd = Infinity;
+        for (const u of pol.units) { if (!u.pursuing) continue; const d = Math.hypot(u.x - p.position.x, u.z - p.position.z); if (d < bd) { bd = d; bx = u.x; bz = u.z; } }
+        const dx = bd === Infinity ? 1 : p.position.x - bx, dz = bd === Infinity ? 0 : p.position.z - bz;
+        g.aim(Math.atan2(-dx, -dz));
+      });
+      await setKeys(['KeyW', 'ShiftLeft']);
+      await page.waitForTimeout(450);
+      const s = await page.evaluate(READ);
+      bail.push({ t: +(i * 0.45).toFixed(1), mode: s.mode, gap: s.police.gap, heat: s.heat.level, chasing: s.police.chasing, held: s.police.closing.held, bustAt: s.police.lastBust ? s.police.lastBust.at : null });
+      if (s.errors.length) break;
+    }
+    await setKeys([]);
+    st = await page.evaluate(READ);
+    out.phases.bailOut = { pre: pre4, trace: bail, post: { mode: st.mode, heat: st.heat.level, chasing: st.police.chasing, gap: st.police.gap, lastBust: st.police.lastBust }, errors: st.errors };
+    rec('BAIL OUT ON FOOT', { pre: pre4, post: out.phases.bailOut.post, gaps: bail.map((b) => b.gap).filter((g) => g != null).slice(0, 12) });
+    await shot('bailout');
+
+    /* --- 5: steal a police car ------------------------------------------ */
+    const copSeen = await page.evaluate(() => {
+      const R = window.__MIRAGE.registry; const v = R.get('vehicles'); const p = R.get('player');
+      const list = v.drivableNear(p.position.x, p.position.z, 1e9);
+      return { total: list.length, cops: list.filter((c) => c.v.police).map((c) => ({ d: +c.d.toFixed(1), occupied: !!c.occupied })) };
+    });
+    const copOk = await seat('cop', 120000);
+    st = await page.evaluate(READ);
+    out.phases.stealCop = { copSeen, seated: copOk, mode: st.mode, hero: st.hero, heat: st.heat.level, reasons: st.heat.reasons.slice(-2), fleet: st.police.fleet, units: st.police.units, chasing: st.police.chasing, errors: st.errors };
+    rec('STEAL A POLICE CAR', { copSeen, seated: copOk, hero: st.hero, heat: st.heat.level, fleet: st.police.fleet });
+    await shot('stolen-cruiser');
+    if (copOk && st.mode === 'car') {
+      await drive(async () => null, { hot: true }, 15000);
+      st = await page.evaluate(READ);
+      out.phases.stealCopAfter = { hero: st.hero, heat: st.heat.level, chasing: st.police.chasing, units: st.police.units, fleet: st.police.fleet, carsTotal: st.carsTotal, errors: st.errors };
+      rec('driving the stolen cruiser', out.phases.stealCopAfter);
+      await shot('stolen-cruiser-driving');
+    }
+    const R2 = await dumpRec();
+    out.phases.overall = summarise(R2).head;
+    await finish({ result: 'break2-done' });
     return;
   }
 
