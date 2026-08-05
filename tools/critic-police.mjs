@@ -502,7 +502,7 @@ async function main() {
     const ok = await seat('parked');
     if (!ok) { rec('could not seat in a parked car'); await finish({ failed: 'seat' }); return; }
     await shot('seated');
-    const mem = { cap: 26 };            // sane driving: no sprint, capped speed
+    const mem = { cap: Number(arg('--cap', 26)) };   // sane driving: no sprint, capped speed
     const res = await drive(async (s) => {
       if (s.mission.state === 'complete') return 'complete';
       if (s.heat.level > 0 && !out.phases.firstHeat) {
