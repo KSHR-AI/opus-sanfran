@@ -194,10 +194,23 @@ const PLAN = (memIn) => {
     if (c === h) continue;
     const rx = c.x - h.x, rz = c.z - h.z;
     const ahead = rx * fx + rz * fz;
-    if (ahead < 1 || ahead > 14) continue;
+    if (ahead < 1 || ahead > 22) continue;
     const lat = rx * fz - rz * fx;
     if (Math.abs(lat) > 3.0) continue;
     if (!block || ahead < block.ahead) block = { ahead: +ahead.toFixed(1), lat: +lat.toFixed(1), speed: +(c.speed || 0).toFixed(1), key: c.key };
+  }
+  /* Anybody on foot in front of us? A careful driver brakes for them. */
+  let ped = null;
+  const act = R.get('actors');
+  if (act && act.peds) {
+    for (const q of act.peds) {
+      const rx = q.x - h.x, rz = q.z - h.z;
+      const ahead = rx * fx + rz * fz;
+      if (ahead < 0.5 || ahead > 16) continue;
+      const lat = rx * fz - rz * fx;
+      if (Math.abs(lat) > 3.2) continue;
+      if (!ped || ahead < ped.ahead) ped = { ahead: +ahead.toFixed(1), lat: +lat.toFixed(1) };
+    }
   }
   let aimx = aim.x, aimz = aim.z;
   if (block && Math.abs(block.speed) < 3 && sp < 12) {
@@ -212,6 +225,13 @@ const PLAN = (memIn) => {
   if (Math.abs(err) > 0.5) target = Math.min(target, mem.hot ? 12 : 10);
   if (!mem.goal && distToGoal < 30) target = Math.min(target, 18);
   if (mem.cap) target = Math.min(target, mem.cap);
+  /* Follow, don't ram: match the car in front rather than driving through it.
+     Only a genuinely stopped car gets overtaken (the nudge above). */
+  if (!mem.hot && block && block.ahead < 16 && Math.abs(block.speed) > 2) {
+    target = Math.min(target, Math.max(3, Math.abs(block.speed) * (block.ahead < 9 ? 0.75 : 1.0)));
+  }
+  if (!mem.hot && block && block.ahead < 7 && Math.abs(block.speed) <= 2) target = Math.min(target, 4);
+  if (!mem.hot && ped) target = Math.min(target, ped.ahead < 8 ? 0 : 5);
   if (mem.unstick) target = 6;
 
   const keys = [];
@@ -220,7 +240,12 @@ const PLAN = (memIn) => {
     keys.push('Space');
   } else if (mem.unstick) {
     keys.push('KeyS');
-    if (err > 0) keys.push('KeyD'); else keys.push('KeyA');
+    /* Reverse steer inverts. `mem.unstickSide` pins the direction for the whole
+       recovery so we do not saw back and forth into the same hydrant. */
+    if (mem.unstickSide ? mem.unstickSide > 0 : err > 0) keys.push('KeyD'); else keys.push('KeyA');
+  } else if (target <= 0.5) {
+    keys.push('Space');
+    if (err > dead) keys.push('KeyA'); else if (err < -dead) keys.push('KeyD');
   } else {
     if (sp < target * 0.98) keys.push('KeyW');
     else if (sp > target * 1.16) keys.push('Space');
@@ -230,7 +255,7 @@ const PLAN = (memIn) => {
       : (target >= 28 && sp > 20 && Math.abs(err) < 0.08 && curve < 0.15 && distToGoal > 90);
     if (sprintOk) keys.push('ShiftLeft');
   }
-  return { keys, err: +err.toFixed(3), curve: +curve.toFixed(2), sp: +sp.toFixed(1), target, distToGoal: +distToGoal.toFixed(1), block };
+  return { keys, err: +err.toFixed(3), curve: +curve.toFixed(2), sp: +sp.toFixed(1), target, distToGoal: +distToGoal.toFixed(1), block, ped };
 };
 
 /* ------------------------------------------------------------------- runner */
@@ -371,7 +396,7 @@ async function main() {
    */
   const drive = async (done, mem, budgetMs) => {
     const t = Date.now();
-    let stuckAcc = 0, unstickUntil = 0, lastIndex = -1;
+    let stuckAcc = 0, unstickUntil = 0, lastIndex = -1, stuckN = 0;
     while (Date.now() - t < budgetMs) {
       const now = Date.now();
       mem.unstick = now < unstickUntil;
@@ -391,10 +416,44 @@ async function main() {
           await shot(`obj${st.mission.current.index}`);
         }
       }
-      if (st.mode === 'car' && Math.abs(st.hero.speed) < 1.2 && !mem.unstick && !mem.halt) {
+      if (st.mode === 'car' && Math.abs(st.hero.speed) < 1.2 && !mem.unstick && !mem.halt
+          && !(plan.ped && plan.ped.ahead < 8) && !(plan.block && Math.abs(plan.block.speed) > 2)) {
         stuckAcc += 45;
-        if (stuckAcc > 1600) { unstickUntil = now + 1200; stuckAcc = 0; mem.replan = true; rec('stuck — reversing', { at: st.hero, chasing: st.police.chasing }); }
+        if (stuckAcc > 1600) {
+          stuckAcc = 0; stuckN++;
+          mem.replan = true;
+          /* Escalate. Sawing forwards and backwards into the same hydrant for
+             four minutes is what the first run did; a player would not. */
+          mem.unstickSide = stuckN % 2 ? 1 : -1;
+          unstickUntil = now + (stuckN < 3 ? 1400 : 2600);
+          rec('stuck — reversing', { n: stuckN, at: st.hero, chasing: st.police.chasing });
+          if (stuckN >= 4 && !mem.goal) {
+            // Back out to a lane point well behind us and drive that first.
+            const back = await page.evaluate(() => {
+              const R = window.__MIRAGE.registry; const ng = R.get('navgraph'); const v = R.get('vehicles');
+              const h = v.hero; const ne = ng.nearestEdge(h.x, h.z);
+              if (!ne || !ne.edge) return null;
+              const s = Math.max(0, ne.s - 45);
+              const p = ng.pointOn(ne.edge, s); return { x: p.x, z: p.z };
+            });
+            if (back) { mem.detour = { ...back, until: now + 20000 }; rec('detour — driving back down the lane', back); }
+          }
+          if (stuckN >= 7 && !mem.noBail) {
+            rec('WEDGED — abandoning the car and taking another, the way a player would', { at: st.hero });
+            await setKeys([]); await tap('KeyE'); await page.waitForTimeout(300);
+            await walkTo(st.hero.x + 14, st.hero.z + 14, 3, 12000);
+            const got = await seat('parked', 60000);
+            rec('bailed to another car', { got });
+            stuckN = 0; mem.detour = null; mem.replan = true;
+            if (!got) return 'wedged';
+          }
+        }
       } else if (!mem.unstick) stuckAcc = 0;
+      if (mem.detour) {
+        if (Date.now() > mem.detour.until || (st.hero && Math.hypot(st.hero.x - mem.detour.x, st.hero.z - mem.detour.z) < 12)) {
+          mem.detour = null; mem.goal = mem.baseGoal || null; mem.replan = true;
+        } else if (mem.goal !== mem.detour) { mem.baseGoal = mem.goal || null; mem.goal = mem.detour; mem.replan = true; }
+      }
       if (st.mode !== 'car' && !mem.allowFoot) { await setKeys([]); return 'onfoot'; }
     }
     await setKeys([]);
