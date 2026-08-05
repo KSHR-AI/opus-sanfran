@@ -398,7 +398,12 @@ async function drive(H, done, mem, budgetMs) {
   while (Date.now() - t < budgetMs) {
     const now = Date.now();
     mem.unstick = now < unstickUntil;
-    const plan = await H.page.evaluate(PLAN, mem);
+    /* `mem.flee` swaps the route follower for the flat-out one but keeps this
+       loop's unstick recovery, which is the only thing that stops a wedged car
+       from being reported as a chase result. */
+    const plan = (mem.flee && !mem.unstick)
+      ? await H.page.evaluate(FLEE, {})
+      : await H.page.evaluate(PLAN, mem);
     mem.replan = false;
     await H.setKeys(plan.keys || []);
     await H.page.waitForTimeout(60);
@@ -694,7 +699,7 @@ async function scEscape(H) {
     }
     return best;
   });
-  const mem = { hot: true, replan: true, goal: await pickCorner() };
+  const mem = { hot: true, replan: true, goal: await pickCorner(), flee: has('--floor') };
   const res = await drive(H, async (st) => {
     i++;
     if (i - lastPick > 55) { const g = await pickCorner(); if (g) { mem.goal = g; mem.replan = true; lastPick = i; } }
