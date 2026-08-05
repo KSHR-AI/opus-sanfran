@@ -81,10 +81,17 @@ const TAG = '[90-police]';
 
 /* ------------------------------------------------------------------ tuning */
 
-/** Cars in the fleet, ever. The wheel pool has no free list — see vehicles.spawn. */
-const FLEET_MAX = 5;
-/** Units on the player at each whole star of heat. Index is the star count. */
-const UNITS_FOR_STARS = [0, 1, 2, 3, 4, 5];
+/** Cars in the fleet, ever. The wheel pool has no free list — see vehicles.spawn.
+ *  Raised to 10 to carry UNITS_FOR_STARS below. Budget checked: the pool is 640
+ *  and the city was using 496, so 144 spare against the 20 extra wheels five more
+ *  cruisers need. spawnPursuer recycles a standing-down unit before building a
+ *  new one, so the fleet only ever grows to the high-water mark of the pursuit. */
+const FLEET_MAX = 10;
+/** Units on the player at each whole star of heat. Index is the star count.
+ *  Two to start and two more per star: one car is a tail you can watch in the
+ *  mirror, a pair is a pursuit — the second unit is what makes cutting you off
+ *  possible at all, since one car can only ever be behind you. */
+const UNITS_FOR_STARS = [0, 2, 4, 6, 8, 10];
 /** Seconds between one unit joining a pursuit and the next. Lower = the pack
  *  builds faster, so heat escalates into a real swarm instead of a trickle. */
 const JOIN_INTERVAL = 2.2;

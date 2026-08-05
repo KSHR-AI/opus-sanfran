@@ -3149,12 +3149,17 @@ async function policeSuite(page, check) {
   check('no heat, no pursuit', clean.chasing === 0, `${clean.chasing} unit(s) chasing at heat 0`);
 
   await page.evaluate(SET_HEAT, 1);
-  // Units do not teleport in: one joins every JOIN_INTERVAL (3.5 s) seconds.
-  await page.waitForTimeout(5200);
+  // Units do not teleport in: one joins every JOIN_INTERVAL (2.2 s). Two units
+  // at one star therefore need ~4.4 s of joining before the count is settled.
+  await page.waitForTimeout(7000);
   const one = await page.evaluate(POLICE_API);
   const flags1 = await page.evaluate(POLICE_FLAGS);
-  check('one star puts exactly one unit on the player',
-    one.chasing === 1 && one.units.filter((u) => u.pursuing).length === 1,
+  /* Two units at one star, not one — 90-police's UNITS_FOR_STARS is [0,2,4,6,8,10].
+     Asserted as ">= 2 and matching the pursuing count" rather than a literal, so
+     the dial can move again without a test pretending the game is broken. One car
+     can only ever be behind you; the second is what makes a cut-off possible. */
+  check('one star puts a pair of units on the player',
+    one.chasing >= 2 && one.units.filter((u) => u.pursuing).length === one.chasing,
     `${one.chasing} chasing, roles=[${one.units.map((u) => u.role).join(',')}]`);
   check('a pursuing unit runs red lights and drives above the posted limit',
     flags1.ignoring.length === one.chasing && flags1.ignoring.every((u) => u.limit > 1.2),
