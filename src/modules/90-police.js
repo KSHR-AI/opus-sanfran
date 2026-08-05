@@ -59,6 +59,7 @@
 import * as THREE from 'three';
 import { dressAsCruiser } from '../lib/90-police/cruiser.js';
 import { createPursuit } from '../lib/90-police/pursuit.js';
+import { makePoliceHud, FLASH_SECONDS } from '../lib/90-police/hud.js';
 
 const TAG = '[90-police]';
 
@@ -102,6 +103,40 @@ const BUST_SPEED = 6.0;
 const BUST_HOLD = 1.2;
 /** After an arrest, nobody may re-arrest inside this many seconds. */
 const BUST_COOL = 4.0;
+/** What an arrest costs, in seconds on the run clock. Asked for explicitly
+ *  rather than left to 80-mission's default, because the banner quotes it. */
+const BUST_SECONDS = 20;
+
+/* ------------------------------------------------------------- getting away
+ *
+ * The other end of the same mechanic. A wanted level that only ever falls on a
+ * clock (0.037/s — 27 s a star, whatever you do) makes running pointless: you
+ * are not escaping, you are waiting. This is the way out, and it is a thing the
+ * player DOES.
+ *
+ * THREE NUMBERS, AND EACH ONE IS LOAD-BEARING.
+ *
+ * ACQUIRE. Nothing is an escape until they had you. A unit answers a call from
+ * 60-190 m away, so a pursuit spends its first ten or fifteen seconds legally
+ * "further than EVADE_DIST" — and without this the player would shed a star for
+ * standing still while the first car was still driving to them. The pursuit has
+ * to close inside ACQUIRE_DIST once; after that, breaking away is an escape.
+ *
+ * EVADE_DIST / EVADE_REGAIN. Hysteresis, because the gap to a chasing car is
+ * noisy at the metre level and a timer that resets on noise can never fill. Out
+ * past 90 m you are losing them; they have to get back inside 72 m to have you
+ * again. 90 m is a block and a half of this district — a corner and a straight,
+ * i.e. genuinely out of sight, not "a bit ahead".
+ *
+ * EVADE_HOLD. Six continuous seconds per star. Long enough that a red light in
+ * your favour is not an escape, short enough that a real getaway from three
+ * stars is eighteen seconds and not a minute of driving away from an empty
+ * mirror.
+ */
+const ACQUIRE_DIST = 45;
+const EVADE_DIST = 90;
+const EVADE_REGAIN = 72;
+const EVADE_HOLD = 6.0;
 /** Closer than this to the target, a unit stops trying to go round traffic:
  *  the only thing left in front of it is the person it has cornered. */
 const OVERTAKE_UNTIL = 8.0;
@@ -130,6 +165,15 @@ const S = {
   bustFor: 0,
   bustCool: 0,
   lastBust: null,
+  /** The escape: have they had you, and how long have you been clear. */
+  acquired: false,
+  evade: 0,
+  lostAt: null,
+  /** Set for a moment when a star is shed, so the HUD can say so. */
+  flash: null,
+  /** Metres to the nearest pursuing unit, as of the last frame. */
+  gapNow: Infinity,
+  hud: null,
   /* Diagnostics, published on registry 'police' — merged with the pursuit's
      own counters, which is where `plans`, `commits` and `loops` come from.
      `replans` USED TO BE HERE AND WAS NEVER INCREMENTED BY ANYTHING. A counter
@@ -141,6 +185,8 @@ const S = {
   stats: {
     spawned: 0, joins: 0, standDowns: 0,
     contact: 0, busts: 0, closest: Infinity, minJoinGap: Infinity,
+    /** Stars shed by getting away, and complete escapes (heat all the way to 0). */
+    shed: 0, escapes: 0, joinsHeldOff: 0,
   },
   offence: null,           // the heat sources — see lib/offences below
 };
@@ -441,11 +487,26 @@ function escalate(dt) {
 
   if (want === 0) {
     for (const r of active) standDown(r);
+    resetEscape();
     return;
   }
 
   S.sinceJoin += dt;
-  if (active.length < want && S.sinceJoin >= JOIN_INTERVAL) {
+  /* NOBODY GETS REINFORCEMENTS FOR A CAR THEY HAVE LOST.
+   *
+   * This is the gate that makes the escape reachable at all, and without it the
+   * mechanic is dead at exactly the wanted levels where it matters. Dispatch
+   * calls units in from SPAWN_MIN 60 m to SPAWN_MAX 190 m — a band that
+   * STRADDLES EVADE_DIST — and at two stars or more it keeps calling every
+   * JOIN_INTERVAL until the roster is full. So a player who has broken 90 m
+   * clear of the one car on them would have a fresh one materialise at 60 m,
+   * inside the evade radius, and the timer would go back to zero every 3.5 s
+   * for ever. Same shape as the arrest that was unreachable rather than rare.
+   *
+   * While the evade window is open the call is HELD, not cancelled: get seen
+   * again and the very next frame is eligible to dispatch. */
+  if (S.evade > 0 && active.length < want) S.stats.joinsHeldOff++;
+  else if (active.length < want && S.sinceJoin >= JOIN_INTERVAL) {
     const t = targetState();
     if (t) {
       const p = spawnPointFor(t);
@@ -661,20 +722,52 @@ function arrest(gap) {
   S.bustFor = 0;
   S.bustCool = BUST_COOL;
   S.wanted = 0;
-  const out = m && m.busted ? m.busted() : null;
+  /* THE CHARGE IS TWENTY SECONDS AND THE BANNER HAS TO SAY THE TRUE NUMBER.
+     `busted()` returns the penalty BANK, not what this arrest cost — a second
+     bust in a run returns 40 — and `penalise()` correctly refuses to charge a
+     COMPLETE run at all. So the seconds are asked for explicitly and the amount
+     actually charged is the difference, which is what the HUD is shown. */
+  const bank0 = m && Number.isFinite(m.penalty) ? m.penalty : 0;
+  const out = m && m.busted ? m.busted(BUST_SECONDS) : null;
+  const charged = m && Number.isFinite(m.penalty) ? m.penalty - bank0 : 0;
   // If 80-mission is not in this build, the wanted level still has to be served
   // — otherwise the same units re-arrest the same player every frame.
   if (!out && S.heat && S.heat.clear) S.heat.clear('busted');
+  /* WHERE THEY PUT YOU BACK, MEASURED BEFORE ANYBODY MOVES. The respawn walks
+     BACK down the lane you were on — which is the direction the unit that just
+     caught you came from — and 80-mission's own `occupied()` test rejects a
+     spot within 5 m of any car. That is the check that keeps a respawn off a
+     cop's bonnet, and it is worth nothing unless somebody reads it: this
+     records the nearest police car to the spot on the frame of the arrest,
+     while the fleet is still standing exactly where it made it. */
+  const where = out && out.respawnedAt;
+  let copGap = Infinity;
+  if (where) {
+    for (const r of S.fleet) {
+      const d = Math.hypot(r.v.x - where.x, r.v.z - where.z);
+      if (d < copGap) copGap = d;
+    }
+  }
   for (const r of S.fleet) standDown(r, 'suspect in custody');
+  resetEscape();
   S.lastBust = {
     at: S.ctx ? +S.ctx.time.elapsed.toFixed(2) : 0,
     gap: +gap.toFixed(2),
     penalty: out ? out.penalty : null,
+    charged: out ? +charged.toFixed(2) : null,
     carrying: out ? out.carrying : null,
+    respawnedAt: where || null,
+    copGap: Number.isFinite(copGap) ? +copGap.toFixed(2) : null,
+  };
+  S.flash = {
+    kind: 'busted', at: S.lastBust.at, stars: 0,
+    penalty: charged, carrying: out ? !!out.carrying : null,
   };
   console.log(`${TAG} BUSTED at ${gap.toFixed(1)} m`
-    + (out ? ` — +${(out.penalty || 0).toFixed(0)} s, respawned`
-      + `${out.carrying ? ' still carrying the package' : ''}` : ' — no mission to charge'));
+    + (out ? ` — +${charged.toFixed(0)} s (bank ${(out.penalty || 0).toFixed(0)} s), respawned`
+      + `${out.carrying ? ' still carrying the package' : ''}`
+      + `${Number.isFinite(copGap) ? `, nearest unit ${copGap.toFixed(1)} m` : ''}`
+      : ' — no mission to charge'));
 }
 
 function tickArrest(dt, t) {
@@ -695,6 +788,109 @@ function tickArrest(dt, t) {
   }
   S.bustFor += dt;
   if (S.bustFor >= BUST_HOLD) arrest(gap);
+}
+
+/* ================================================================== escape
+ *
+ * WHAT HAPPENS WHEN YOU ACTUALLY GET AWAY.
+ *
+ * The consequence needs an opposite or the pursuit is a tax: something that
+ * happens to you, that you serve, that ends when the clock says so. Losing them
+ * is the skill the chase is asking for, so it has to be a thing the player DOES
+ * and it has to pay out visibly. See the EVADE_* block for the three numbers.
+ *
+ * HOW THE LEVEL COMES DOWN, WHICH IS THE ONE AWKWARD PART. `heat` is published
+ * by 70-gameplay with `level` as a GETTER — there is no setter, `raise()` clamps
+ * its amount to zero at the bottom and `clear()` is all-or-nothing. The only
+ * handle that moves the level down by a chosen amount is `decay(dt)`, whose own
+ * docstring says it is "exposed so a test can hurry it", so hurrying it is what
+ * this does: it spends decay seconds until the level is under the star below.
+ *
+ * The side effect is that `heat.clock` — the timestamp base for the reasons log
+ * — runs ahead of `time.elapsed` by the seconds spent. Nothing reads that clock
+ * for behaviour (grepped: it stamps `reasons[].at` and nothing else), which is
+ * why this is a documented cost rather than a bug. The loop is bounded anyway.
+ *
+ * WHY IT DOES NOT DROP TO A WHOLE STAR. Landing exactly on 1.000 puts the level
+ * one frame of ordinary decay below the boundary, so a two-star escape would
+ * read as zero stars a second later and the pursuit would evaporate instead of
+ * halving. It lands just under the top of the star below, with a full star's
+ * worth of ordinary cooling still in front of it.
+ */
+function resetEscape() {
+  S.acquired = false;
+  S.evade = 0;
+}
+
+/** Drop the wanted level by one whole star, or clear it if that reaches zero. */
+function shedStar(gap) {
+  const H = S.heat;
+  if (!H) return;
+  const from = H.level;
+  const below = Math.floor(from) - 1;
+  S.evade = 0;
+  S.stats.shed++;
+  if (below < 0 || !H.decay) {
+    // Nothing left to shed: they have lost you outright.
+    S.stats.escapes++;
+    S.lostAt = S.ctx ? +S.ctx.time.elapsed.toFixed(2) : 0;
+    S.wanted = 0;
+    if (H.clear) H.clear('shook them off');
+    /* STAND THEM DOWN HERE, not on the next frame's escalate(). update() is
+       gated on `heat > 0 || gameplay.active`, so a heat-0 frame with no live
+       input would never reach the dispatcher and would leave units flagged
+       pursuing with `ignoreSignals` still set. */
+    for (const r of S.fleet) standDown(r, 'lost the suspect');
+    resetEscape();
+    S.flash = { kind: 'lost', at: S.lostAt, stars: 0 };
+    console.log(`${TAG} LOST THEM — wanted level clear at ${gap.toFixed(0)} m`);
+    return;
+  }
+  const want = below + 0.9;
+  let spent = 0;
+  for (let i = 0; i < 400 && H.level > want + 1e-3; i++) { H.decay(2); spent += 2; }
+  /* AND THE DISPATCHER LETS GO OF ITS RATCHET. `wantedStars` deliberately holds
+     the dispatched level up until heat has fallen a WHOLE star, so that decay
+     noise around a boundary cannot call a unit home 40 m into its drive. An
+     escape is not noise — it is a discrete event with a player behind it — so
+     it sets the dispatched level outright. */
+  S.wanted = Math.floor(H.level);
+  S.flash = { kind: 'shed', at: S.ctx ? +S.ctx.time.elapsed.toFixed(2) : 0, stars: S.wanted };
+  console.log(`${TAG} you are losing them — WANTED ${S.wanted} `
+    + `(${from.toFixed(2)} -> ${H.level.toFixed(2)}, ${spent} s of cooling spent) at ${gap.toFixed(0)} m`);
+}
+
+/**
+ * The evade window. Returns the gap the HUD reads.
+ *
+ * The gap is over PURSUING units only: a cruiser that has already stood down is
+ * an ordinary car with police paint on it, and passing one at 20 m is not being
+ * caught again.
+ */
+function tickEscape(dt, t) {
+  const H = S.heat;
+  if (!H || !(H.level > 0) || !t) { S.evade = 0; S.gapNow = Infinity; return Infinity; }
+  let gap = Infinity;
+  let on = 0;
+  for (const r of S.fleet) {
+    if (!r.pursuing) continue;
+    on++;
+    const d = Math.hypot(r.v.x - t.x, r.v.z - t.z);
+    if (d < gap) gap = d;
+  }
+  S.gapNow = gap;
+  // You cannot lose somebody who has not found you. See ACQUIRE_DIST.
+  if (!on) { S.evade = 0; return gap; }
+  if (gap <= ACQUIRE_DIST) S.acquired = true;
+  if (!S.acquired) { S.evade = 0; return gap; }
+  if (gap <= (S.evade > 0 ? EVADE_REGAIN : EVADE_DIST)) {
+    if (S.evade > 0) console.log(`${TAG} they have you again at ${gap.toFixed(0)} m`);
+    S.evade = 0;
+    return gap;
+  }
+  S.evade += dt;
+  if (S.evade >= EVADE_HOLD) shedStar(gap);
+  return gap;
 }
 
 /* =================================================================== frame */
@@ -763,8 +959,28 @@ export function install(ctx) {
     get wanted() { return S.wanted; },
     /** Seconds of continuous contact so far, out of the BUST_HOLD it takes. */
     get closing() { return { held: +S.bustFor.toFixed(2), needs: BUST_HOLD, cool: +S.bustCool.toFixed(2) }; },
-    /** The last arrest: { at, gap, penalty, carrying } — or null. */
+    /** The last arrest: { at, gap, penalty, charged, carrying, respawnedAt,
+     *  copGap } — or null. `copGap` is how close the nearest unit was to the
+     *  spot they put you back on, measured on the frame of the arrest. */
     get lastBust() { return S.lastBust; },
+    /**
+     * THE WAY OUT, where a probe can see it.
+     *
+     *   losing    are you currently clear of every unit
+     *   held      seconds of that, out of `needs`
+     *   acquired  has anybody been within `acquire` m of you this pursuit —
+     *             until they have, there is nothing to escape from
+     *   shed      stars dropped by getting away, this session
+     *   escapes   times the level went all the way to zero that way
+     */
+    get escape() {
+      return {
+        losing: S.evade > 0, held: +S.evade.toFixed(2), needs: EVADE_HOLD,
+        acquired: S.acquired, at: EVADE_DIST, regain: EVADE_REGAIN,
+        acquire: ACQUIRE_DIST, shed: S.stats.shed, escapes: S.stats.escapes,
+        lostAt: S.lostAt,
+      };
+    },
     get stats() { return { ...S.stats, ...(S.pursuit ? S.pursuit.stats : {}) }; },
     /** The offence counters, including the speeding window that never fired. */
     get offences() {
@@ -773,6 +989,13 @@ export function install(ctx) {
         peds: O.peds, rams: O.rams, speeds: O.speeds,
         speedingFor: +O.fast.toFixed(2), longestSpeedingWindow: +O.fastPeak.toFixed(2),
         threshold: SPEED_OVER, needs: SPEED_FOR, armed: O.speedingArmed,
+      } : null;
+    },
+    /** What the police HUD is saying, for a probe that cannot read pixels. */
+    get hud() {
+      return S.hud ? {
+        strip: S.hud.stripShown, banner: S.hud.bannerShown,
+        stripText: S.hud.stripText, bannerText: S.hud.bannerText,
       } : null;
     },
     /** Put a unit on the road at (x, z) and send it after the player. */
@@ -792,6 +1015,14 @@ export function install(ctx) {
       return best;
     },
   });
+
+  /* Laid out and layerised now, at zero opacity, so that the frame an arrest
+     happens on is an opacity write and not a compositor relayout over the
+     canvas. A transparent element contributes no pixels: the screenshot
+     contract is unchanged. */
+  try { S.hud = makePoliceHud(ctx.container); } catch (e) {
+    console.warn(`${TAG} no HUD in this environment — ${e && e.message}`);
+  }
 
   S.installed = true;
   console.log(`${TAG} installed — night=${S.night}, lights=${S.lightsOn}`);
@@ -838,6 +1069,22 @@ export function update(ctx, dt) {
   // a piece of gameplay, and a screenshot has to be able to see it.
   tickLightbars(ctx.time.elapsed);
 
+  /* AND THE HUD IS DRAWN OUTSIDE THE GATE TOO, for a reason that is not
+     cosmetic. An arrest CLEARS the heat, so the frame after a bust is a frame
+     with no heat on it — and in a session driven by a probe rather than by a
+     keyboard, `gameplay.active` is false as well. Drawing the banner from
+     inside the gate would put it up and then never take it down again. It costs
+     a handful of comparisons in a screenshot run and writes nothing, because
+     nothing has flashed and nobody is losing anybody. */
+  if (S.hud) {
+    S.hud.set({
+      losing: S.evade > 0, held: S.evade, needs: EVADE_HOLD,
+      gap: S.gapNow, flash: S.flash, elapsed: ctx.time.elapsed,
+    });
+    if (S.flash && ctx.time.elapsed - S.flash.at
+      > (FLASH_SECONDS[S.flash.kind] || 2) + 0.5) S.flash = null;
+  }
+
   /* THE GATE THAT WAS THE BUG. `gameplay.active` alone means the police cannot
      react to a wanted level raised by anything other than a keypress that this
      module happened to be watching for — and heat is a published service any
@@ -852,10 +1099,17 @@ export function update(ctx, dt) {
 
   // The offence rules watch a live player, so they stay on the input gate.
   if (g && g.active) tickOffences(d);
+
+  const target = targetState();
+  /* THE WAY OUT, stepped BEFORE the dispatcher, so the hold on reinforcements
+     is decided by this frame's gap and not by last frame's. It runs whether or
+     not a pursuit object exists — losing them is a fact about distance, not
+     about the planner. */
+  const evadeGap = tickEscape(d, target);
   escalate(d);
 
   if (S.pursuit) {
-    const t = targetState();
+    const t = target;
     if (t) {
       for (const r of S.fleet) {
         if (!r.pursuing) continue;
