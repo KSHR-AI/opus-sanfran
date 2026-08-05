@@ -546,8 +546,11 @@ async function main() {
     if (!await boost()) { rec('BOOST DID NOT RAISE HEAT'); }
     await shot('boosted');
     const t1 = Date.now();
-    // Phase A: 25 s of watching them come, while continuing the delivery.
-    await drive(async (s) => (Date.now() - t1 > 25000 ? 'watched' : null), { hot: true }, 30000);
+    /* Phase A: watch them come. Short for the bust — heat from a single boost
+       is 1.0 and decays at 0.037/s, so a player who wants to be caught has
+       about twenty-seven seconds of wanted level to be caught IN. */
+    const watchFor = SCENARIO === 'bust' ? 6000 : 25000;
+    await drive(async (s) => (Date.now() - t1 > watchFor ? 'watched' : null), { hot: true }, watchFor + 5000);
     const approach = await dumpRec();
     out.phases.approach = summarise(approach);
     rec('approach', out.phases.approach.head);
