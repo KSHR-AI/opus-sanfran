@@ -917,11 +917,33 @@ export function createTraffic(graph, opts = {}) {
       if (gap < GAP_MIN) hardStop = 0;
     }
 
-    // (c) the corner I am about to take
+    /* (c) the corner I am about to take.
+     *
+     * A PURSUER BRAKES LATE FOR A CORNER; IT DOES NOT TAKE THE CORNER FASTER.
+     * These are two different numbers and only the first one is ours to move.
+     * `enterSpeedFor` is the speed the ARC allows at its entry face, and its
+     * curvature term is deliberately unscaled (see capsFor) — a police car is
+     * bound by the same physics through the turn, which is why cornering is how
+     * you shake one off, and none of that changes here. What changes is how far
+     * back it starts giving that speed up. At the comfortable rate a unit
+     * entitled to 36 m/s is off the throttle 85 m before a turn it will take at
+     * 5, and this district's junctions are 76 m apart, so it approached every
+     * corner from the previous corner and its entitlement described a speed it
+     * was never once on a piece of road long enough to reach. Measured over a
+     * driven chase, this was the largest single bucket of the nearest unit's
+     * time: 22 of 60 samples braking for a corner, against 10 actually in one.
+     *
+     * DECEL_HARD is not new capability. It is the rate the integrator already
+     * lets EVERY agent brake at, the rate the cone brake and the stop line
+     * assume, and it is unscaled — a pursuer brakes like a car that means it,
+     * not like a car with a bigger engine. */
     if (a.phase === 'edge' && a.next) {
       const arc = cornerArc(a.next);
       const d = arc.sIn - a.s;
-      if (d < 60) target = Math.min(target, approach(d, arc.enterSpeedFor(a.limitScale), DECEL));
+      if (d < 60) {
+        target = Math.min(target, approach(d, arc.enterSpeedFor(a.limitScale),
+          a.pursuit ? DECEL_HARD : DECEL));
+      }
     }
 
     /* ---- integrate ------------------------------------------------------ */

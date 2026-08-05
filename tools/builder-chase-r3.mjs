@@ -682,6 +682,9 @@ const DIAG = () => {
       lat: +(a.passLat || 0).toFixed(2),
       toEnd: a.edge && a.s != null ? +(a.edge.length - a.s).toFixed(1) : null,
       rt: a.route ? a.route.length : null,
+      nk: a.next ? (a.next.laneChange ? 'lc' : a.next.kind) : null,
+      toStop: a.stopS != null && a.s != null ? +(a.stopS - a.s).toFixed(1) : null,
+      acc: +(a.accelScale || 1).toFixed(1),
     });
   }
   out.sort((p, q) => p.d - q.d);
@@ -738,6 +741,24 @@ async function scDiag(H) {
   roll.blockedByHero = +(bl.filter((u) => u.blkHero).length / n).toFixed(3);
   roll.blockedByCop = +(bl.filter((u) => u.blkCop).length / n).toFixed(3);
   roll.stalledAndBlocked = +(all.filter((u) => u.sp < 1 && u.blocked != null && u.blocked < 25).length / n).toFixed(3);
+  // ...and the same question asked of the NEAREST unit only, which is the one
+  // whose speed decides whether a gap closes. A mean over four units is mostly
+  // a statement about the two that are 200 m away.
+  const near = rows.map((r) => r.units.filter((u) => u.cruise > 20)[0]).filter(Boolean);
+  const m = near.length || 1;
+  const why = (u) => (u.ph === 'corner' ? 'corner'
+    : u.hold ? 'hold:' + u.hold
+    : (u.blocked != null && u.blocked < 25) ? 'cone'
+    : (u.nk && u.nk !== 'straight' && u.nk !== 'lc' && u.toStop != null && u.toStop < 60) ? 'cornerApproach'
+    : u.sp > u.cruise * 0.85 ? 'atCruise' : 'accel');
+  roll.near = {
+    samples: near.length,
+    meanSpeed: +(near.reduce((a, u) => a + u.sp, 0) / m).toFixed(2),
+    meanDist: +(near.reduce((a, u) => a + u.d, 0) / m).toFixed(1),
+    fracAtCruise: +(near.filter((u) => u.sp > u.cruise * 0.85).length / m).toFixed(3),
+    why: near.reduce((acc, u) => { const k = why(u); acc[k] = (acc[k] || 0) + 1; return acc; }, {}),
+    slowWhy: near.filter((u) => u.sp < 15).reduce((acc, u) => { const k = why(u); acc[k] = (acc[k] || 0) + 1; return acc; }, {}),
+  };
   say(`DIAG roll-up: ${JSON.stringify(roll)}`);
   say(`STATS delta: ${JSON.stringify(diffStats(stats0, stats1))}`);
   return { roll, rows, statsDelta: diffStats(stats0, stats1) };
