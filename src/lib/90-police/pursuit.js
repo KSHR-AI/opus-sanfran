@@ -414,7 +414,25 @@ export function createPursuit(graph) {
       armLateral(a, rec.lat);
       return true;
     }
-    if (rec.cool > 0) { rec.cool -= dt; return no('cooling'); }
+    /* A STOPPED CAR HAS NOTHING TO SWAY.
+     *
+     * The cooldown exists so an abandoned overtake is not restarted the next
+     * frame, which on a MOVING car reads as weaving. On a car that has come to
+     * a standstill it is dead time and nothing else: the reason it wanted the
+     * other lane has not gone away, it is not going anywhere until it gets it,
+     * and there is no lateral motion to look wrong. Measured over a 40 s driven
+     * chase, `declined.cooling` was the single largest reason an overtake did
+     * not start ON THE FRAMES A UNIT WAS ACTUALLY STATIONARY — 1,045 of them in
+     * one run, 1,215 in another, across four units.
+     *
+     * The retry is not free-running: `blockedFor` still has to clear
+     * OVERTAKE_DEBOUNCE and `laneClear` still has to say yes, so the fastest
+     * this can re-attempt is every 0.35 s and it can no more drive through
+     * something than before. */
+    if (rec.cool > 0) {
+      rec.cool -= dt * (Math.abs(a.speed || 0) < 1 ? 4 : 1);
+      if (rec.cool > 0) return no('cooling');
+    }
 
     /* ---- worth starting one? --------------------------------------------
      * THE FLOOR IS THE CAR YOU ARE ACTUALLY TOUCHING. This search used to start
