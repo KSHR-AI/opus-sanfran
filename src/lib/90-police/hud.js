@@ -47,28 +47,60 @@ export function makePoliceHud(container) {
      stars two rows lower, this pulses the row that is already there — garnish,
      applied only if that HUD is in the build, and nothing depends on it. */
   const style = document.createElement('style');
-  style.textContent = '@keyframes police-losing{0%,100%{opacity:1}52%{opacity:.22}}';
+  /* Not all the way to nothing: at 0.22 the unlit slots vanished with the lit
+     ones and the stripe stopped being countable mid-flash — the flash has to
+     say "this is coming down", not "this is gone". */
+  style.textContent = '@keyframes police-losing{0%,100%{opacity:1}52%{opacity:.4}}';
   host.appendChild(style);
 
   /* ------------------------------------------------------------- the strip */
   const strip = document.createElement('div');
   strip.id = 'police-hud';
   strip.style.cssText = [
-    'position:fixed', 'left:50%', 'top:128px', 'z-index:11',
+    'position:fixed', 'left:50%', 'top:150px', 'z-index:11',
     'opacity:0', 'will-change:opacity', 'transform:translate3d(-50%,0,0)',
     'transition:opacity 160ms linear', 'pointer-events:none',
     'text-align:center', 'white-space:nowrap',
-    `font:11px/1.4 ${MONO}`, 'letter-spacing:.14em',
+    `font:12px/1.4 ${MONO}`, 'letter-spacing:.16em',
     'color:#ffd36a', 'text-shadow:0 1px 4px rgba(0,0,0,.9)',
+    'padding:7px 34px 8px',
+    // Same scrim as the mission panel, and 50% radii for the same reason: a
+    // wider ellipse is guillotined at the element edge and draws a visible box.
+    'background:radial-gradient(ellipse 50% 50% at 50% 50%,'
+      + 'rgba(4,8,14,.72) 0%,rgba(4,8,14,.44) 48%,rgba(4,8,14,0) 100%)',
   ].join(';');
   strip.innerHTML = `
     <div id="ph-text"></div>
-    <div id="ph-track" style="margin:4px auto 0;width:132px;height:3px;
-         background:rgba(255,211,106,.22);border-radius:2px;overflow:hidden">
+    <div id="ph-track" style="margin:5px auto 0;width:168px;height:4px;
+         background:rgba(255,255,255,.22);border-radius:2px;overflow:hidden">
       <i id="ph-bar" style="display:block;width:100%;height:100%;
          background:currentColor;transform:scaleX(0);transform-origin:0 50%;
          will-change:transform"></i></div>`;
   host.appendChild(strip);
+
+  /* UNDER THE MISSION PANEL, MEASURED AT THE MOMENT IT IS SHOWN.
+   *
+   * Two versions of this were wrong and the second is the instructive one. A
+   * literal 128 px printed the strip straight through 80-mission's WANTED row
+   * — photographed, unreadable, hiding the one readout the escape is about.
+   * Measuring the panel ONCE at install was worse: at boot its objective row is
+   * `display:none` and the panel is 40 px shorter than it is during a run, so
+   * the strip landed on the BEST line instead. The height is only knowable when
+   * there is something to sit under.
+   *
+   * So it is measured on the transition from hidden to shown — a handful of
+   * layout reads per pursuit, not one per frame, which is the thing that must
+   * not happen over a full-screen canvas — and floored at 150 px so a build
+   * with no mission HUD still puts it somewhere sane. */
+  let top = 0;
+  const place = () => {
+    const anchor = document.querySelector('#mission-hud');
+    const box = anchor && anchor.getBoundingClientRect();
+    const want = Math.max(150, box ? Math.round(box.bottom + 8) : 0);
+    if (want !== top) { top = want; strip.style.top = `${want}px`; }
+  };
+  place();
+  window.addEventListener('resize', place);
   const stripText = strip.querySelector('#ph-text');
   const stripTrack = strip.querySelector('#ph-track');
   const stripBar = strip.querySelector('#ph-bar');
@@ -121,7 +153,11 @@ export function makePoliceHud(container) {
     const q = Math.round(f * 100) / 100;
     if (q !== last.fill) { stripBar.style.transform = `scaleX(${q})`; last.fill = q; }
     stripTrack.style.visibility = fill < 0 ? 'hidden' : 'visible';
-    if (last.stripOn !== true) { strip.style.opacity = '0.96'; last.stripOn = true; }
+    if (last.stripOn !== true) {
+      place();                                   // see the note on `place`
+      strip.style.opacity = '0.96';
+      last.stripOn = true;
+    }
   }
 
   function hideStrip() {
