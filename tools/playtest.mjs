@@ -3158,10 +3158,28 @@ async function policeSuite(page, check) {
           + `${settled.stats.standoff} standoff frame(s), ${settled.stats.contact} inside 6 m`)
       : 'no pursuing unit on a straight to stage against');
 
+  /* LET THE LAST PURSUIT GET CLEAR FIRST, THEN POLL.
+     Dispatch deliberately refuses to recruit anything inside SPAWN_MIN (60 m)
+     — "no unit is better than a teleported one" — so a three-star call raised
+     the instant a pursuit ended has nobody it is WILLING to send: every
+     cruiser in the fleet is parked on the player, and with the fleet at its
+     cap of five no new one can be built either. Measured: 0 chasing eleven
+     seconds after the call, twice. That is a real limit of rapid
+     re-escalation and it is the dispatch policy working, not failing, so this
+     gives the units the seconds the policy assumes and then waits for the
+     answer instead of guessing how long it takes. */
+  await page.evaluate(SET_HEAT, 0);
+  await page.waitForTimeout(1000);
   await page.evaluate(PARK_ON_LANE);
+  await page.waitForTimeout(6000);
   await page.evaluate(SET_HEAT, 3);
-  await page.waitForTimeout(11000);
-  const three = await page.evaluate(POLICE_API);
+  let three = await page.evaluate(POLICE_API);
+  for (let i = 0; i < 22; i++) {
+    await page.waitForTimeout(1000);
+    three = await page.evaluate(POLICE_API);
+    const r = three.units.filter((u) => u.pursuing).map((u) => u.role);
+    if (three.chasing >= 2 && r.includes('trail') && r.includes('cut')) break;
+  }
   const roles = three.units.filter((u) => u.pursuing).map((u) => u.role);
   check('three stars bring more units, and they do not all trail',
     three.chasing >= 2 && roles.includes('trail') && roles.includes('cut'),
@@ -3217,6 +3235,30 @@ async function policeSuite(page, check) {
   }
   check('the police suite can get back into a car to commit an offence',
     seat.mode === 'car', `mode=${seat.mode}`);
+  /* A CLEAN RUN DRAWS NOTHING, AND THIS IS WHERE THAT IS CHECKED.
+     Read BEFORE the deliberate ram below, so it covers every metre driven so
+     far this session — the whole delivery run, the wall runs, the boosts — and
+     none of it on purpose. The player has to be able to choose to be careful,
+     and a rule that fires on ordinary driving takes the choice away: the first
+     pedestrian rule booked the player 0.36 s into a run for driving PAST
+     somebody standing at the kerb, and the first ram rule counted 70 offences
+     over 400 s of overtaking. Both of those pass this and neither would have.
+
+     THE TWO RULES THIS CAN HONESTLY ASSERT ARE ZERO ARE THE TWO THAT WATCH
+     THINGS THE SUITE NEVER DOES ON PURPOSE. It never aims at a pedestrian, and
+     it never holds 23.2 m/s for fifteen seconds — but it DOES drive into
+     things, deliberately and repeatedly: two flat-out runs at the district
+     walls through live traffic, a run at a facade, and a boost of a car doing
+     12 m/s. Rams are counted and reported rather than asserted at zero,
+     because a couple of them across all that is the rule working. */
+  const clean0 = (await page.evaluate(POLICE_API)).offences;
+  check('a session of ordinary driving books no pedestrian and no speeding',
+    clean0.peds === 0 && clean0.speeds === 0,
+    `over the whole run so far: ${clean0.peds} pedestrian(s) and `
+    + `${clean0.speeds} speeding offence(s), against ${clean0.rams} ram(s) from the `
+    + `wall runs and the boost — longest spell above ${clean0.threshold} m/s was `
+    + `${clean0.longestSpeedingWindow} s of the ${clean0.needs} s the rule wants`);
+
   const targets = seat.mode === 'car' ? await page.evaluate(PICK_TARGETS) : { parked: null, peds: [] };
   if (targets.parked) {
     await page.evaluate(SET_HEAT, 0);
