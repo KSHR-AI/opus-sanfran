@@ -2826,8 +2826,16 @@ const POLICE_FLAGS = () => {
   const on = [], off = [];
   for (const d of V.drivers) {
     if (!d.v.police) continue;
+    /* `limitScale` IS NOT THE UNIT'S PURSUIT SCALE ANY MORE. 90-police's
+       closeIn() rewrites it every frame of the last twenty metres to hold the
+       car at the standoff, so on an arrived unit it reads near zero — which is
+       the pursuit working, not a unit driving at the posted limit. The scale
+       the unit pursues at is published beside it as `pursuitScale`. */
     (d.ignoreSignals ? on : off).push({
-      speed: +d.speed.toFixed(2), limit: +(d.limitScale || 1).toFixed(2),
+      speed: +d.speed.toFixed(2),
+      limit: +((d.pursuitScale || d.limitScale) || 1).toFixed(2),
+      live: +(d.limitScale || 1).toFixed(2),
+      standoff: d.pursuitScale ? +(d.limitScale || 0).toFixed(2) < d.pursuitScale : false,
       why: d.holdWhy || null,
     });
   }

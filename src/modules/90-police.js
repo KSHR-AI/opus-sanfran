@@ -26,6 +26,17 @@
  *   player. A police force that ran those over would deadlock the city inside a
  *   minute, which is a worse bug than a slow pursuit.
  *
+ * AND THE UNIT HAS TO STOP WHEN IT GETS THERE
+ *   The gate below is what made heat dispatch anybody at all. It was not the
+ *   whole of "the police actually chase you", because a unit that reached the
+ *   player drove straight through and took a lap of the block: traced against a
+ *   parked target, gap 13.8 m -> 1.7 m -> 15.5 m in two seconds at 15 m/s, and
+ *   `police.stats.contact` 0 for the session. The bust needs 1.2 continuous
+ *   seconds inside 5.6 m and a car at cruise is inside that ball for 0.75 s, so
+ *   the arrest was not rare, it was unreachable. `closeIn` in lib/pursuit.js is
+ *   the terminal state — the last twenty metres are driven to the PLAYER'S pace
+ *   rather than the lane's — and it is why `stats.standoff` and `busts` exist.
+ *
  * DORMANCY, AND THE BUG IT CAUSED
  *   Same contract as every other module here — but the gate used to be
  *   `gameplay.active` ALONE, and that is what made two stars of heat dispatch
@@ -331,6 +342,14 @@ function joinPursuit(rec) {
   if (rec.joinGap < S.stats.minJoinGap) S.stats.minJoinGap = rec.joinGap;
   // THE FINDING. Everything else about a pursuit is a rounding error next to it.
   a.ignoreSignals = true;
+  /* THE SCALE THIS UNIT PURSUES AT, which from here on is NOT the same thing as
+     `a.limitScale`. closeIn() rewrites limitScale every frame of the last
+     twenty metres to hold the unit at the standoff, so the live value is a
+     speed command, not a statement about what kind of driver this is. Both are
+     kept: `chaseScale` is what the pursuit is entitled to, `pursuitScale` is the
+     same number where a probe reading the DRIVER can see it. */
+  rec.chaseScale = PURSUIT_LIMIT_SCALE;
+  a.pursuitScale = PURSUIT_LIMIT_SCALE;
   a.limitScale = PURSUIT_LIMIT_SCALE;
   a.route = null;
   rec.committedNext = null;
@@ -345,6 +364,7 @@ function standDown(rec, why = 'heat cleared') {
   if (a) {
     a.ignoreSignals = false;
     a.limitScale = PATROL_LIMIT_SCALE;
+    a.pursuitScale = null;
     a.route = null;
     // A unit that stands down mid-overtake would ride the wrong side of the
     // road for the rest of the session; traffic.js eases the offset back.
@@ -358,6 +378,7 @@ function standDown(rec, why = 'heat cleared') {
     a.held = 0;
   }
   rec.lat = 0; rec.passing = null; rec.passFor = 0; rec.cool = 0;
+  rec.standoff = false; rec.chaseScale = 0;
   if (!rec.pursuing) return;
   rec.pursuing = false;
   rec.role = 'patrol';
@@ -721,6 +742,8 @@ export function install(ctx) {
         unit: 1400 + r.unit, pursuing: r.pursuing, role: r.role,
         x: +r.v.x.toFixed(2), z: +r.v.z.toFixed(2), speed: +(r.v.speed || 0).toFixed(2),
         hasDriver: !!driverOf(r),
+        /** True while the unit is holding station on the target — see closeIn. */
+        standoff: !!r.standoff,
       }));
     },
     /** How many are actually on the player right now. */
@@ -831,8 +854,20 @@ export function update(ctx, dt) {
         // a unit any more.
         if (!a) { standDown(r, 'lost its driver'); continue; }
         S.pursuit.plan(r, a, t, d);
-        // ...get it out from behind whatever it is queuing behind...
-        S.pursuit.overtake(r, a, d, S.vehicles.all, S.onRoad);
+        /* ...drive the last twenty metres to the PLAYER'S pace rather than the
+           lane's, so a unit that catches somebody stops on them instead of
+           sailing through at cruise and taking a lap of the block. This is what
+           makes an arrest reachable at all — see closeIn() in lib/pursuit.js. */
+        const arrived = S.pursuit.closeIn(r, a, t,
+          Math.hypot(r.v.x - t.x, r.v.z - t.z));
+        // ...get it out from behind whatever it is queuing behind — but not
+        // round the person it has just cornered.
+        if (!arrived) S.pursuit.overtake(r, a, d, S.vehicles.all, S.onRoad);
+        else if (r.passing) {
+          // An overtake in flight when the unit arrives has to be put away, or
+          // the car sits at the standoff 2.55 m off its own lane for ever.
+          r.passing = null; r.passFor = 0; r.lat = 0; a.passLat = 0;
+        }
         // ...and stop it queueing for its turn at the junction. See above.
         clearToProceed(a);
       }

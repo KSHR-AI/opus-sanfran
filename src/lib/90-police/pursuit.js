@@ -124,6 +124,63 @@ function armLateral(a, want) {
   return true;
 }
 
+/* --------------------------------------------------- arriving on the target
+ *
+ * THE UNIT THAT CAUGHT THE PLAYER AND KEPT DRIVING.
+ *
+ * Everything above is about getting a car to where the player is. Nothing was
+ * about what it does when it gets there, and a lane-following AI with no
+ * terminal state does the only thing it knows: it carries on at cruise. Traced
+ * against a player parked mid-block on the x = 0 street, one second apart:
+ *
+ *     t=22  gap 13.8   speed 12.1   route 1
+ *     t=23  gap  1.7   speed 15.3   route 4      <- straight past, at 15 m/s
+ *     t=24  gap 15.5   speed 12.0   route 4
+ *     ...   gap 81.8 by t=34, having driven a lap of the block
+ *
+ * `route 1 -> route 4` is `loopRoute` firing: the moment the unit is ahead of
+ * the target on its own lane there is no forward plan, so `costTo` prices a lap
+ * of the block and takes it. That is the right recovery for an overshoot and
+ * the wrong thing to do at the end of a chase, and it is why the arrest was
+ * unreachable rather than merely rare — the bust needs BUST_HOLD (1.2 s) of
+ * continuous contact inside BUST_RADIUS (5.6 m), and a car at 15 m/s is inside
+ * a 5.6 m ball for 0.75 s. `police.stats.contact` was 0 for the whole session.
+ *
+ * WHAT THIS DOES. Inside CLOSE_IN metres the unit stops driving to the route's
+ * speed limit and drives to the TARGET'S pace instead, converging on a standoff
+ * a little inside the bust radius:
+ *
+ *     want = targetSpeed + CLOSE_GAIN * (gap - STANDOFF)
+ *
+ * which is self-limiting in exactly the way this needs. Against a player doing
+ * 15 m/s it asks for 22 m/s at a 10 m gap — i.e. it does not slow down at all,
+ * and the cap is still the pursuit's own scale. Against a player who has
+ * stopped it asks for 7 m/s at 10 m, 1 m/s at 5 m, and 0 at the standoff. So a
+ * unit only ever comes to rest on somebody who is already stationary, which is
+ * the same condition BUST_SPEED encodes, and a chase at speed is untouched.
+ *
+ * A UNIT MAY STOP NOSE-TO-NOSE IN THE OPPOSING LANE, and that is deliberate.
+ * The gap is Euclidean and takes no view on which lane the unit approached
+ * from, so a car coming the other way at a stopped player stops in front of
+ * them rather than sweeping past. That is what being cut off looks like, it
+ * ends the pursuit in an arrest a second later, and every unit stands down and
+ * gets its speed back the same frame.
+ *
+ * IT DOES NOT COME TO REST IN A JUNCTION. Past the stop line the car is
+ * committed and the box is the one place nothing may stop — that is the rule
+ * that keeps the district from seizing — so the ask is floored at CLEAR_BOX
+ * until it is out the far side. Mid-corner nothing is clamped at all: the arc's
+ * own speed governs there and `cruise` is not consulted.
+ */
+/** Gap at which a unit stops driving to the route and starts driving to you. */
+const CLOSE_IN = 24;
+/** ...and the gap it settles at. Inside BUST_RADIUS, so contact actually holds. */
+const STANDOFF = 4.2;
+/** How hard it converges on that, per second. */
+const CLOSE_GAIN = 1.2;
+/** Nothing stops in a box it has already entered. Metres per second. */
+const CLEAR_BOX = 4.0;
+
 /** Seconds a new first move must hold before the unit commits to it. */
 const HOLD = 0.15;
 /** Metres of the target's own edge that count as "already ahead of me". */
@@ -135,6 +192,11 @@ export function createPursuit(graph) {
   const stats = {
     plans: 0, commits: 0, loops: 0, sameEdgeAhead: 0, noRoute: 0, cutPlans: 0,
     overtakes: 0,
+    /* Frames a unit spent driving to the target's pace rather than the route's
+       speed limit, and frames it spent held at the standoff. `standoff` being
+       0 for a whole session is the signature of the bug closeIn() exists for:
+       units that reach the player and drive on past. */
+    closing: 0, standoff: 0,
     /* WHY AN OVERTAKE DID NOT START, counted only on the frames where the unit
        was stationary and therefore actually needed one. Without this the only
        observable is "the car is stopped and no rule is holding it", which is
@@ -225,6 +287,36 @@ export function createPursuit(graph) {
       stats.commits++;
     }
     return best;
+  }
+
+  /**
+   * Drive the last twenty metres of the chase. See the block comment above.
+   *
+   * @param rec  the unit record — owns `chaseScale` (the scale it pursues at,
+   *             which this must not overwrite) and `standoff`
+   * @param a    the traffic.js driver
+   * @param t    the target state
+   * @param gap  metres from the unit to the target
+   * @returns    true when the unit is being held back, i.e. it has arrived
+   */
+  function closeIn(rec, a, t, gap) {
+    const scale = rec.chaseScale || a.limitScale || 1;
+    /* Mid-corner `cruise` is not consulted — `arc.speedAt` governs — so there
+       is nothing to clamp and writing limitScale there would only be a value
+       the next edge inherits. */
+    if (!(gap < CLOSE_IN) || a.phase !== 'edge' || !a.edge) {
+      a.limitScale = scale;
+      rec.standoff = false;
+      return false;
+    }
+    let want = t.speed + CLOSE_GAIN * (gap - STANDOFF);
+    if (a.next && a.s > a.stopS - 1.0) want = Math.max(want, CLEAR_BOX);
+    const asked = Math.max(0, want) / (a.edge.speedLimit || 13);
+    a.limitScale = Math.min(scale, asked);
+    stats.closing++;
+    rec.standoff = asked < scale;
+    if (rec.standoff) stats.standoff++;
+    return rec.standoff;
   }
 
   /**
@@ -347,7 +439,7 @@ export function createPursuit(graph) {
     return true;
   }
 
-  return { plan, overtake, stats, graph };
+  return { plan, closeIn, overtake, stats, graph };
 }
 
 export default createPursuit;
