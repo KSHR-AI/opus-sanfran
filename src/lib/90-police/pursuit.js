@@ -386,11 +386,47 @@ export function createPursuit(graph) {
     /* Is the lane we are borrowing (or about to) clear? Nothing within
        OVERTAKE_CLEAR metres of the offset line, in either direction, and tarmac
        under the first few car lengths of it. */
+    /* HOW MUCH ROOM A STANDING CAR IN THE BORROWED LANE HAS TO LEAVE.
+     *
+     * OVERTAKE_NEAR is a margin for a car that is MOVING into the space it is
+     * about to take. A pursuer that has already come to a complete stop is not
+     * about to take any space at all — it is going to creep, at PASS_CRAWL's
+     * 2.2 m/s, behind traffic.js's own cone, which brakes for whatever is in
+     * the borrowed lane once the car is offset into it and hard-stops at
+     * GAP_MIN. Holding a stopped car to a 13 m window there is asking it to
+     * prove the manoeuvre is unnecessary before it may start.
+     *
+     * This was the last stall left. Traced one sample per 0.5 s: a unit sat at
+     * 0.0 m/s for three continuous seconds, 6.4 m off the bumper of a car that
+     * was itself stopped, with no hold rule on it at all and 6.2 m of its own
+     * road left — cycling debounce (149 stalled frames) -> notClear (69) ->
+     * cooling (85) and never once starting. Head-on is untouched: something
+     * coming the other way still has to be a long way off, and that is the test
+     * that stops this driving into anybody. */
+    const nearGap = stalled ? 6.5 : OVERTAKE_NEAR;
+    /* AND HOW FAR OFF SOMETHING COMING THE OTHER WAY HAS TO BE.
+     *
+     * 42 m is sized for pulling out at speed, where the closing rate with
+     * oncoming traffic is 40-50 m/s and the manoeuvre is committed for several
+     * seconds. A unit crawling out from behind a stopped queue is a different
+     * manoeuvre with different arithmetic: it is doing 2-6 m/s, it is offset
+     * inside one car length, and it can be back on its own side in under a
+     * second — traffic.js unwinds `passLat` per metre travelled and this
+     * function drops the manoeuvre the frame the lane stops being clear.
+     *
+     * Holding the crawl to the speed manoeuvre's window is what made
+     * `declined.notClear` the single largest refusal once the stop-line holds
+     * were dealt with: 293 stalled frames in one 30 s chase, on a two-way grid
+     * where the borrowed lane is almost never clear of oncoming for 42 m. The
+     * closing arithmetic at 4 m/s against an 11 m/s oncoming car gives 1.2 s of
+     * warning at 18 m, and the forward cone — which is what actually stops this
+     * hitting anything — reaches 30 m. */
+    const oncomingClear = Math.abs(a.speed || 0) < 6 ? 18 : OVERTAKE_CLEAR;
     const laneClear = (lat, ignore) => {
       for (const o of world) {
         if (o === a.v || o === ignore || !o.spec) continue;
         const r = rel(o);
-        if (r.fwd < -5 || r.fwd > OVERTAKE_CLEAR) continue;
+        if (r.fwd < -5 || r.fwd > oncomingClear) continue;
         if (Math.abs(r.lat - lat) > 2.3) continue;
         /* A CAR COMING AT YOU AND A CAR SITTING THERE ARE NOT THE SAME HAZARD.
            The first version needed the borrowed lane clear for 42 m of anything
@@ -403,7 +439,7 @@ export function createPursuit(graph) {
         const headOn = osp > 1.5
           && (Math.sin(o.yaw) * sy + Math.cos(o.yaw) * cy) * Math.sign(o.speed || 1) < -0.5;
         if (headOn) return false;
-        if (r.fwd < OVERTAKE_NEAR) return false;
+        if (r.fwd < nearGap) return false;
       }
       if (onRoad) {
         for (const d of [0, 9, 18]) {
@@ -483,7 +519,12 @@ export function createPursuit(graph) {
       return no('movingOn');
     }
     rec.blockedFor = (rec.blockedFor || 0) + dt;
-    if (rec.blockedFor < OVERTAKE_DEBOUNCE) return no('debounce');
+    /* AND THE DEBOUNCE IS THERE SO A ROLLING CAR DOES NOT SWAY. A car at a
+       standstill has nothing to sway; the wait is dead time on exactly the
+       frames the manoeuvre is most needed, and it accounted for 149 of the
+       410 stalled frames in the trace above. Same reasoning as the cooldown
+       decaying four times as fast at a standstill, one rule along. */
+    if (rec.blockedFor < (stalled ? OVERTAKE_DEBOUNCE * 0.3 : OVERTAKE_DEBOUNCE)) return no('debounce');
 
     const want = a.edge.side > 0 ? -OVERTAKE_LAT : OVERTAKE_LAT;
     if (!laneClear(want, block.o)) return no('notClear');

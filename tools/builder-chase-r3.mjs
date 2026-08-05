@@ -663,6 +663,8 @@ async function scFlee(H) {
 const DIAG = () => {
   const R = window.__MIRAGE.registry;
   const v = R.get('vehicles'); const pol = R.get('police');
+  const act = R.get('actors');
+  const peds = (act && act.peds) || [];
   const h = v.hero;
   const out = [];
   for (const c of v.all) {
@@ -672,6 +674,7 @@ const DIAG = () => {
     const d = Math.hypot(c.x - h.x, c.z - h.z);
     out.push({
       d: +d.toFixed(1), sp: +(a.speed || 0).toFixed(1),
+      role: (pol.units.find((z) => Math.abs(z.x - c.x) < 0.01 && Math.abs(z.z - c.z) < 0.01) || {}).role || null,
       cruise: +(a.cruise || 0).toFixed(1), ls: +(a.limitScale || 0).toFixed(2),
       lim: a.edge ? a.edge.speedLimit : null, st: a.edge ? a.edge.streetId : null,
       ph: a.phase, hold: a.holdWhy || null, holding: !!a.holding,
@@ -685,6 +688,20 @@ const DIAG = () => {
       nk: a.next ? (a.next.laneChange ? 'lc' : a.next.kind) : null,
       toStop: a.stopS != null && a.s != null ? +(a.stopS - a.s).toFixed(1) : null,
       acc: +(a.accelScale || 1).toFixed(1),
+      ped: (() => {
+        const p2 = a.pos || a.pose(); const sy = Math.sin(p2.yaw), cy = Math.cos(p2.yaw);
+        let best = null;
+        for (const q of peds) {
+          const qx = q.x != null ? q.x : (q.position ? q.position.x : null);
+          const qz = q.z != null ? q.z : (q.position ? q.position.z : null);
+          if (qx == null) continue;
+          const dx = qx - p2.x, dz = qz - p2.z;
+          const f = dx * sy + dz * cy; if (f < 0 || f > 16) continue;
+          if (Math.abs(dx * cy - dz * sy) > 1.6) continue;
+          if (best == null || f < best) best = +f.toFixed(1);
+        }
+        return best;
+      })(),
     });
   }
   out.sort((p, q) => p.d - q.d);
@@ -702,7 +719,7 @@ async function scDiag(H) {
     s = await H.read();
     if (s.z < -60 && s.speed > 19 && Math.abs(s.x) < 6) break;
   }
-  await stageChase(H, 3.0);
+  await stageChase(H, +arg('--stars', '3'));
   const stats0 = await H.page.evaluate(STATS);
   const rows = [];
   for (let i = 0; i < 300; i++) {
@@ -762,6 +779,76 @@ async function scDiag(H) {
   say(`DIAG roll-up: ${JSON.stringify(roll)}`);
   say(`STATS delta: ${JSON.stringify(diffStats(stats0, stats1))}`);
   return { roll, rows, statsDelta: diffStats(stats0, stats1) };
+}
+
+
+/* ------------------------------------------------------------------- snap
+ * A 60 Hz in-page sampler. The 0.5 s DIAG grid cannot see a car go from 29 m/s
+ * to 0.3 m/s, which is not a deceleration any rate in traffic.js allows — it is
+ * an assignment. This records every frame of every pursuing driver.
+ */
+const SNAP_INSTALL = () => {
+  const R = window.__MIRAGE.registry;
+  const v = R.get('vehicles');
+  window.__SNAP = [];
+  const prev = new Map();
+  const tick = () => {
+    const h = v.hero;
+    for (const c of v.all) {
+      if (!c.police) continue;
+      const a = v.driverOf(c);
+      if (!a || !a.pursuit) { prev.delete(c); continue; }
+      const p = prev.get(c);
+      const sp = a.speed || 0;
+      if (p != null && p - sp > 5) {
+        window.__SNAP.push({
+          from: +p.toFixed(1), to: +sp.toFixed(1), ph: a.phase,
+          hold: a.holdWhy || null, holding: !!a.holding,
+          blk: a.blockedBy ? +Math.hypot(a.blockedBy.x - c.x, a.blockedBy.z - c.z).toFixed(1) : null,
+          blkSp: a.blockedBy ? +Math.abs(a.blockedBy.speed || 0).toFixed(1) : null,
+          nk: a.next ? (a.next.laneChange ? 'lc' : a.next.kind) : null,
+          toStop: a.stopS != null ? +(a.stopS - a.s).toFixed(1) : null,
+          d: h ? +Math.hypot(c.x - h.x, c.z - h.z).toFixed(1) : null,
+          rt: a.route ? a.route.length : null,
+        });
+      }
+      prev.set(c, sp);
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return true;
+};
+
+async function scSnap(H) {
+  if (!(await seat(H, 'parked'))) return { error: 'no car' };
+  const mem = { goal: { x: 1.7, z: -380 }, replan: true, hot: true };
+  for (let i = 0; i < 170; i++) {
+    const p = await H.page.evaluate(PLAN, mem); mem.replan = false;
+    await H.setKeys(p.keys || []);
+    await H.page.waitForTimeout(80);
+    const s = await H.read();
+    if (s.z < -60 && s.speed > 19 && Math.abs(s.x) < 6) break;
+  }
+  await stageChase(H, +arg('--stars', '3'));
+  await H.page.evaluate(SNAP_INSTALL);
+  for (let i = 0; i < 300; i++) {
+    const k = await H.page.evaluate(FLEE, {});
+    await H.setKeys(k.keys);
+    await H.page.waitForTimeout(100);
+  }
+  await H.setKeys([]);
+  const snaps = await H.page.evaluate(() => window.__SNAP);
+  const by = {};
+  for (const s of snaps) {
+    const k = s.ph === 'corner' ? 'corner' : s.hold ? 'hold:' + s.hold
+      : (s.blk != null && s.blk < 14) ? 'cone' : 'unexplained';
+    by[k] = by[k] || { n: 0, lost: 0 };
+    by[k].n++; by[k].lost += s.from - s.to;
+  }
+  say(`SNAP: ${snaps.length} drops >5 m/s in one frame :: ${JSON.stringify(by)}`);
+  say(`worst: ${JSON.stringify(snaps.slice().sort((a, b) => (b.from - b.to) - (a.from - a.to)).slice(0, 10))}`);
+  return { n: snaps.length, by, snaps };
 }
 
 /** Item 2 — carry a package, get cornered, confirm the bust. */
@@ -966,6 +1053,7 @@ async function main() {
     else if (SCENARIO === 'flee') result = await scFleeBoost(H);
     else if (SCENARIO === 'flee-r1') result = await scFlee(H);
     else if (SCENARIO === 'diag') result = await scDiag(H);
+    else if (SCENARIO === 'snap') result = await scSnap(H);
     else if (SCENARIO === 'bust') result = await scBust(H);
     else if (SCENARIO === 'escape') result = await scEscape(H);
     else if (SCENARIO === 'traffic') result = await scTraffic(H);
