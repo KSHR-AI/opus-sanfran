@@ -439,13 +439,21 @@ async function main() {
           rec('stuck — reversing', { n: stuckN, at: st.hero, chasing: st.police.chasing });
           if (stuckN >= 4 && !mem.goal) {
             // Back out to a lane point well behind us and drive that first.
-            const back = await page.evaluate(() => {
+            const back = await page.evaluate((n) => {
+              /* Not 45 m back down the SAME street — that is how the third run
+                 spent four minutes wedging on the same block over and over.
+                 Go to a junction a couple of blocks off, on a different
+                 street, and drive the route again from there. */
               const R = window.__MIRAGE.registry; const ng = R.get('navgraph'); const v = R.get('vehicles');
-              const h = v.hero; const ne = ng.nearestEdge(h.x, h.z);
-              if (!ne || !ne.edge) return null;
-              const s = Math.max(0, ne.s - 45);
-              const p = ng.pointOn(ne.edge, s); return { x: p.x, z: p.z };
-            });
+              const h = v.hero;
+              const cand = ng.nodes
+                .map((q) => ({ q, d: Math.hypot(q.x - h.x, q.z - h.z) }))
+                .filter((c) => c.d > 70 && c.d < 220)
+                .sort((a, b) => a.d - b.d);
+              if (!cand.length) return null;
+              const pick = cand[Math.min(cand.length - 1, (n * 3) % cand.length)];
+              return { x: pick.q.x, z: pick.q.z };
+            }, stuckN);
             if (back) { mem.detour = { ...back, until: now + 20000 }; rec('detour — driving back down the lane', back); }
           }
           if (stuckN >= 7 && !mem.noBail) {
@@ -563,7 +571,7 @@ async function main() {
       rec('flee', { res, ...out.phases.flee.head, escape: st.police.escape, heat: st.heat.level });
       await shot('flee-end');
       // Finish the run if it is still alive.
-      const res2 = await drive(async (s) => (s.mission.state === 'complete' ? 'complete' : null), { hot: true }, 300000);
+      const res2 = await drive(async (s) => (s.mission.state === 'complete' ? 'complete' : null), { hot: true }, 200000);
       rec('after chase', { res2, state: st.mission.state, delivered: st.mission.delivered, elapsed: st.mission.elapsed, final: st.mission.final });
       await finish({ result: res2 });
       return;
@@ -588,7 +596,7 @@ async function main() {
     st = await page.evaluate(READ);
     rec('post-bust state', { mode: st.mode, seated: st.seated, hero: st.hero, carrying: st.mission.carrying, heat: st.heat.level, chasing: st.police.chasing });
     if (st.mode !== 'car') { await seat('parked', 60000); }
-    const res2 = await drive(async (s) => (s.mission.state === 'complete' ? 'complete' : null), { cap: 28 }, 300000);
+    const res2 = await drive(async (s) => (s.mission.state === "complete" ? "complete" : null), { cap: 28 }, 200000);
     rec('after bust, run continued', { res2, state: st.mission.state, delivered: st.mission.delivered, elapsed: st.mission.elapsed, final: st.mission.final, penalty: st.mission.penalty });
     await finish({ result: res2 });
     return;
@@ -685,6 +693,34 @@ async function main() {
     }
     const R2 = await dumpRec();
     await finish({ result: 'break-done', frame: R2 ? { frames: R2.frames, wall: R2.wall, clockLost: +(R2.sumDt - R2.clampedDt).toFixed(2) } : null });
+    return;
+  }
+
+  /* =================================================================== AUDIT
+   * Three runs wedged a car at x ~ -80 against a corner. Is the lane the
+   * navgraph hands out actually drivable? Sample every lane and ask the
+   * collision world whether a car-sized circle on the lane centre is inside
+   * something solid. */
+  if (SCENARIO === 'audit') {
+    const audit = await page.evaluate(() => {
+      const R = window.__MIRAGE.registry;
+      const ng = R.get('navgraph'); const col = R.get('collision');
+      const bad = []; let pts = 0;
+      for (const e of ng.edges) {
+        for (let s = 0; s <= e.length; s += 3) {
+          const p = ng.pointOn(e, s); pts++;
+          // 1.0 m is roughly a car's half width; a hit here is a car's flank
+          // inside a wall, a hydrant or a pole while driving its own lane.
+          if (col.overlaps(p.x, p.z, 1.0, { dynamic: false })) {
+            bad.push({ edge: e.id || e.streetId, s: +s.toFixed(0), x: +p.x.toFixed(1), z: +p.z.toFixed(1) });
+          }
+        }
+      }
+      return { pts, bad: bad.slice(0, 400), badCount: bad.length, stats: col.stats };
+    });
+    out.phases.laneAudit = audit;
+    rec('lane audit', { sampled: audit.pts, blocked: audit.badCount, first: audit.bad.slice(0, 8) });
+    await finish({ result: 'audit' });
     return;
   }
 
