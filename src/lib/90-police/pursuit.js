@@ -172,8 +172,10 @@ function armLateral(a, want) {
  * until it is out the far side. Mid-corner nothing is clamped at all: the arc's
  * own speed governs there and `cruise` is not consulted.
  */
-/** Gap at which a unit stops driving to the route and starts driving to you. */
-const CLOSE_IN = 24;
+/** Gap at which a unit stops driving to the route and starts driving to you.
+ *  Wider = it locks onto your pace from further back and rides you harder,
+ *  rather than route-cruising until it is almost on top of you. */
+const CLOSE_IN = 34;
 /** ...and the gap it settles at. Inside BUST_RADIUS, so contact actually holds. */
 const STANDOFF = 4.2;
 /** How hard it converges on that, per second. */

@@ -85,18 +85,26 @@ const TAG = '[90-police]';
 const FLEET_MAX = 5;
 /** Units on the player at each whole star of heat. Index is the star count. */
 const UNITS_FOR_STARS = [0, 1, 2, 3, 4, 5];
-/** Seconds between one unit joining a pursuit and the next. */
-const JOIN_INTERVAL = 3.5;
-/** The speed a pursuit really makes through this city, m/s — see the leads. */
-const CUT_SPEED = 10;
-/** ...and the longest a cut unit may extrapolate the player's heading, seconds. */
-const CUT_LEAD_MAX = 8;
-/** How much faster than the posted limit a pursuit car drives. */
-const PURSUIT_LIMIT_SCALE = 2.0;
+/** Seconds between one unit joining a pursuit and the next. Lower = the pack
+ *  builds faster, so heat escalates into a real swarm instead of a trickle. */
+const JOIN_INTERVAL = 2.2;
+/** The speed a pursuit really makes through this city, m/s — see the leads.
+ *  Raised with PURSUIT_LIMIT_SCALE so a cut unit aims where the pack can
+ *  actually be, not where a 2x-limit car would have been. */
+const CUT_SPEED = 13;
+/** ...and the longest a cut unit may extrapolate the player's heading, seconds.
+ *  Longer lead = units peel off to cut you off two blocks ahead, not tail. */
+const CUT_LEAD_MAX = 11;
+/** How much faster than the posted limit a pursuit car drives. The player's car
+ *  tops out at 33 m/s; at 2.0 a cruiser capped at 18-27 on this city's 9-13.4
+ *  limits could be outrun on every street just by flooring it. At 2.6 they run
+ *  you down on the arterials (13.4 x 2.6 = 35) and you shake them on the tight
+ *  and slow streets instead — the chase is about the route now, not the pedal. */
+const PURSUIT_LIMIT_SCALE = 2.6;
 /** And what an off-duty patrol car drives at. */
 const PATROL_LIMIT_SCALE = 1.0;
 /** Where a new unit comes from: at least this far from the player, at most this. */
-const SPAWN_MIN = 60;
+const SPAWN_MIN = 48;
 const SPAWN_MAX = 190;
 
 /* ------------------------------------------------------------ being caught
@@ -153,9 +161,9 @@ const RESPAWN_COP_CLEAR = 9;
  * mirror.
  */
 const ACQUIRE_DIST = 45;
-const EVADE_DIST = 90;
-const EVADE_REGAIN = 72;
-const EVADE_HOLD = 6.0;
+const EVADE_DIST = 105;
+const EVADE_REGAIN = 85;
+const EVADE_HOLD = 7.0;
 /** Closer than this to the target, a unit stops trying to go round traffic:
  *  the only thing left in front of it is the person it has cornered. */
 const OVERTAKE_UNTIL = 8.0;
