@@ -176,6 +176,11 @@ function armLateral(a, want) {
  *  Wider = it locks onto your pace from further back and rides you harder,
  *  rather than route-cruising until it is almost on top of you. */
 const CLOSE_IN = 34;
+/** The speed a pursuing cruiser is entitled to ANYWHERE, m/s, whatever the
+ *  posted limit of the street it happens to be on. The player's car tops out at
+ *  11/0.45 = 24.4 m/s, so this has to clear that with enough margin to actually
+ *  reel someone in rather than merely keep pace. See closeIn(). */
+const PURSUIT_MIN_SPEED = 30;
 /** ...and the gap it settles at. Inside BUST_RADIUS, so contact actually holds. */
 const STANDOFF = 4.2;
 /** How hard it converges on that, per second. */
@@ -302,7 +307,24 @@ export function createPursuit(graph) {
    * @returns    true when the unit is being held back, i.e. it has arrived
    */
   function closeIn(rec, a, t, gap) {
-    const scale = rec.chaseScale || a.limitScale || 1;
+    /* A PURSUIT SPEED IS ABSOLUTE, NOT A MULTIPLE OF THE STREET.
+     *
+     * chaseScale multiplies the posted limit, and the limit is not uniform:
+     * this district runs 9.0 on the cable-car street, 11.2 on most, 13.4 on the
+     * wide pair. The hero street — the one a player actually drives — is the
+     * 9.0. At chaseScale 2.6 that capped a cruiser at 23.4 m/s against a car
+     * whose terminal speed is 11/0.45 = 24.4, so on the only street that
+     * mattered the police were permanently 1 m/s slower and could nothing but
+     * fall behind. Raising the multiple did not fix it; the multiple was the
+     * bug. A police car in pursuit drives at a police car's speed wherever it
+     * is, so the scale is floored to whatever buys PURSUIT_MIN_SPEED here.
+     *
+     * This is a floor on the ENTITLEMENT, not on what is driven: closeIn still
+     * clamps down to the target's pace inside CLOSE_IN, corners are still
+     * governed by the arc, and traffic and the box rules are untouched. It only
+     * removes the case where a slow street makes the chase unloseable-in-reverse. */
+    const lim = (a.edge && a.edge.speedLimit) || 13;
+    const scale = Math.max(rec.chaseScale || a.limitScale || 1, PURSUIT_MIN_SPEED / lim);
     /* Mid-corner `cruise` is not consulted — `arc.speedAt` governs — so there
        is nothing to clamp and writing limitScale there would only be a value
        the next edge inherits. */
