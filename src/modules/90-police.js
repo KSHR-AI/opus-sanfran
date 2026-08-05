@@ -9,6 +9,22 @@
  *   • pursuit: units that route to the player's LIVE position every frame and
  *     RUN RED LIGHTS to do it
  *   • escalation off registry 'heat', and the offences that raise it
+ *   • the two ends of the chase: the arrest, and getting away from it — with
+ *     the HUD that says which just happened (lib/hud.js)
+ *
+ * THE CHASE HAS TO HAVE BOTH ENDS OR IT HAS NEITHER
+ *   An arrest with no escape is a fail state in a game whose only score is a
+ *   clock, and an escape with no arrest is a chase animation. So: caught means
+ *   +20 s, a respawn nearby, THE PACKAGE KEPT and the run still running — see
+ *   arrest() — and getting away means breaking 90 m clear of every unit for six
+ *   continuous seconds, which sheds a whole star, and again, until they are
+ *   gone. See the EVADE_* block and tickEscape().
+ *
+ *   The one thing that made the escape reachable rather than theoretical is in
+ *   escalate(): a pursuit that has lost you does not get reinforcements. The
+ *   spawn band is 60-190 m and the evade radius is 90 m, so a dispatcher that
+ *   kept calling units in would drop one INSIDE the radius every 3.5 s and the
+ *   timer could never fill.
  *
  * WHY THE UNITS RUN REDS, WHICH IS THE WHOLE DESIGN
  *   Phase 2 measured a pursuer that closed 317 m to 6.6 m on a fleeing player —
@@ -1148,7 +1164,7 @@ export function update(ctx, dt) {
      is decided by this frame's gap and not by last frame's. It runs whether or
      not a pursuit object exists — losing them is a fact about distance, not
      about the planner. */
-  const evadeGap = tickEscape(d, target);
+  tickEscape(d, target);
   escalate(d);
 
   if (S.pursuit) {
