@@ -656,23 +656,28 @@ async function scEscape(H) {
   await driveTo(H, 1.7, 20, 16, 90000);
   await stageChase(H, 3.0);
   let s = await H.read();
-  // Wait until they have actually acquired us — until then there is nothing
-  // to escape from and a "clean getaway" would be a lie.
-  for (let i = 0; i < 400 && !(s.escape && s.escape.acquired); i++) {
-    const k = await H.page.evaluate(FLEE, {});
-    await H.setKeys(k.keys);
-    await H.page.waitForTimeout(100);
-    s = await H.read();
-  }
-  say(`acquired=${s.escape && s.escape.acquired} gap=${s.gap} chasing=${s.chasing} — timing the escape from here`);
-  if (!s.escape || !s.escape.acquired) return { error: 'never acquired', s };
+  /* LET THEM GET ON US FIRST. Flooring it never lets them inside ACQUIRE_DIST
+     at all (measured: 40 s at full throttle, closest 174 m), so the only way to
+     have something to escape FROM is to let them arrive. Cap 10 m/s: above
+     BUST_SPEED (6.0) so this does not simply hand them an arrest, slow enough
+     that the pack closes. drive() is used rather than a raw key loop so its
+     unstick recovery is in play — a wedged car measures nothing. */
+  const acq = { replan: true, cap: 10, goal: { x: 1.7, z: -200 } };
+  const seenAcq = await drive(H, (st) => {
+    if (st.escape && st.escape.acquired) return 'acquired';
+    if (st.mode !== 'car') return 'lost the car';
+    return null;
+  }, acq, 120000);
+  s = await H.read();
+  say(`${seenAcq}: gap=${s.gap} chasing=${s.chasing} acquired=${s.escape && s.escape.acquired} — timing the escape from here`);
+  if (!s.escape || !s.escape.acquired) return { error: 'never acquired', s, seenAcq };
 
   const t0e = await H.read();
   const trace = [];
-  const mem = { hot: true, replan: true };
-  let escapedAt = null, i = 0;
-  // Drive WELL: corner hard, keep turning, use the slow street — a fresh
-  // junction target every few seconds, chosen to be BEHIND a corner.
+  let escapedAt = null, busted = null, i = 0, lastPick = 0;
+  /* Drive WELL: a fresh target every few seconds, chosen to be away from the
+     pack, which on a grid means corner after corner. mem.hot lets the follower
+     carry speed through them. */
   const pickCorner = () => H.page.evaluate(() => {
     const R = window.__MIRAGE.registry; const ng = R.get('navgraph'); const v = R.get('vehicles');
     const pol = R.get('police'); const h = v.hero;
@@ -682,39 +687,34 @@ async function scEscape(H) {
     let best = null;
     for (const q of ng.nodes) {
       const d = Math.hypot(q.x - h.x, q.z - h.z);
-      if (d < 55 || d > 210) continue;
-      // away from the mean pursuer, and off the axis they are on
+      if (d < 60 || d > 230) continue;
       const away = n ? Math.hypot(q.x - bx, q.z - bz) : d;
-      const score = away - d * 0.25;
+      const score = away - d * 0.2;
       if (!best || score > best.score) best = { score, x: q.x, z: q.z };
     }
     return best;
   });
-  let goal = await pickCorner();
-  mem.goal = goal;
-  const t = Date.now();
-  while (Date.now() - t < 90000) {
+  const mem = { hot: true, replan: true, goal: await pickCorner() };
+  const res = await drive(H, async (st) => {
     i++;
-    if (i % 40 === 0) { const g = await pickCorner(); if (g) { mem.goal = g; mem.replan = true; } }
-    const plan = await H.page.evaluate(PLAN, mem);
-    mem.replan = false;
-    await H.setKeys(plan.keys || []);
-    await H.page.waitForTimeout(80);
-    const q = await H.read();
-    if (i % 12 === 0) {
-      const row = { t: +((q.wall - t0e.wall)).toFixed(1), gap: q.gap, me: q.speed, cop: q.nearSpeed, chasing: q.chasing,
-        losing: q.escape.losing ? 1 : 0, held: q.escape.held, stars: q.stars, x: q.x, z: q.z };
+    if (i - lastPick > 55) { const g = await pickCorner(); if (g) { mem.goal = g; mem.replan = true; lastPick = i; } }
+    if (i % 14 === 0) {
+      const row = { t: +(st.wall - t0e.wall).toFixed(1), gap: st.gap, me: st.speed, cop: st.nearSpeed,
+        chasing: st.chasing, losing: st.escape.losing ? 1 : 0, held: st.escape.held, stars: st.stars, x: st.x, z: st.z };
       trace.push(row);
-      say(`  t=${row.t}s gap=${row.gap} me=${row.me} cop=${row.cop} losing=${row.losing} held=${row.held} stars=${row.stars}`);
+      say(`  t=${row.t}s gap=${row.gap} me=${row.me} cop=${row.cop} losing=${row.losing} held=${row.held} stars=${row.stars} chasing=${row.chasing}`);
     }
-    if (q.chasing === 0 && q.escape.escapes > 0) { escapedAt = +(q.wall - t0e.wall).toFixed(1); break; }
-    if (q.escape.escapes > 0) { escapedAt = +(q.wall - t0e.wall).toFixed(1); break; }
-    if (q.mode !== 'car') { say('  busted while trying to escape'); break; }
-  }
+    if (st.escape.escapes > 0) { escapedAt = +(st.wall - t0e.wall).toFixed(1); return 'escaped'; }
+    if (st.mode !== 'car') { busted = st.bust; return 'busted'; }
+    return null;
+  }, mem, 100000);
   await H.setKeys([]);
   const end = await H.read();
-  return { escapedAt, trace, end: { chasing: end.chasing, stars: end.stars, escape: end.escape, bust: end.bust },
-    maxGap: Math.max(...trace.filter((r) => r.gap != null).map((r) => r.gap), 0) };
+  const gaps = trace.filter((r) => r.gap != null).map((r) => r.gap);
+  return { res, escapedAt, busted, trace,
+    maxGap: gaps.length ? Math.max(...gaps) : null,
+    meanMe: +(trace.reduce((a, r) => a + r.me, 0) / Math.max(1, trace.length)).toFixed(2),
+    end: { chasing: end.chasing, stars: end.stars, escape: end.escape, bust: end.bust } };
 }
 
 /** Item 4 — does the city seize with police out? */
@@ -764,7 +764,11 @@ async function scCareful(H) {
   if (!(await seat(H, 'parked'))) return { error: 'no car' };
   const worst = { heat: 0, chasing: 0, fleet: fleet0, speed: 0 };
   const seen = [];
-  const mem = { replan: true, cap: 20 };
+  /* Sane driving: well under SPEED_OVER (23.2), and the cap is low enough that
+     the route follower is not the thing that generates the offences. The bar
+     asks for parked cars + sane driving + zero heat; it does not ask for the
+     run to be finished, so this is timed rather than scored. */
+  const mem = { replan: true, cap: 13 };
   const t = Date.now();
   let legs = 0;
   const res = await drive(H, (st) => {
@@ -773,10 +777,9 @@ async function scCareful(H) {
     if (st.fleet > worst.fleet) worst.fleet = st.fleet;
     if (st.speed > worst.speed) worst.speed = st.speed;
     if (st.mission && st.mission.delivered !== legs) { legs = st.mission.delivered; say(`  delivered ${legs}, heat ${st.heat}`); }
-    if (Date.now() - t > 240000) return 'time';
-    if (st.mission && st.mission.delivered >= 2) return 'enough';
+    if (Date.now() - t > 130000) return 'time';
     return null;
-  }, mem, 250000);
+  }, mem, 140000);
   const end = await H.read();
   say(`careful: ${res} — worst heat ${worst.heat}, chasing ${worst.chasing}, fleet ${fleet0}->${worst.fleet}, peak speed ${worst.speed}`);
   return { res, fleet0, worst, end: { heat: end.heat, chasing: end.chasing, fleet: end.fleet, mission: end.mission },

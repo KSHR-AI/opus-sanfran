@@ -1,0 +1,317 @@
+{
+  "scenario": "bust",
+  "result": {
+    "before": {
+      "penalty": 0,
+      "elapsed": 0.05,
+      "delivered": 0,
+      "state": "running"
+    },
+    "bust": {
+      "at": 54.83,
+      "gap": 6.31,
+      "penalty": 20,
+      "charged": 20,
+      "carrying": true,
+      "respawnedAt": {
+        "x": -30.914618534772423,
+        "y": -16.599488339412595,
+        "z": -167.9,
+        "yaw": -1.5707963267948966,
+        "back": 24,
+        "street": "x-2"
+      },
+      "copGap": 17.69
+    },
+    "trace": [
+      {
+        "t": 0.9,
+        "gap": null,
+        "me": 0.4,
+        "cop": null,
+        "held": 0,
+        "chasing": 0
+      },
+      {
+        "t": 1.9,
+        "gap": null,
+        "me": 0.01,
+        "cop": null,
+        "held": 0,
+        "chasing": 0
+      },
+      {
+        "t": 2.9,
+        "gap": 174.4,
+        "me": 0,
+        "cop": 0.47,
+        "held": 0,
+        "chasing": 1
+      },
+      {
+        "t": 3.9,
+        "gap": 172.3,
+        "me": 0,
+        "cop": 3.62,
+        "held": 0,
+        "chasing": 1
+      },
+      {
+        "t": 4.9,
+        "gap": 157.2,
+        "me": 0,
+        "cop": 2.12,
+        "held": 0,
+        "chasing": 2
+      },
+      {
+        "t": 5.9,
+        "gap": 155.8,
+        "me": 0,
+        "cop": 5.27,
+        "held": 0,
+        "chasing": 2
+      },
+      {
+        "t": 6.9,
+        "gap": 147.9,
+        "me": 0,
+        "cop": 13.07,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 7.9,
+        "gap": 134.2,
+        "me": 0,
+        "cop": 16.22,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 8.9,
+        "gap": 119.2,
+        "me": 0,
+        "cop": 19.38,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 9.9,
+        "gap": 102,
+        "me": 0,
+        "cop": 17.78,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 10.9,
+        "gap": 88.3,
+        "me": 0,
+        "cop": 17.66,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 11.9,
+        "gap": 73.2,
+        "me": 0,
+        "cop": 18.16,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 12.9,
+        "gap": 66,
+        "me": 0,
+        "cop": 14.15,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 13.9,
+        "gap": 61.2,
+        "me": 0,
+        "cop": 10.18,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 14.9,
+        "gap": 59.2,
+        "me": 0,
+        "cop": 6.21,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 15.9,
+        "gap": 57.8,
+        "me": 0,
+        "cop": 4.72,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 16.9,
+        "gap": 53.7,
+        "me": 0,
+        "cop": 6.32,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 17.9,
+        "gap": 47.1,
+        "me": 0,
+        "cop": 6.73,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 18.9,
+        "gap": 38.6,
+        "me": 0,
+        "cop": 9.88,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 19.9,
+        "gap": 27,
+        "me": 0,
+        "cop": 12.73,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 20.9,
+        "gap": 16.1,
+        "me": 0,
+        "cop": 8.76,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 21.9,
+        "gap": 9.2,
+        "me": 0,
+        "cop": 4.78,
+        "held": 0,
+        "chasing": 3
+      },
+      {
+        "t": 22.9,
+        "gap": 6.4,
+        "me": 0,
+        "cop": 0.79,
+        "held": 0.41,
+        "chasing": 3
+      },
+      {
+        "t": 23.9,
+        "gap": null,
+        "me": 0,
+        "cop": null,
+        "held": 0,
+        "chasing": 0
+      }
+    ],
+    "after": {
+      "state": "running",
+      "elapsed": 44.96,
+      "carrying": true,
+      "delivered": 0,
+      "penalty": 20,
+      "current": {
+        "index": 1,
+        "kind": "dropoff",
+        "delivery": 1,
+        "x": -89.9,
+        "y": -25.287078967514574,
+        "z": -358.088383312244,
+        "radius": 9.5,
+        "street": "z-1",
+        "edgeId": "z-1S0:n-1_-5>n-1_-4"
+      }
+    },
+    "mode": "car",
+    "penaltyDelta": 20,
+    "carryingKept": true,
+    "stillRunning": "running",
+    "heatAfter": 0,
+    "chasingAfter": 0
+  },
+  "final": {
+    "wall": 58.138,
+    "sim": 55.55426666666667,
+    "mode": "car",
+    "x": -30.91,
+    "z": -167.9,
+    "yaw": -1.5707963267948966,
+    "speed": 0,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 3,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 3.27
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": {
+      "at": 54.83,
+      "gap": 6.31,
+      "penalty": 20,
+      "charged": 20,
+      "carrying": true,
+      "respawnedAt": {
+        "x": -30.914618534772423,
+        "y": -16.599488339412595,
+        "z": -167.9,
+        "yaw": -1.5707963267948966,
+        "back": 24,
+        "street": "x-2"
+      },
+      "copGap": 17.69
+    },
+    "mission": {
+      "state": "running",
+      "elapsed": 44.97,
+      "carrying": true,
+      "delivered": 0,
+      "penalty": 20,
+      "current": {
+        "index": 1,
+        "kind": "dropoff",
+        "delivery": 1,
+        "x": -89.9,
+        "y": -25.287078967514574,
+        "z": -358.088383312244,
+        "radius": 9.5,
+        "street": "z-1",
+        "edgeId": "z-1S0:n-1_-5>n-1_-4"
+      }
+    },
+    "moving": 30,
+    "cars": 126,
+    "errors": []
+  }
+}
