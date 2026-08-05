@@ -1290,8 +1290,11 @@ function makeHud(ctx) {
   ].join(';');
   // "click to look" was a lie wherever pointer lock is refused — and it is refused
   // by permissions policy in embedded contexts. Drag always works, so lead with it.
+  // R is last and emphasised: it resets the whole world, and it is the one control
+  // a player will not guess at.
   el.innerHTML = 'WASD move &nbsp;·&nbsp; SHIFT sprint &nbsp;·&nbsp; '
-    + '<b>E</b> enter / exit vehicle &nbsp;·&nbsp; SPACE brake &nbsp;·&nbsp; drag to look';
+    + '<b>E</b> enter / exit vehicle &nbsp;·&nbsp; SPACE brake &nbsp;·&nbsp; drag to look'
+    + ' &nbsp;·&nbsp; <b style="color:#ffd479">R</b> reset world';
   (ctx.container || document.body).appendChild(el);
   return el;
 }

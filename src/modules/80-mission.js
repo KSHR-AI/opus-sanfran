@@ -158,6 +158,7 @@ const S = {
   prevBest: null,         // what the best was before the run that just finished
   beaten: false,
   runs: 0,
+  home: null,             // the start pose, captured on wake; R returns here
   events: [],             // { at, what, index, detail }
 
   wallLast: null,         // performance.now() of the previous scored frame
@@ -349,6 +350,26 @@ function tickClock(d) {
   S.clock += Math.min(wall, WALL_CAP);
 }
 
+/**
+ * R RESETS THE WORLD, not just the scoreboard.
+ *
+ * It used to zero the counters and clear the heat and nothing else, which left
+ * the player sitting in a stolen car halfway down the district with the wreckage
+ * of the last attempt still around them. A restart that leaves you somewhere
+ * different every time is not a restart: the whole point of a time attack is
+ * that run N+1 starts where run N did, or the times do not compare.
+ *
+ * So this also: puts you back on foot, out of whatever you were driving; stands
+ * every police unit down and clears the wanted level; parks the car you stole so
+ * it is not left at speed; and returns you to the spot the world started at.
+ *
+ * WHAT IT DELIBERATELY DOES NOT RESET: ambient traffic and pedestrian positions.
+ * Re-seeding those needs 50-vehicles-traffic to expose a reset, and the AI cars
+ * are wandering a lane graph rather than holding a start pose — there is no
+ * "initial position" to put them back to that is any more correct than where
+ * they are. They are scenery for scoring purposes; nothing about a run's time
+ * depends on which block a given taxi happens to be on.
+ */
 function restart(why = 'restart') {
   S.state = 'idle';
   S.index = 0;
@@ -359,9 +380,40 @@ function restart(why = 'restart') {
   S.beaten = false;
   S.wallLost = 0;
   S.events.length = 0;
+
+  /* Wanted level first: clearing it is what sends every pursuing unit home, so
+     doing it before the reposition means nobody is driving at a stale target. */
   if (S.heat && S.heat.clear) S.heat.clear('mission restart');
+
+  /* Out of the car, and leave it stopped rather than rolling. releaseWheel is
+     the only thing that zeroes speed — placeVehicle deliberately does not. */
+  const v = S.vehicles;
+  if (v && v.seated && v.releaseWheel) {
+    try { v.releaseWheel(); } catch { /* nothing to get out of */ }
+  }
+
+  /* And back to where the world began. S.home is captured on the first wake,
+     before the player has had a chance to move, so it is the true start pose. */
+  if (S.home) placePlayerAt(S.home);
+
   if (S.beacon) S.beacon.setSite(currentSite());
-  console.log(`${TAG} ${why} — back to delivery 1 of ${DELIVERIES}, clock zeroed`);
+  console.log(`${TAG} ${why} — world reset: delivery 1 of ${DELIVERIES}, clock zeroed, `
+    + 'on foot at the start, wanted level cleared');
+  return true;
+}
+
+/**
+ * Put the player, on foot, at a recorded pose. Mirrors what respawn() does for
+ * the on-foot branch — the body's own forward is -(sin r, cos r), hence the PI.
+ */
+function placePlayerAt(pose) {
+  const pl = S.player;
+  if (!pl || !pl.actor) return false;
+  const g = S.groundAt ? S.groundAt(pose.x, pose.z) : pose.y;
+  pl.actor.group.position.set(pose.x, g, pose.z);
+  pl.actor.group.rotation.y = pose.yaw;
+  pl.actor.speed = 0;
+  pl.actor.stance = 'stand';
   return true;
 }
 
@@ -654,6 +706,17 @@ function beaconK(ctx) {
 function wake(ctx) {
   if (S.awake) return;
   S.awake = true;
+
+  /* THE START POSE, captured once, before the player has moved anywhere.
+     R restores this, so every attempt begins where the last one did — without
+     it a restart drops you wherever the previous run happened to end, and two
+     times measured from different starting points are not comparable. Read off
+     the body rather than the car: waking always happens on foot. */
+  if (!S.home && S.player && S.player.actor) {
+    const g = S.player.actor.group;
+    S.home = { x: g.position.x, y: g.position.y, z: g.position.z, yaw: g.rotation.y };
+  }
+
   if (!S.sites.length) buildRun(ctx);
   if (!S.beacon && S.sites.length) {
     const h = (x, z) => {
@@ -726,14 +789,23 @@ function drawHud(ctx) {
     bearing = pointerFor(ctx, site).bearing;
   }
 
+  /* The restart prompt rides on every variant of this line. R is not a
+     convenience any more — it resets the world — and a control the player
+     cannot see is a control they do not have. Keyed brighter than the
+     surrounding text so it reads as a thing you may press. */
+  const rHint = `<b style="color:${COLOUR.key || '#ffd479'}">R</b> RESET WORLD`;
+
   let best;
   if (S.state === 'complete' && S.beaten) {
-    best = `<b style="color:${COLOUR.done}">NEW BEST</b> · previous ${S.prevBest == null ? 'none' : formatTime(S.prevBest)}`;
+    best = `<b style="color:${COLOUR.done}">NEW BEST</b> · previous ${S.prevBest == null ? 'none' : formatTime(S.prevBest)}`
+      + `  ·  ${rHint}`;
   } else if (S.best != null) {
     best = `BEST ${formatTime(S.best)}${S.state === 'complete' ? ' · NOT BEATEN' : ''}`
-      + (S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : '');
+      + (S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : '')
+      + `  ·  ${rHint}`;
   } else {
-    best = `BEST --:--.-${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`;
+    best = `BEST --:--.-${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`
+      + `  ·  ${rHint}`;
   }
 
   S.hud.set({
