@@ -830,7 +830,14 @@ function shedStar(gap) {
   const below = Math.floor(from) - 1;
   S.evade = 0;
   S.stats.shed++;
-  if (below < 0 || !H.decay) {
+  /* ONE STAR SHEDS TO NOTHING, NOT TO 0.9 OF A STAR.
+     Measured on the first run of this: an escape from a level that had decayed
+     to 1.60 landed at 0.86, which is zero stars — the meter empties, dispatch
+     wants nobody and every unit stands down — with the strip announcing
+     "WANTED DOWN — 0 STARS" and 23 s of dead heat still on the clock behind it.
+     That is a complete escape wearing the wrong label, and a level that reads
+     zero everywhere but in `heat.level` is a trap for whatever reads it next. */
+  if (below < 1 || !H.decay) {
     // Nothing left to shed: they have lost you outright.
     S.stats.escapes++;
     S.lostAt = S.ctx ? +S.ctx.time.elapsed.toFixed(2) : 0;
