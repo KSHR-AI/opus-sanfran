@@ -63,6 +63,9 @@ const READ = () => {
     nearSpeed: near ? near.speed : null,
     nearStandoff: near ? !!near.standoff : null,
     nearRole: near ? near.role : null,
+    units: pol ? pol.units.filter((u) => u.pursuing).map((u) => ({
+      s: u.speed, d: +Math.hypot(u.x - px, u.z - pz).toFixed(1), so: u.standoff ? 1 : 0, r: u.role,
+    })) : null,
     closing: pol ? pol.closing : null,
     escape: pol ? pol.escape : null,
     bust: pol ? pol.lastBust : null,
@@ -439,15 +442,21 @@ async function stageChase(H, stars) {
 async function scFlee(H) {
   const note = [];
   if (!(await seat(H, 'parked'))) return { error: 'no car' };
-  // Stage at the NORTH end of the hero street (z0, limit 9.0) so the run south
-  // has the longest straight the district offers.
-  const staged = await driveTo(H, 1.7, 40, 16, 90000);
+  // Stage at the NORTH end of the hero street (z0, limit 9.0, x ~ 0) so the run
+  // south has the longest straight the district offers — 456 m, which is all
+  // there is. Then get pointed SOUTH and up to speed before the chase starts,
+  // so the trace is a flee and not an acceleration curve.
+  const staged = await driveTo(H, 1.7, 45, 18, 90000);
   let s = await H.read();
-  say(`at staging point ${staged}: ${s.x},${s.z}`);
-  const boost = await H.page.evaluate(() => {
-    // The faithful provocation: the car we are in was taken, and we now rev.
-    return null;
-  });
+  say(`at staging point ${staged}: ${s.x.toFixed(1)},${s.z.toFixed(1)}`);
+  const mem = { goal: { x: 1.7, z: -380 }, replan: true, hot: true };
+  for (let i = 0; i < 60; i++) {
+    const p = await H.page.evaluate(PLAN, mem); mem.replan = false;
+    await H.setKeys(p.keys || []);
+    await H.page.waitForTimeout(80);
+  }
+  s = await H.read();
+  say(`pointed south on the hero street at ${s.x.toFixed(1)},${s.z.toFixed(1)} doing ${s.speed} m/s`);
   const how = await stageChase(H, 3.0);
   note.push('heat raised via registry heat.raise (disclosed) — item 5 tests heat honestly');
 
@@ -476,10 +485,10 @@ async function scFlee(H) {
       const row = {
         t: +(q.wall - start.wall).toFixed(1), gap: q.gap, me: q.speed, cop: q.nearSpeed,
         chasing: q.chasing, so: q.nearStandoff ? 1 : 0, held: q.closing && q.closing.held,
-        x: q.x, z: q.z, street: k.street, lim: k.lim,
+        x: q.x, z: q.z, street: k.street, lim: k.lim, units: q.units,
       };
       trace.push(row);
-      say(`  t=${row.t}s gap=${row.gap} me=${row.me} cop=${row.cop} n=${row.chasing} st=${row.street}`);
+      say(`  t=${row.t}s gap=${row.gap} me=${row.me} cop=${row.cop} n=${row.chasing} st=${row.street} all=${JSON.stringify((q.units || []).map((u) => `${u.d}@${u.s}`))}`);
       if (q.gap != null && q.gap < 8 && contactAt == null) contactAt = row.t;
       mode = q.mode;
       if (q.mode !== 'car') { say('  no longer in the car — busted'); break; }
