@@ -727,6 +727,69 @@ async function breakTest(what, H) {
   }
 
   if (what === 'steal-cruiser') {
+    /* THE CHEAP VERSION FIRST, because it is also the one a player would try.
+       The ambient patrol unit is parked at the kerb 6 m from where the game
+       drops you, before anybody has done anything wrong. Walk to it, press E,
+       see what happens. Two earlier takes tried to do this mid-chase and both
+       spent their whole budget waiting for a pursuit that expired on its own:
+       one boost is 1.0 heat, which decays back under a star in about a minute,
+       and the single unit dispatched from 100-170 m does not get there first. */
+    const standby = await page.evaluate(() => {
+      const R = window.__MIRAGE.registry;
+      const V = R.get('vehicles'), P = R.get('player');
+      const all = V.drivableNear(P.position.x, P.position.z, 1e9);
+      const cops = all.filter((c) => c.v.police);
+      const anyCop = (V.all || []).filter((v) => v.police);
+      return {
+        copsInWorld: anyCop.length,
+        copsDrivable: cops.length,
+        nearestCop: cops[0] ? { d: +cops[0].d.toFixed(2), x: cops[0].v.x, z: cops[0].v.z } : null,
+        nearestCopPosition: anyCop[0] ? { x: +anyCop[0].x.toFixed(2), z: +anyCop[0].z.toFixed(2) } : null,
+        nearestAnything: all[0] ? { d: +all[0].d.toFixed(2), key: all[0].v.key, police: !!all[0].v.police } : null,
+      };
+    });
+    out.standbyAtBoot = standby;
+    rec('the parked cruiser at boot', standby);
+    if (standby.nearestCop) {
+      /* Walk PAST everything else to it and press E only when it is nearest. */
+      const t0s = Date.now();
+      while (Date.now() - t0s < 40000) {
+        const info = await page.evaluate(() => {
+          const R = window.__MIRAGE.registry;
+          const V = R.get('vehicles'), P = R.get('player');
+          const all = V.drivableNear(P.position.x, P.position.z, 1e9);
+          const cop = all.find((c) => c.v.police);
+          return {
+            mode: R.get('gameplay').mode,
+            cop: cop ? { x: cop.v.x, z: cop.v.z, d: cop.d } : null,
+            nearest: all[0] ? { d: all[0].d, police: !!all[0].v.police, key: all[0].v.key } : null,
+          };
+        });
+        if (info.mode === 'car') break;
+        if (!info.cop) break;
+        if (info.cop.d <= 4.2 && info.nearest && info.nearest.police) { await setKeys([]); await tap('KeyE'); await page.waitForTimeout(220); continue; }
+        await page.evaluate(([tx, tz]) => {
+          const M = window.__MIRAGE; const g = M.registry.get('gameplay'); const p = M.registry.get('player');
+          g.aim(Math.atan2(-(tx - p.position.x), -(tz - p.position.z)));
+        }, [info.cop.x, info.cop.z]);
+        await setKeys(['KeyW']);
+        await page.waitForTimeout(110);
+      }
+      await setKeys([]);
+      const s0 = await page.evaluate(READ);
+      out.tookStandby = { mode: s0.mode, hero: s0.hero, heat: s0.heat, chasing: s0.police.chasing };
+      rec('after trying to take the parked cruiser', out.tookStandby);
+      await shot('standby-attempt');
+      if (s0.mode === 'car' && s0.hero && s0.hero.police) {
+        const tEnd = Date.now() + 30000;
+        while (Date.now() < tEnd) await driveTick({ cap: 22, replan: true });
+        const s1 = await page.evaluate(READ);
+        out.droveCruiser = { hero: s1.hero, heat: s1.heat, chasing: s1.police.chasing, fleet: s1.police.fleet, mission: s1.mission };
+        rec('drove the stolen cruiser', out.droveCruiser);
+        await shot('drove-cruiser');
+      }
+      return out;
+    }
     await boostOccupied();
     out.approach = await closeTo(20, 150000, { drive: { cap: 22 } });
     await setKeys([]);
@@ -752,7 +815,17 @@ async function breakTest(what, H) {
       });
       if (info.mode === 'car') { s = await page.evaluate(READ); got = { police: s.hero.police, key: s.hero.key }; break; }
       if (!info.cop) { rec('no cruiser is drivable at all', info); out.cruiserNotDrivable = info; break; }
-      if (info.cop.d <= 5.0) { await setKeys([]); await tap('KeyE'); await page.waitForTimeout(180); continue; }
+      /* E takes drivableNear()[0]. The car you just abandoned is two metres
+         away and the cruiser is not, so pressing E next to your own bumper
+         gets you back into your own car — which is what take one measured and
+         called a failed steal. Only press when the cruiser IS the nearest. */
+      if (info.cop.d <= 5.0 && info.nearest && info.nearest.police) {
+        await setKeys([]); await tap('KeyE'); await page.waitForTimeout(180); continue;
+      }
+      if (info.cop.d <= 5.0) {
+        out.blockedByOwnCar = { copD: info.cop.d, nearest: info.nearest };
+        rec('cannot take the cruiser — my own car is nearer', info.nearest);
+      }
       await page.evaluate(([tx, tz]) => {
         const M = window.__MIRAGE; const g = M.registry.get('gameplay'); const p = M.registry.get('player');
         g.aim(Math.atan2(-(tx - p.position.x), -(tz - p.position.z)));

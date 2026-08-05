@@ -1,0 +1,23 @@
+opening http://127.0.0.1:50693/index.html  scenario=break
+  · [mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]
+  · [mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]
+  · [50-vehicles-traffic] AI traffic wired to the collision world (enabled=true) — peds, the player and static footprints are now things an AI car brakes for. The actor half is live only once gameplay is awake; see trafficSensor.
+  · [70-gameplay] installed — start mode=foot, foot locomotion owned by 60-actors
+  · [80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet
+  · [80-mission] installed — 3 deliveries, seed "mirage-sf", dormant until the first input
+  · [90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit
+  · [90-police] installed — night=false, lights=false
+  · [70-gameplay] collision world: 1587 static footprints (646 cylinders, 27 off the grid) in 1718 grid cells, built in 3.00 ms, 11 pedestrians unstuck from walls
+  · [mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0
+  · [70-gameplay] engaged in foot mode
+  · [80-mission] awake — objective 0: pickup at -59.0, -167.9
+[0.3s] boot {"mode":"foot","player":{"x":0.39,"z":0.59},"objective":0,"fleet":1}
+[0.4s] the parked cruiser at boot {"copsInWorld":1,"copsDrivable":1,"nearestCop":{"d":7.7,"x":6.25,"z":-4.4},"nearestCopPosition":{"x":6.25,"z":-4.4},"nearestAnything":{"d":3.41,"key":"coupe","police":false}}
+  · [70-gameplay] entered sedan at 2.7 m (parked — free)
+[13.4s] after trying to take the parked cruiser {"mode":"car","hero":{"x":6.17,"z":-4.41,"yaw":3.012,"speed":0,"key":"sedan","police":true},"heat":{"level":0,"stars":0,"since":0,"n":0},"chasing":0}
+  · [70-gameplay] WANTED 1 — ped-hit: ran a pedestrian down at 4 m/s
+  · [90-police] unit 1402 joining the pursuit at -72, 64
+[31.6s] stuck — reversing {"at":{"x":78.99,"z":-26.26,"yaw":5.003,"speed":0.05,"key":"sedan","police":true}}
+[44.5s] drove the stolen cruiser {"hero":{"x":10.95,"z":-14.46,"yaw":4.806,"speed":3.59,"key":"sedan","police":true},"heat":{"level":1.539,"stars":1,"since":7.61,"n":3},"chasing":1,"fleet":2,"mission":{"state":"idle","elapsed":0,"delivered":0,"carrying"
+
+wrote shots/mk-break-steal3.json
