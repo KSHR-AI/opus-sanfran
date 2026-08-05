@@ -385,8 +385,18 @@ function restart(why = 'restart') {
      doing it before the reposition means nobody is driving at a stale target. */
   if (S.heat && S.heat.clear) S.heat.clear('mission restart');
 
-  /* Out of the car, and leave it stopped rather than rolling. releaseWheel is
-     the only thing that zeroes speed — placeVehicle deliberately does not. */
+  /* Out of the car — and it has to be 70-gameplay that does it.
+     `vehicles.releaseWheel()` drops the car and zeroes its speed, but it cannot
+     switch `mode`: 70-gameplay owns the mode and the camera rig. Calling it
+     alone left the game still in car mode, still framing the abandoned car,
+     with the body teleported to the start behind the player's back — which is
+     exactly why pressing R while driving looked like it did nothing.
+     exitVehicle() is the same path E takes, so mode, rig and body come back
+     together. releaseWheel stays as the belt-and-braces that zeroes the car. */
+  const gp = S.gameplay;
+  if (gp && gp.exitVehicle) {
+    try { gp.exitVehicle(); } catch { /* already on foot */ }
+  }
   const v = S.vehicles;
   if (v && v.seated && v.releaseWheel) {
     try { v.releaseWheel(); } catch { /* nothing to get out of */ }

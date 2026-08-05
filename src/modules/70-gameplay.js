@@ -1450,6 +1450,24 @@ export function install(ctx) {
     },
 
     /**
+     * Put the player back on foot, exactly as pressing E in a car would.
+     *
+     * THIS MODULE OWNS `mode` AND THE CAMERA RIG, and nothing else can hand them
+     * back. `vehicles.releaseWheel()` drops the car and zeroes its speed, but it
+     * cannot switch the mode — so a caller that used it alone left the game
+     * still in car mode, still framing the abandoned car, with the body
+     * teleported somewhere else entirely. That is precisely what a world reset
+     * looked like from the driving seat: nothing appeared to happen.
+     *
+     * Returns false when already on foot, so it is safe to call unconditionally.
+     */
+    exitVehicle() {
+      if (S.mode !== 'car') return false;
+      leaveVehicle(ctx);
+      return true;
+    },
+
+    /**
      * Feed look input WITHOUT the mouse. Exactly the deltas the captured-pointer
      * mousemove handler produces, delivered to whichever rig is live.
      *
