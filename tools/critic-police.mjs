@@ -206,9 +206,12 @@ const PLAN = (memIn) => {
     for (const q of act.peds) {
       const rx = q.x - h.x, rz = q.z - h.z;
       const ahead = rx * fx + rz * fz;
-      if (ahead < 0.5 || ahead > 16) continue;
+      if (ahead < 0.5 || ahead > 14) continue;
       const lat = rx * fz - rz * fx;
-      if (Math.abs(lat) > 3.2) continue;
+      /* The car's own half width plus a margin, not the whole pavement: a
+         careful driver slows for somebody IN THE ROAD, not for everyone
+         standing at a kerb — which is what stopped the second run dead. */
+      if (Math.abs(lat) > 1.7) continue;
       if (!ped || ahead < ped.ahead) ped = { ahead: +ahead.toFixed(1), lat: +lat.toFixed(1) };
     }
   }
@@ -231,7 +234,7 @@ const PLAN = (memIn) => {
     target = Math.min(target, Math.max(3, Math.abs(block.speed) * (block.ahead < 9 ? 0.75 : 1.0)));
   }
   if (!mem.hot && block && block.ahead < 7 && Math.abs(block.speed) <= 2) target = Math.min(target, 4);
-  if (!mem.hot && ped) target = Math.min(target, ped.ahead < 8 ? 0 : 5);
+  if (!mem.hot && ped && !mem.ignorePed) target = Math.min(target, ped.ahead < 6 ? 0 : 6);
   if (mem.unstick) target = 6;
 
   const keys = [];
@@ -396,7 +399,7 @@ async function main() {
    */
   const drive = async (done, mem, budgetMs) => {
     const t = Date.now();
-    let stuckAcc = 0, unstickUntil = 0, lastIndex = -1, stuckN = 0;
+    let stuckAcc = 0, unstickUntil = 0, lastIndex = -1, stuckN = 0, pedWait = 0;
     while (Date.now() - t < budgetMs) {
       const now = Date.now();
       mem.unstick = now < unstickUntil;
@@ -416,8 +419,14 @@ async function main() {
           await shot(`obj${st.mission.current.index}`);
         }
       }
+      /* Waiting behind a pedestrian is not being stuck — but only for so long.
+         Somebody who has not moved out of the way in five seconds is standing
+         on the kerb inside our lane box, and we go round. */
+      if (plan.ped && Math.abs(st.hero ? st.hero.speed : 0) < 1.2) pedWait += 45; else pedWait = 0;
+      mem.ignorePed = pedWait > 5000;
+      if (mem.ignorePed && pedWait > 9000) { pedWait = 0; mem.ignorePed = false; }
       if (st.mode === 'car' && Math.abs(st.hero.speed) < 1.2 && !mem.unstick && !mem.halt
-          && !(plan.ped && plan.ped.ahead < 8) && !(plan.block && Math.abs(plan.block.speed) > 2)) {
+          && !(plan.ped && !mem.ignorePed) && !(plan.block && Math.abs(plan.block.speed) > 2)) {
         stuckAcc += 45;
         if (stuckAcc > 1600) {
           stuckAcc = 0; stuckN++;
