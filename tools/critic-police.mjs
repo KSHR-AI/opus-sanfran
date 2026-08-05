@@ -817,6 +817,90 @@ async function main() {
     return;
   }
 
+  /* ================================================================= BREAK3
+   *
+   * Bailing out on foot mid-chase, and stealing a cruiser — which are the same
+   * setup, because the only cruiser that ever comes within walking distance is
+   * one that is chasing you. Standing on a street corner waiting for a patrol
+   * car to drive past does not work: the two in the world were 116 m and 137 m
+   * away and moving.
+   */
+  if (SCENARIO === 'break3') {
+    const wanted = async (tries = 4) => {
+      for (let i = 0; i < tries; i++) {
+        let s = await page.evaluate(READ);
+        if (s.heat.level >= 1) return true;
+        if (s.mode === 'car') { await setKeys([]); await tap('KeyE'); await page.waitForTimeout(300); }
+        await seat('occupied', 90000);
+        s = await page.evaluate(READ);
+        if (s.heat.level >= 1) return true;
+        if (s.mode !== 'car') await seat('parked', 60000);
+      }
+      return false;
+    };
+
+    if (!await seat('parked')) { await finish({ failed: 'seat' }); return; }
+    await drive(async (s) => (s.mission.carrying ? 'carrying' : null), { cap: 28 }, 120000);
+    const w = await wanted();
+    rec('wanted up', { got: w });
+    /* Let them come, but keep moving so the pursuit is real, then stop and let
+       the unit close to standoff range — that is a cruiser parked next to you. */
+    const t0w = Date.now();
+    await drive(async (s, p, m) => {
+      if (Date.now() - t0w > 6000) { m.halt = true; m.hot = false; }
+      return (s.police.gap != null && s.police.gap < 22) ? 'close' : null;
+    }, { hot: true, halt: false }, 70000);
+    st = await page.evaluate(READ);
+    const pre = { gap: st.police.gap, chasing: st.police.chasing, heat: st.heat.level, mode: st.mode, closing: st.police.closing };
+    rec('unit is on us', pre);
+    await shot('unit-on-us');
+
+    /* --- bail out on foot --- */
+    if (st.mode === 'car') { await setKeys([]); await tap('KeyE'); await page.waitForTimeout(400); }
+    const bail = [];
+    for (let i = 0; i < 45; i++) {
+      await page.evaluate(() => {
+        const R = window.__MIRAGE.registry; const g = R.get('gameplay'); const p = R.get('player'); const pol = R.get('police');
+        let bx = 0, bz = 0, bd = Infinity;
+        for (const u of pol.units) { if (!u.pursuing) continue; const d = Math.hypot(u.x - p.position.x, u.z - p.position.z); if (d < bd) { bd = d; bx = u.x; bz = u.z; } }
+        const dx = bd === Infinity ? 1 : p.position.x - bx, dz = bd === Infinity ? 0 : p.position.z - bz;
+        g.aim(Math.atan2(-dx, -dz));
+      });
+      await setKeys(['KeyW', 'ShiftLeft']);
+      await page.waitForTimeout(450);
+      const s = await page.evaluate(READ);
+      bail.push({ t: +(i * 0.45).toFixed(1), mode: s.mode, gap: s.police.gap, heat: s.heat.level, chasing: s.police.chasing, held: s.police.closing.held, bustAt: s.police.lastBust ? s.police.lastBust.at : null });
+      if (i === 20) await shot('on-foot-chased');
+    }
+    await setKeys([]);
+    st = await page.evaluate(READ);
+    out.phases.bailOut = { pre, trace: bail, post: { mode: st.mode, heat: st.heat.level, chasing: st.police.chasing, gap: st.police.gap, lastBust: st.police.lastBust }, errors: st.errors };
+    rec('BAIL OUT ON FOOT', { pre, post: out.phases.bailOut.post, gaps: bail.map((b) => b.gap) });
+
+    /* --- steal the cruiser that came for us --- */
+    const copSeen = await page.evaluate(() => {
+      const R = window.__MIRAGE.registry; const v = R.get('vehicles'); const p = R.get('player');
+      return v.drivableNear(p.position.x, p.position.z, 1e9).filter((c) => c.v.police)
+        .map((c) => ({ d: +c.d.toFixed(1), occupied: !!c.occupied, x: +c.v.x.toFixed(1), z: +c.v.z.toFixed(1) }));
+    });
+    const copOk = await seat('cop', 150000);
+    st = await page.evaluate(READ);
+    out.phases.stealCop = { copSeen, seated: copOk, mode: st.mode, hero: st.hero, heat: st.heat.level, reasons: st.heat.reasons.slice(-2), fleet: st.police.fleet, units: st.police.units, chasing: st.police.chasing, errors: st.errors };
+    rec('STEAL A POLICE CAR', { copSeen: copSeen.slice(0, 3), seated: copOk, hero: st.hero, heat: st.heat.level });
+    await shot('stolen-cruiser');
+    if (copOk && st.mode === 'car') {
+      await drive(async () => null, { hot: true }, 15000);
+      st = await page.evaluate(READ);
+      out.phases.stealCopAfter = { hero: st.hero, heat: st.heat.level, chasing: st.police.chasing, units: st.police.units, fleet: st.police.fleet, carsTotal: st.carsTotal, mission: st.mission.state, errors: st.errors };
+      rec('driving the stolen cruiser', out.phases.stealCopAfter);
+      await shot('stolen-cruiser-driving');
+    }
+    const R3 = await dumpRec();
+    out.phases.overall = summarise(R3).head;
+    await finish({ result: 'break3-done' });
+    return;
+  }
+
   /* =================================================================== AUDIT
    * Three runs wedged a car at x ~ -80 against a corner. Is the lane the
    * navgraph hands out actually drivable? Sample every lane and ask the
