@@ -126,6 +126,12 @@ const ARC_M = { straight: 1.0, right: 1.12, left: 1.12, uturn: 2.0 };
  * speed*dt — harmless, but it is exactly the number someone checking for
  * teleports would flag. The table is built once per connection. */
 const ARC_SAMPLES = 64;
+/* Scratch for the scale > 1 speed profile. Module-level and reused because
+ * `speedAt` / `enterSpeedFor` read it and return a scalar inside the same call,
+ * so it never escapes — and because a per-connection cache keyed on a
+ * `limitScale` that moves every frame is a staleness bug for no measurable win:
+ * the pass below is 64 multiply-adds and runs for pursuers only. */
+const SCALED_CAP = new Float64Array(ARC_SAMPLES + 1);
 
 export function cornerArc(conn) {
   if (conn[ARC]) return conn[ARC];
@@ -186,13 +192,18 @@ export function cornerArc(conn) {
   const cum = new Float64Array(ARC_SAMPLES + 1);
   /** Per-sample speed cap from the LOCAL curvature — see below. */
   const vAt = new Float64Array(ARC_SAMPLES + 1);
+  /* THE SAME CAP WITH THE POSTED LIMIT TAKEN BACK OUT, i.e. what the geometry
+     alone allows: `Infinity` wherever the curve is straight. Kept separate
+     because the two halves of `vAt` answer to different authorities — see
+     `capsFor` at the bottom of this function. */
+  const vCurve = new Float64Array(ARC_SAMPLES + 1);
   const A_LAT = 3.4;                 // lateral acceleration a passenger tolerates
   const V_MIN = 2.0;
   const vLimit = Math.min(inc.speedLimit, out.speedLimit);
   let prev = at(0);
   let prevYaw = Math.atan2(tangent(0).x, tangent(0).z);
   let kMax = 0;
-  us[0] = 0; cum[0] = 0; vAt[0] = vLimit;
+  us[0] = 0; cum[0] = 0; vAt[0] = vLimit; vCurve[0] = Infinity;
   for (let i = 1; i <= ARC_SAMPLES; i++) {
     const u = i / ARC_SAMPLES;
     const p = at(u);
@@ -210,12 +221,14 @@ export function cornerArc(conn) {
      * bounds the per-frame yaw change to something an eye reads as steering
      * rather than as a snap. */
     const k = step > 1e-6 ? Math.abs(wrapPi(yaw - prevYaw)) / step : 0;
-    vAt[i] = k > 1e-4 ? clamp(Math.sqrt(A_LAT / k), V_MIN, vLimit) : vLimit;
+    vCurve[i] = k > 1e-4 ? Math.sqrt(A_LAT / k) : Infinity;
+    vAt[i] = clamp(Math.min(vCurve[i], vLimit), V_MIN, vLimit);
     if (k > kMax) kMax = k;
     prevYaw = yaw;
     prev = p;
   }
   vAt[0] = vAt[1];
+  vCurve[0] = vCurve[1];
   const length = cum[ARC_SAMPLES];
 
   const turn = Math.abs(wrapPi(out.yaw - inc.yaw)) || (kind === 'uturn' ? Math.PI : 0);
@@ -251,6 +264,48 @@ export function cornerArc(conn) {
   }
   const enterSpeed = vCap[0];
 
+  /* A CORNER CAPS TWO DIFFERENT THINGS AND ONLY ONE OF THEM IS THE LAW.
+   *
+   * `vAt` above is `min(sqrt(A_LAT/k), speedLimit)`. The first term is physics
+   * — how fast this curve can be taken without slewing — and applies to
+   * anybody. The second is the posted limit, and `Driver.limitScale` exists
+   * precisely so that some drivers are not bound by it: `cruise` is
+   * `speedLimit * limitScale`. Baking the unscaled limit into the arc meant a
+   * pursuer entitled to 30 m/s was clamped back to 9 or 11.2 at every junction
+   * — and on this grid the junctions are 76 m apart, with the approach brake
+   * reaching 60 m back, so it got ~16 m of free acceleration per block and
+   * never realised its entitlement. Measured on a pursuing unit: cruise 30.0,
+   * actual speed sawtoothing 3.4 -> 13.4 -> 4.7, mean 8.6, never once above 20.
+   *
+   * So the limit term is scaled AT READ TIME. It cannot be baked in: the arc
+   * is memoised on `conn[ARC]` and shared by every car that ever takes this
+   * turn, civilian and pursuer alike, and a pursuer's scale moves every frame
+   * as it closes. The curvature term is deliberately NOT scaled — a police car
+   * does not corner harder than physics, which is exactly why cornering is
+   * still the way to shake one off. A straight-through connection has k ~ 0,
+   * `vCurve` is Infinity along all of it, and a pursuer that is not turning now
+   * carries its speed through the junction unaltered.
+   *
+   * `scale <= 1` returns the memoised profile untouched, so the ~40 civilian
+   * agents do no extra work and their behaviour is bit-identical to before.
+   * The floor at 1 is deliberate: `closeIn` drives `limitScale` BELOW 1 to hold
+   * a unit at the standoff, and honouring that inside the arc would let a
+   * closing unit come to rest in an intersection box, which is the one thing
+   * that seizes the district. On the edge its `cruise` is throttled as before.
+   */
+  function capsFor(scale) {
+    if (!(scale > 1.0001)) return vCap;
+    const cap = vLimit * scale;
+    const out = SCALED_CAP;
+    const vA = (i) => Math.max(V_MIN, Math.min(vCurve[i], cap));
+    out[ARC_SAMPLES] = vA(ARC_SAMPLES);
+    for (let i = ARC_SAMPLES - 1; i >= 0; i--) {
+      const ds = cum[i + 1] - cum[i];
+      out[i] = Math.min(vA(i), Math.sqrt(out[i + 1] * out[i + 1] + 2 * DECEL * ds));
+    }
+    return out;
+  }
+
   const arc = {
     conn, inc, out, entry, exit, sIn, length, radius, turn, speed, enterSpeed,
     /** Arc-length -> point + heading. `d` in metres from the entry. */
@@ -271,12 +326,15 @@ export function cornerArc(conn) {
      * the BACKWARD-SMOOTHED profile, so it already accounts for whatever is
      * still to come and the car does not have to brake inside the arc.
      */
-    speedAt(d) {
+    speedAt(d, scale) {
+      const caps = capsFor(scale == null ? 1 : scale);
       const t = clamp(d, 0, length);
       let i = 1;
       while (i < ARC_SAMPLES && cum[i] < t) i++;
-      return Math.min(vCap[i - 1], vCap[i]);
+      return Math.min(caps[i - 1], caps[i]);
     },
+    /** `enterSpeed` for a driver entitled to `scale` times the posted limit. */
+    enterSpeedFor(scale) { return capsFor(scale == null ? 1 : scale)[0]; },
   };
   conn[ARC] = arc;
   return arc;
@@ -787,7 +845,10 @@ export function createTraffic(graph, opts = {}) {
     const yaw0 = pose0.yaw;
 
     /* ---- how fast may I be going? -------------------------------------- */
-    let target = a.phase === 'corner' ? a.arc.speedAt(a.arcS) : a.cruise;
+    /* Both corner caps are read at this agent's own entitlement — see
+       `capsFor`. Without it the arc clamps a pursuer back to the posted limit
+       at every junction and `limitScale` buys nothing but a straight. */
+    let target = a.phase === 'corner' ? a.arc.speedAt(a.arcS, a.limitScale) : a.cruise;
     let hardStop = Infinity;            // metres to a point I must not pass
 
     // (a) a red light, or a box I may not enter yet. FIRST, because whether we
@@ -829,7 +890,7 @@ export function createTraffic(graph, opts = {}) {
     if (a.phase === 'edge' && a.next) {
       const arc = cornerArc(a.next);
       const d = arc.sIn - a.s;
-      if (d < 60) target = Math.min(target, approach(d, arc.enterSpeed, DECEL));
+      if (d < 60) target = Math.min(target, approach(d, arc.enterSpeedFor(a.limitScale), DECEL));
     }
 
     /* ---- integrate ------------------------------------------------------ */
