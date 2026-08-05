@@ -130,9 +130,16 @@ const S = {
   bustFor: 0,
   bustCool: 0,
   lastBust: null,
-  /** Diagnostics, published on registry 'police'. */
+  /* Diagnostics, published on registry 'police' — merged with the pursuit's
+     own counters, which is where `plans`, `commits` and `loops` come from.
+     `replans` USED TO BE HERE AND WAS NEVER INCREMENTED BY ANYTHING. A counter
+     that can only ever read 0 is worse than no counter: the bug report that
+     started this work cited "replans:0 and commits:0" as its proof the per-unit
+     update never ran, and only half of that was evidence. `loops` was here too
+     and was silently shadowed by the pursuit's real one. Both are gone; if you
+     want to know whether units are being driven, read `plans` and `commits`. */
   stats: {
-    spawned: 0, joins: 0, standDowns: 0, replans: 0, loops: 0,
+    spawned: 0, joins: 0, standDowns: 0,
     contact: 0, busts: 0, closest: Infinity, minJoinGap: Infinity,
   },
   offence: null,           // the heat sources — see lib/offences below

@@ -2940,6 +2940,44 @@ const PARK_ON_LANE = () => {
   return { x: +p.x.toFixed(1), z: +p.z.toFixed(1), edge: near.edge.id };
 };
 
+/**
+ * Drop the player on a pursuing unit's own lane, sixteen metres up it.
+ *
+ * The staged version of "the unit caught up", and the one thing that made the
+ * arrest unreachable before 90-police grew a terminal state: a lane-following
+ * car with nothing to do on arrival carries on at cruise. Traced against a
+ * parked target, one second apart — gap 13.8 m, 1.7 m, 15.5 m at 15 m/s, then
+ * a lap of the block. The bust needs 1.2 continuous seconds inside 5.6 m and a
+ * car at cruise is inside a 5.6 m ball for 0.75, so it could never fire.
+ *
+ * Placed SHORT OF THE STOP LINE on purpose. A car stopped in a junction box
+ * freezes every approach to it — traffic.js's hero rule has no timeout, which
+ * is what keeps an AI car off the player's door — and the queue that forms
+ * includes the pursuer. That is a real limit of parking in a junction, and not
+ * what this is measuring.
+ *
+ * Returns null when no pursuing unit is on a long enough straight; the caller
+ * retries, because which unit is where is not this test's subject.
+ */
+const STAGE_AHEAD = () => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), g = R.get('navgraph');
+  for (const a of V.drivers) {
+    if (!a.v.police || !a.ignoreSignals || a.phase !== 'edge' || !a.edge) continue;
+    const limit = Math.min(a.edge.length - 2, (a.edge.stopLine ? a.edge.stopLine.to : a.edge.length) - 8);
+    const s = Math.min(a.s + 16, limit);
+    if (s < a.s + 8) continue;                   // not enough road left ahead
+    const p = g.pointOn(a.edge, s);
+    V.place(p.x, p.z, a.edge.yaw);
+    V.hero.speed = 0;
+    return {
+      gap: +Math.hypot(V.hero.x - a.v.x, V.hero.z - a.v.z).toFixed(1),
+      unitSpeed: +Math.abs(a.speed || 0).toFixed(2),
+    };
+  }
+  return null;
+};
+
 /** A parked car to run into, and a pedestrian to run down. */
 const PICK_TARGETS = () => {
   const M = window.__MIRAGE, R = M.registry;
@@ -3080,14 +3118,47 @@ async function policeSuite(page, check) {
      ball for 0.75. `standoff` counts frames a unit was held back to the
      player's own pace; it being 0 while a unit has closed is the signature of
      exactly that bug coming back. */
-  const arrived = await page.evaluate(POLICE_API);
-  check('a unit that reaches the player holds station instead of driving past',
-    caught || (arrived.stats.standoff > 0 && Number.isFinite(gapTo) && gapTo < 14),
-    caught ? `arrested at ${arrived.lastBust ? arrived.lastBust.gap.toFixed(1) : '?'} m`
-      : `closest ${Number.isFinite(gapTo) ? gapTo.toFixed(1) : 'inf'} m, `
-        + `${arrived.stats.standoff} frame(s) held at the standoff, `
-        + `${arrived.stats.contact} inside 6 m`);
+  /* Whether a unit gets all the way in inside twenty seconds depends on where
+     the call put it — 60 to 190 m of city, with corners — so the arrival is
+     STAGED rather than waited for: the player is dropped on the pursuing unit's
+     own lane, sixteen metres up it, ONCE, and then left completely alone. What
+     is asserted is what the unit does about it, which is the whole of the
+     change and needs no luck at all. */
+  /* The loop above may well have ended in an arrest, which clears the heat and
+     sends every unit home, so this puts a pursuit back on the road before it
+     has anything to stage against. */
+  await page.evaluate(PARK_ON_LANE);
+  await page.evaluate(SET_HEAT, 1);
+  for (let i = 0; i < 24; i++) {
+    if ((await page.evaluate(POLICE_API)).chasing > 0) break;
+    await page.waitForTimeout(500);
+  }
+  const bust0 = (await page.evaluate(POLICE_API)).stats.busts;
+  let ahead = null;
+  for (let i = 0; i < 12 && !ahead; i++) {
+    ahead = await page.evaluate(STAGE_AHEAD);
+    if (!ahead) await page.waitForTimeout(400);
+  }
+  let took = null;
+  for (let i = 0; i < 30 && ahead; i++) {
+    await page.waitForTimeout(300);
+    const a = await page.evaluate(POLICE_API);
+    if (a.stats.busts > bust0) { took = a; break; }
+  }
+  const settled = await page.evaluate(POLICE_API);
+  check('a unit that reaches the player stops on them instead of driving past',
+    !!took,
+    ahead
+      ? (took
+        ? `staged ${ahead.gap} m up its own lane while it was doing `
+          + `${ahead.unitSpeed} m/s; it closed and took them at `
+          + `${took.lastBust.gap.toFixed(1)} m (${settled.stats.standoff} frames held `
+          + `at the standoff)`
+        : `staged ${ahead.gap} m ahead and no arrest followed — `
+          + `${settled.stats.standoff} standoff frame(s), ${settled.stats.contact} inside 6 m`)
+      : 'no pursuing unit on a straight to stage against');
 
+  await page.evaluate(PARK_ON_LANE);
   await page.evaluate(SET_HEAT, 3);
   await page.waitForTimeout(11000);
   const three = await page.evaluate(POLICE_API);
@@ -3206,12 +3277,18 @@ async function policeSuite(page, check) {
     V.hero.speed = 0;
     return { at: { x: u.x, z: u.z }, unit: u.unit };
   });
+  /* AGAINST A BASELINE, NOT AGAINST ZERO. `stats.busts` is cumulative for the
+     session, and since the pursuit grew a terminal state the closing test above
+     routinely ends in an arrest of its own — so `busts > 0` was already true on
+     this loop's first iteration and it broke out before staging anything,
+     reporting the PREVIOUS arrest and a penalty that had not moved. */
+  const before0 = (await page.evaluate(POLICE_API)).stats.busts;
   const staged = joined ? await stage() : null;
   let busted = null;
   for (let i = 0; i < 40; i++) {
     await page.waitForTimeout(150);
     const a = await page.evaluate(POLICE_API);
-    if (a.stats.busts > 0) { busted = a; break; }
+    if (a.stats.busts > before0) { busted = a; break; }
     if (a.chasing > 0) await stage();
   }
   const after = await page.evaluate(() => {
