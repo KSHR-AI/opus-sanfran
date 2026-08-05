@@ -121,8 +121,32 @@ const SPAWN_MAX = 190;
  * BUST_SPEED is deliberately above walking pace and well below traffic speed:
  * 6 m/s is a car that has been cornered, boxed in or stopped. Outrun them and
  * nothing happens, which is the whole point of running.
+ *
+ * A FIXED RADIUS BETWEEN TWO CAR CENTRES IS NOT REACHABLE, AND THAT MADE THE
+ * ARREST IMPOSSIBLE AGAIN — this time for a unit doing everything right.
+ *
+ * `coneGap` in traffic.js measures bumper to bumper (`fwd - a.half - o.half`)
+ * and `stepAgent` hard-stops at GAP_MIN = 1.6 m. So the closest a unit can ever
+ * park behind you, nose to tail, is
+ *
+ *     its half-length + your half-length + 1.6
+ *
+ * which for a cruiser (sedan 4.80 / suv 4.92) behind another car is 6.5 m, and
+ * behind a van (5.85) is 7.0 m. Against BUST_RADIUS = 5.6 the unit that arrives
+ * CORRECTLY is outside the bust radius and can never trigger it. Driven and
+ * measured: stopped dead with the package, four units out, unit 1401 settled at
+ * 6.51 m with standoff=true and held that exact gap for 41 s; the wanted level
+ * then decayed out from under the pursuit and everybody stood down. No arrest.
+ *
+ * So the threshold is the geometry plus a margin, floored at the old constant.
+ * BUST_TOUCH is GAP_MIN plus 0.7 m of slack — enough that "parked on your
+ * bumper" is inside it for every pair of car specs in the district, and it
+ * scales with the cars instead of guessing a number that only holds for two
+ * sedans. The floor keeps the on-foot case exactly where it was: a person's
+ * half-length is 0.35, so the geometry term is 5.1 and BUST_RADIUS still wins.
  */
 const BUST_RADIUS = 5.6;
+const BUST_TOUCH = 2.3;
 const BUST_SPEED = 6.0;
 const BUST_HOLD = 1.2;
 /** After an arrest, nobody may re-arrest inside this many seconds. */
@@ -302,13 +326,17 @@ function targetState() {
     const h = V.hero;
     const sp = V.heroSpeed ? V.heroSpeed() : (h.speed || 0);
     const dir = Math.sign(sp) || 1;
-    return { x: h.x, z: h.z, yaw: h.yaw, speed: Math.abs(sp), dir, inCar: true };
+    /* `half` is what the bust threshold is built out of — see BUST_TOUCH. It is
+       the same half-length traffic.js measures gaps with, so the two agree on
+       what "parked on your bumper" means. */
+    const half = h.spec ? h.spec.len * 0.5 : 2.2;
+    return { x: h.x, z: h.z, yaw: h.yaw, speed: Math.abs(sp), dir, inCar: true, half };
   }
   const p = S.actors && S.actors.player;
   const pos = p && (p.position || (p.group && p.group.position));
   if (!pos) return null;
   const yaw = p.group ? p.group.rotation.y + Math.PI : 0;
-  return { x: pos.x, z: pos.z, yaw, speed: p.speed || 0, dir: 1, inCar: false };
+  return { x: pos.x, z: pos.z, yaw, speed: p.speed || 0, dir: 1, inCar: false, half: 0.35 };
 }
 
 /**
@@ -822,14 +850,20 @@ function arrest(gap) {
 function tickArrest(dt, t) {
   if (S.bustCool > 0) { S.bustCool -= dt; S.bustFor = 0; return; }
   if (!t) { S.bustFor = 0; return; }
-  let gap = Infinity;
+  /* The nearest unit measured against ITS OWN reach — an suv parks further from
+     your centre than a sedan does for the same bumper gap, so the threshold is
+     per unit and the closest one is the one whose reach it is nearest to
+     entering. See BUST_TOUCH for why a single constant could not be met. */
+  let gap = Infinity, reach = BUST_RADIUS, best = Infinity;
   for (const r of S.fleet) {
     if (!r.pursuing) continue;
     const d = Math.hypot(r.v.x - t.x, r.v.z - t.z);
-    if (d < gap) gap = d;
+    const half = r.v.spec ? r.v.spec.len * 0.5 : 2.4;
+    const at = Math.max(BUST_RADIUS, half + (t.half || 0) + BUST_TOUCH);
+    if (d - at < best) { best = d - at; gap = d; reach = at; }
   }
   // Getting away is not being arrested, and neither is a unit two lanes over.
-  if (gap > BUST_RADIUS || t.speed > BUST_SPEED) {
+  if (gap > reach || t.speed > BUST_SPEED) {
     // Bleed rather than reset: a car that bumps you, drops back a metre for a
     // frame and closes again is one arrest, not the start of a new one.
     S.bustFor = Math.max(0, S.bustFor - dt * 2);
