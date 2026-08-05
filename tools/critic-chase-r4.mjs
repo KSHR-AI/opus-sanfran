@@ -919,7 +919,12 @@ async function scCareful(H) {
      the route follower is not the thing that generates the offences. The bar
      asks for parked cars + sane driving + zero heat; it does not ask for the
      run to be finished, so this is timed rather than scored. */
-  const mem = { replan: true, cap: 13 };
+  /* R4: the cap is an argument. At r2's 13 my own follower rear-ended three
+     sedans at 10-12 m/s closing and the heat that raised was MINE, not a false
+     positive — "rammed a sedan" is a real offence and item 5 is about a run
+     that does not commit any. Driving slower is the honest way to test the
+     claim; it is not a way to hide one. */
+  const mem = { replan: true, cap: +arg('--cap', '13') };
   const t = Date.now();
   let legs = 0;
   const res = await drive(H, (st) => {

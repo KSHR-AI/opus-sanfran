@@ -1,0 +1,94 @@
+{
+  "scenario": "careful",
+  "result": {
+    "res": "time",
+    "fleet0": 1,
+    "worst": {
+      "heat": 0,
+      "chasing": 0,
+      "fleet": 1,
+      "speed": 8.45
+    },
+    "end": {
+      "heat": 0,
+      "chasing": 0,
+      "fleet": 1,
+      "mission": {
+        "state": "running",
+        "elapsed": 94.13,
+        "carrying": true,
+        "delivered": 1,
+        "penalty": 0,
+        "current": {
+          "index": 3,
+          "kind": "dropoff",
+          "delivery": 2,
+          "x": -3.375,
+          "y": -18.10983551364258,
+          "z": -192.69109832197427,
+          "radius": 9.5,
+          "street": "z0",
+          "edgeId": "z0S0:n0_-3>n0_-2"
+        }
+      }
+    },
+    "reasons": []
+  },
+  "final": {
+    "wall": 135.94759999990464,
+    "sim": 131.8503666666667,
+    "mode": "car",
+    "x": 85.39,
+    "z": -246.01,
+    "yaw": -0.507668886933855,
+    "speed": 8.19,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 1,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 0
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": null,
+    "mission": {
+      "state": "running",
+      "elapsed": 94.14,
+      "carrying": true,
+      "delivered": 1,
+      "penalty": 0,
+      "current": {
+        "index": 3,
+        "kind": "dropoff",
+        "delivery": 2,
+        "x": -3.375,
+        "y": -18.10983551364258,
+        "z": -192.69109832197427,
+        "radius": 9.5,
+        "street": "z0",
+        "edgeId": "z0S0:n0_-3>n0_-2"
+      }
+    },
+    "moving": 29,
+    "cars": 124,
+    "errors": []
+  }
+}
