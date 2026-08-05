@@ -103,6 +103,40 @@ const CUT_LEAD_MAX = 11;
 const PURSUIT_LIMIT_SCALE = 2.6;
 /** And what an off-duty patrol car drives at. */
 const PATROL_LIMIT_SCALE = 1.0;
+/**
+ * HOW HARD A PURSUIT CAR GETS BACK UP TO SPEED — the other half of the
+ * entitlement, and for two rounds the missing half.
+ *
+ * PURSUIT_MIN_SPEED floors a cruiser's ENTITLEMENT at 30 m/s against a player
+ * car that tops out at 24.4. That is a 5.6 m/s advantage on paper and it was
+ * worth nothing at all: measured across 227 samples of a driven chase, mean
+ * cruise 30.99, mean actual speed 8.63, and the fraction of samples at even
+ * 85% of cruise was EXACTLY ZERO. The cop-speed column of a flee trace says
+ * why on its own — 4.9, 6.0, 9.3, 12.6, 16.0, 19.3, then 0, then 2.1, 5.4,
+ * 8.6, 11.9. That is a clean 3.1 m/s^2 ramp, ACCEL to the decimal, restarted
+ * from nothing every six seconds.
+ *
+ * The arithmetic is the whole bug. At ACCEL = 3.1 a car leaving a corner at
+ * 5 m/s needs (30^2 - 5^2) / (2 * 3.1) = 141 m to reach 30. A block in this
+ * district is 76 m, which buys sqrt(25 + 2 * 3.1 * 76) = 22.3 m/s at the
+ * absolute theoretical best — under the player's 24.4 before a single blocker,
+ * junction hold or corner is counted, and 30% of samples had a blocker inside
+ * 25 m. Every interruption cost more road than a block provides, so a cruiser
+ * sawtoothed between 5 and 16 m/s for ever while the player held 24.3 flat.
+ *
+ * 2.0 gives 6.2 m/s^2, which needs (900 - 25) / 12.4 = 70.6 m — inside one
+ * block, so a unit that is interrupted at a junction is back at its
+ * entitlement before the next one. That is the number this is chosen at: not
+ * "faster", but "recovers within the length of road it is given".
+ *
+ * IT IS NOT A LICENCE TO GO FASTER. The cap is still PURSUIT_LIMIT_SCALE and
+ * PURSUIT_MIN_SPEED; corners are still governed by the arc's own curvature
+ * term, which is deliberately unscaled, so cornering is still how you shake
+ * one off. Braking is not scaled either — see the integrator in traffic.js.
+ * This only closes the gap between what a pursuit car is allowed to do and
+ * what it manages to do.
+ */
+const PURSUIT_ACCEL_SCALE = 2.0;
 /** Where a new unit comes from: at least this far from the player, at most this. */
 const SPAWN_MIN = 48;
 const SPAWN_MAX = 190;
@@ -463,6 +497,10 @@ function joinPursuit(rec) {
   rec.chaseScale = PURSUIT_LIMIT_SCALE;
   a.pursuitScale = PURSUIT_LIMIT_SCALE;
   a.limitScale = PURSUIT_LIMIT_SCALE;
+  /* And the entitlement is worth having. traffic.js honours `accelScale` at the
+     integrator; without it `limitScale` is a number no unit ever reaches on a
+     76 m grid. See PURSUIT_ACCEL_SCALE. */
+  a.accelScale = PURSUIT_ACCEL_SCALE;
   a.route = null;
   rec.committedNext = null;
   S.stats.joins++;
@@ -476,6 +514,12 @@ function standDown(rec, why = 'heat cleared') {
   if (a) {
     a.ignoreSignals = false;
     a.limitScale = PATROL_LIMIT_SCALE;
+    /* AND IT DRIVES LIKE A CAR AGAIN. Same class of leak as `passLat` and
+       `held` below: a flag the pursuit set is the pursuit's to put back, and a
+       stood-down cruiser that keeps 6.2 m/s^2 is a civilian agent pulling away
+       from every light like nothing else in the district for the rest of the
+       session. */
+    a.accelScale = 1;
     a.pursuitScale = null;
     a.route = null;
     // A unit that stands down mid-overtake would ride the wrong side of the

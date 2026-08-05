@@ -364,6 +364,24 @@ export class Driver {
     /** Per-driver multiplier on the posted limit — a street of identical
      *  speeds reads as a conveyor belt, not as traffic. */
     this.limitScale = opts.limitScale != null ? opts.limitScale : 1;
+    /**
+     * Per-driver multiplier on ACCEL — how hard this car may get back up to its
+     * entitlement. Not the same handle as `limitScale` and not substitutable
+     * for it: one says how fast you may END UP going, the other how long you
+     * take to get there, and on a 76 m grid the second is what decides whether
+     * the first is ever reached.
+     *
+     * Measured on a pursuing unit entitled to 30 m/s (cruise 30.99 across 227
+     * samples of a driven chase): mean speed 8.63, and NOT ONE SAMPLE above
+     * 85% of cruise. At ACCEL = 3.1 a car leaving a corner at 5 m/s needs
+     * (900 - 25) / (2 * 3.1) = 141 m to reach 30, and a block here is 76 m —
+     * so the entitlement was unreachable by construction, and every blocker,
+     * junction hold and corner reset a ramp that could not finish before the
+     * next one. See the block comment on PURSUIT_ACCEL_SCALE in 90-police.js.
+     *
+     * Default 1 leaves the ~40 civilian agents bit-identical.
+     */
+    this.accelScale = opts.accelScale != null ? opts.accelScale : 1;
     /** Lateral offset inside the lane, metres, +ve to the right. */
     this.jitter = opts.jitter || 0;
     /* The offset actually applied, eased toward `jitter` on a straight and
@@ -896,7 +914,11 @@ export function createTraffic(graph, opts = {}) {
     /* ---- integrate ------------------------------------------------------ */
     target = Math.max(0, target);
     const dv = target - a.speed;
-    a.speed += clamp(dv, -DECEL_HARD * dt, ACCEL * dt);
+    /* Braking is NOT scaled. A car that could stop harder than DECEL_HARD would
+       be able to enter a box it has no room to clear on the promise of pulling
+       up inside it, and `noRoom` is the rule that keeps this district from
+       seizing. Only the throttle side is a per-driver entitlement. */
+    a.speed += clamp(dv, -DECEL_HARD * dt, ACCEL * (a.accelScale || 1) * dt);
     if (a.speed < 0.02) a.speed = 0;
     let d = a.speed * dt;
     if (d > hardStop) { d = Math.max(0, hardStop); a.speed = 0; }
