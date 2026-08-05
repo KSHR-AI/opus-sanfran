@@ -1,0 +1,85 @@
+{
+  "scenario": "traffic",
+  "result": {
+    "note": [
+      "during: heat staged with heat.raise(3); after: police.standDown() + heat.clear()"
+    ],
+    "before": {
+      "label": "before",
+      "mean": 26.1,
+      "min": 21,
+      "cars": 124,
+      "rows": 40
+    },
+    "during": {
+      "mean": 25.7,
+      "min": 20,
+      "peakChasing": 4,
+      "rows": 169
+    },
+    "after": {
+      "label": "after",
+      "mean": 24,
+      "min": 18,
+      "cars": 128,
+      "rows": 40
+    }
+  },
+  "final": {
+    "wall": 73.648,
+    "sim": 70.79226666666668,
+    "mode": "car",
+    "x": -5.34,
+    "z": -20.35,
+    "yaw": 4.472078226210571,
+    "speed": 0,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 5,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 0
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": null,
+    "mission": {
+      "state": "idle",
+      "elapsed": 0,
+      "carrying": false,
+      "delivered": 0,
+      "penalty": 0,
+      "current": {
+        "index": 0,
+        "kind": "pickup",
+        "delivery": 1,
+        "x": -58.98366744953673,
+        "y": -15.501328042862319,
+        "z": -167.9,
+        "radius": 9.5,
+        "street": "x-2",
+        "edgeId": "x-2W0:n0_-2>n-1_-2"
+      }
+    },
+    "moving": 21,
+    "cars": 128,
+    "errors": []
+  }
+}
