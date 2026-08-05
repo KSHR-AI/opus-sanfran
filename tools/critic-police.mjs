@@ -460,10 +460,15 @@ async function main() {
             rec('WEDGED — abandoning the car and taking another, the way a player would', { at: st.hero });
             await setKeys([]); await tap('KeyE'); await page.waitForTimeout(300);
             await walkTo(st.hero.x + 14, st.hero.z + 14, 3, 12000);
-            const got = await seat('parked', 60000);
+            let got = await seat('parked', 60000);
+            if (!got) {
+              // Nothing within reach here — walk a block and try again rather
+              // than ending a run that is still perfectly winnable.
+              await walkTo(st.hero.x - 25, st.hero.z - 25, 3, 20000);
+              got = await seat('parked', 60000);
+            }
             rec('bailed to another car', { got });
             stuckN = 0; mem.detour = null; mem.replan = true;
-            if (!got) return 'wedged';
           }
         }
       } else if (!mem.unstick) stuckAcc = 0;
