@@ -197,51 +197,6 @@ const CLOSE_IN = 34;
  *  half of the chase the player wins by flooring it — and none of it on the
  *  half the player wins by driving well. */
 const PURSUIT_MIN_SPEED = 36;
-/**
- * WHAT 36 COSTS AT THE OTHER END, AND THE TWO CEILINGS THAT PAY IT BACK.
- *
- * 36 is the number that made "they never catch you" false. It also made "you can
- * get away by driving well" false, and for a reason that is arithmetic and not
- * taste: the escape gate is 105 m of daylight HELD for 7 s, and a flat 48%
- * speed advantage erases 105 m of daylight in about three seconds. Measured, by
- * a critic driving it: the gap was opened to 99 m at t=4.1 and was back to
- * 24.6 m at t=7.2 with the nearest unit reading 35.13 m/s. Nothing the player
- * does with the wheel survives that, so item 3 was unwinnable — which is exactly
- * as broken as item 1 was.
- *
- * So the entitlement is not one number, it is three, chosen by what the pursuit
- * CURRENTLY KNOWS. `rec.losing` and `rec.blind` are written by 90-police, which
- * owns both facts.
- *
- *   36  THEY HAVE YOU. Every unit is inside the evade radius. Unchanged; this
- *       is the run-down and it is the whole of item 1.
- *
- *   26  THEY ARE LOSING YOU BUT CAN STILL SEE YOU. `losing` is a fact about the
- *       WHOLE pursuit — tickEscape clears it the moment the NEAREST unit is
- *       inside EVADE_REGAIN — so this can only ever apply when every unit is
- *       past 85 m. 26 is a shade over the hero car's 24.4 terminal: a straight
- *       is still slowly lost by the player, but it is lost over twenty seconds
- *       and not three, which is long enough for a 7 s hold to fill. NOTE THIS IS
- *       A CEILING AND NOT A FLOOR. The critic's patch wrote it as another term
- *       of the same Math.max, which on the 13.4 streets leaves chaseScale 2.6 =
- *       34.8 m/s untouched and fixes nothing on the wide pair.
- *
- *   18  THEY ARE LOSING YOU AND CANNOT SEE YOU. A unit with no line of sight is
- *       driving to where you WERE (90-police feeds plan() the last-seen point),
- *       and it does that at a searching speed rather than a pursuit speed. This
- *       is the one that actually makes item 3 reachable, and it is the one the
- *       bar names: "corners, the slow street, breaking line of sight."
- *
- * WHY THE CEILINGS CANNOT TOUCH ITEM 1. The critic's flee traces close the gap
- * head-on, not from behind: 145 -> 85 m in 3.2 s while the player held 24.3
- * is a 19 m/s net closure that no tail can produce — it is a cut unit ahead and
- * the player driving into it, and the cop-speed column over those samples reads
- * 20.5, 21.5, 22.8. Both ceilings are ABOVE what the pack realises on that
- * geometry, so they take nothing off it; and a unit on the same street as the
- * player, ahead or behind, is by construction never `blind`.
- */
-const PURSUIT_LOST_SPEED = 26;
-const PURSUIT_SEARCH_SPEED = 18;
 /** ...and the gap it settles at. Inside BUST_RADIUS, so contact actually holds. */
 const STANDOFF = 4.2;
 /** How hard it converges on that, per second. */
@@ -385,12 +340,7 @@ export function createPursuit(graph) {
      * governed by the arc, and traffic and the box rules are untouched. It only
      * removes the case where a slow street makes the chase unloseable-in-reverse. */
     const lim = (a.edge && a.edge.speedLimit) || 13;
-    let scale = Math.max(rec.chaseScale || a.limitScale || 1, PURSUIT_MIN_SPEED / lim);
-    /* ...and the two ceilings that pay 36 back. See PURSUIT_LOST_SPEED. These
-       are Math.min, i.e. absolute speeds like the floor above and not another
-       multiple of a street: a ceiling written as a floor is not a ceiling. */
-    const ceiling = rec.blind ? PURSUIT_SEARCH_SPEED : rec.losing ? PURSUIT_LOST_SPEED : 0;
-    if (ceiling) scale = Math.min(scale, ceiling / lim);
+    const scale = Math.max(rec.chaseScale || a.limitScale || 1, PURSUIT_MIN_SPEED / lim);
     /* Mid-corner `cruise` is not consulted — `arc.speedAt` governs — so there
        is nothing to clamp and writing limitScale there would only be a value
        the next edge inherits. */

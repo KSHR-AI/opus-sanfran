@@ -270,43 +270,6 @@ const ACQUIRE_DIST = 45;
 const EVADE_DIST = 105;
 const EVADE_REGAIN = 85;
 const EVADE_HOLD = 7.0;
-/**
- * AND THE THING THAT MAKES THE DISTANCE GATE WINNABLE: WHETHER THEY CAN SEE YOU.
- *
- * A gate written purely in metres cannot tell the two halves of the bar apart.
- * Item 1 says flooring it down a straight must not work; item 3 says cornering
- * must. But cornering is SLOW — the critic's three escape attempts averaged
- * 12.0, 4.6 and 7.1 m/s against the car's 24.4 terminal — so any pack fast
- * enough to reel in a straight-line runner is far more than fast enough to reel
- * in someone taking corners, and no choice of EVADE_DIST / EVADE_REGAIN / HOLD
- * separates them. Widening the band to give a 12 m/s driver 7 s of margin needs
- * an 85 m band, which hands the 24.4 m/s straight-line runner the escape twice
- * over. Measured against the r4 flee trace: at EVADE_REGAIN 56 the straight-line
- * run is "losing" for 12 continuous seconds. The band is not the knob.
- *
- * Line of sight is, because it is the one quantity that differs between the two:
- * a player flooring it down the hero street is in plain view the whole way, and
- * a player who has taken two corners is not. So sight is what decides whether a
- * unit is chasing YOU or chasing WHERE YOU WERE — see PURSUIT_SEARCH_SPEED.
- *
- * HOW IT IS TESTED. This district is a grid of straight streets between solid
- * blocks, so "is there a building in the way" is exactly "does the straight line
- * between us leave the carriageway", which `terrain.isRoad` answers directly and
- * cheaply. No raycast, no scene traversal: SIGHT_DIST / SIGHT_STEP samples of a
- * couple of comparisons each, for pursuing units only. Sampling STARTS at the
- * unit and stops short of the target because the target is in a car on a road by
- * construction and the unit is too.
- *
- * SIGHT_NEAR exists so a unit that is on top of you can never be blind — there
- * is no room for a block between two cars 12 m apart, and a false "blind" there
- * would drop a unit to searching speed in the middle of an arrest.
- *
- * WITHOUT TERRAIN there is no occlusion test, and the honest default is that
- * they CAN see you: a missing module must not hand the player a free escape.
- */
-const SIGHT_DIST = 150;
-const SIGHT_STEP = 5;
-const SIGHT_NEAR = 12;
 /** Closer than this to the target, a unit stops trying to go round traffic:
  *  the only thing left in front of it is the person it has cornered. */
 const OVERTAKE_UNTIL = 8.0;
@@ -640,10 +603,6 @@ function standDown(rec, why = 'heat cleared') {
   }
   rec.lat = 0; rec.passing = null; rec.passFor = 0; rec.cool = 0;
   rec.standoff = false; rec.chaseScale = 0;
-  /* What it knew goes with the call. A unit that stands down blind and is later
-     re-dispatched must not start the new pursuit driving to a corner it
-     remembers from the old one. */
-  rec.losing = false; rec.blind = false; rec.lastSeen = null;
   if (!rec.pursuing) return;
   rec.pursuing = false;
   rec.role = 'patrol';
@@ -1105,49 +1064,6 @@ function shedStar(gap) {
 }
 
 /**
- * Can this unit see the target? See SIGHT_DIST — grid-city occlusion, done by
- * asking whether the straight line between the two ever leaves the road.
- */
-function hasSight(r, t) {
-  const dx = t.x - r.v.x, dz = t.z - r.v.z;
-  const d = Math.hypot(dx, dz);
-  if (d > SIGHT_DIST) return false;
-  if (d <= SIGHT_NEAR) return true;
-  if (!S.onRoad) return true;
-  const n = Math.ceil(d / SIGHT_STEP);
-  for (let i = 1; i < n; i++) {
-    const u = i / n;
-    if (!S.onRoad(r.v.x + dx * u, r.v.z + dz * u)) return false;
-  }
-  return true;
-}
-
-/**
- * What this unit is driving at: the player, or the last place it saw them.
- *
- * A blind unit is NOT given the live target with a smaller number attached to
- * it — that would still be perfect knowledge, just slower, and a pursuit that
- * homes exactly on a player it cannot see closes the 20 m between EVADE_DIST
- * and EVADE_REGAIN in a couple of seconds no matter what speed it is capped at.
- * It is given the corner it last saw them take, which is the whole mechanic:
- * turn twice and the pack commits to the first turn.
- *
- * `speed: 0` on the stale target matters as much as the point does — plan()
- * extrapolates a cut unit's lead off the target's velocity, and extrapolating a
- * remembered velocity forward for eleven seconds is how a blind unit would
- * accidentally guess right.
- */
-function aimFor(r, t, sees, elapsed) {
-  if (sees) {
-    r.sawAt = elapsed;
-    r.lastSeen = { x: t.x, z: t.z, yaw: t.yaw, dir: t.dir || 1, speed: 0 };
-    return t;
-  }
-  if (!r.blind || !r.lastSeen) return t;
-  return r.lastSeen;
-}
-
-/**
  * The evade window. Returns the gap the HUD reads.
  *
  * The gap is over PURSUING units only: a cruiser that has already stood down is
@@ -1247,10 +1163,6 @@ export function install(ctx) {
         hasDriver: !!driverOf(r),
         /** True while the unit is holding station on the target — see closeIn. */
         standoff: !!r.standoff,
-        /** What it knows: whether the pursuit has lost you, and whether THIS
-         *  unit can see you. `blind` is the pair of them — see SIGHT_DIST. */
-        losing: !!r.losing,
-        blind: !!r.blind,
       }));
     },
     /** How many are actually on the player right now. */
@@ -1418,16 +1330,7 @@ export function update(ctx, dt) {
         // The player stole this cruiser, or it was otherwise unseated: it is not
         // a unit any more.
         if (!a) { standDown(r, 'lost its driver'); continue; }
-        /* WHAT THIS UNIT KNOWS, decided before anything is planned with it.
-           `losing` is a fact about the whole pursuit and comes straight off
-           tickEscape — it is true only when the NEAREST unit is past
-           EVADE_REGAIN, so nothing near the player is ever slowed by it. Sight
-           is per unit. Both are read by closeIn(); see PURSUIT_LOST_SPEED. */
-        const sees = hasSight(r, t);
-        r.losing = S.losing;
-        r.blind = S.losing && !sees;
-        const aim = aimFor(r, t, sees, S.ctx.time.elapsed);
-        S.pursuit.plan(r, a, aim, d);
+        S.pursuit.plan(r, a, t, d);
         /* ...drive the last twenty metres to the PLAYER'S pace rather than the
            lane's, so a unit that catches somebody stops on them instead of
            sailing through at cruise and taking a lap of the block. This is what
