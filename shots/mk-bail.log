@@ -1,0 +1,39 @@
+opening http://127.0.0.1:50413/index.html  scenario=break
+  · [mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]
+  · [mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]
+  · [50-vehicles-traffic] AI traffic wired to the collision world (enabled=true) — peds, the player and static footprints are now things an AI car brakes for. The actor half is live only once gameplay is awake; see trafficSensor.
+  · [70-gameplay] installed — start mode=foot, foot locomotion owned by 60-actors
+  · [80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet
+  · [80-mission] installed — 3 deliveries, seed "mirage-sf", dormant until the first input
+  · [90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit
+  · [90-police] installed — night=false, lights=false
+  · [70-gameplay] collision world: 1587 static footprints (646 cylinders, 27 off the grid) in 1718 grid cells, built in 2.90 ms, 11 pedestrians unstuck from walls
+  · [mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0
+  · [70-gameplay] engaged in foot mode
+  · [80-mission] awake — objective 0: pickup at -59.0, -167.9
+[0.2s] boot {"mode":"foot","player":{"x":0.39,"z":0.59},"objective":0,"fleet":1}
+  · [70-gameplay] WANTED 1 — boost-occupied: boosted a moving sedan at 6.5 m/s
+  · [70-gameplay] entered sedan at 3.4 m (OCCUPIED — driver evicted, wanted level up)
+[7.1s] BOOSTED {"key":"sedan","heat":1,"stars":1,"wasMoving":6.08}
+  · [90-police] unit 1402 joining the pursuit at 90, 46
+  · [80-mission] RUN STARTED — 3 deliveries, clock running
+  · [80-mission] picked up package 1/3 on the move at -59.0, -167.9 — t=00:00.0
+  · [80-mission] DELIVERED 1/3 on the move — t=00:19.1
+  · [80-mission] picked up package 2/3 on the move at 86.1, -342.3 — t=00:41.4
+[81.2s] stuck — reversing {"at":{"x":95.65,"z":-343.43,"yaw":-4.907,"speed":0.04,"key":"sedan","police":false}}
+  · [90-police] unit 1402 standing down — heat cleared
+  · [70-gameplay] WANTED 1 — ped-hit: ran a pedestrian down at 11 m/s
+  · [90-police] unit 1402 joining the pursuit at 86, -372
+  · [80-mission] DELIVERED 2/3 on the move — t=01:12.6
+  · [70-gameplay] WANTED 2 — ram-vehicle: rammed a sedan at 14 m/s closing
+  · [90-police] unit 1401 pulling off the kerb
+  · [90-police] unit 1401 joining the pursuit at 3, -3
+[132.9s] bailing out on foot {"gap":29.36,"chasing":2,"heat":{"level":2.744,"stars":2,"since":9.44,"n":8}}
+  · [70-gameplay] stepped out at -90.2, -52.1
+[133.2s] out {"mode":"foot","player":{"x":-90.23,"z":-52.09},"gap":27.53}
+  · [90-police] unit 1401 standing down — lost the suspect
+  · [90-police] unit 1402 standing down — lost the suspect
+  · [90-police] LOST THEM — wanted level clear at 95 m
+[193.3s] foot chase end {"mode":"foot","heat":{"level":0,"stars":0,"since":0,"n":9},"chasing":0,"gap":null,"escape":{"losing":false,"held":0,"needs":6,"acquired":false,"at":90,"regain":72,"acquire":45,"shed":1,"escapes":1,"lostAt":158.1},"stats
+
+wrote shots/mk-break-bail.json
