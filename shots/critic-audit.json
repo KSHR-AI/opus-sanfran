@@ -1,0 +1,224 @@
+{
+ "scenario": "audit",
+ "url": "http://127.0.0.1:64403/index.html",
+ "log": [
+  {
+   "at": 0.09,
+   "what": "boot",
+   "mode": "foot",
+   "heat": 0,
+   "police": {
+    "fleet": 1,
+    "chasing": 0
+   },
+   "objective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   }
+  },
+  {
+   "at": 0.11,
+   "what": "lane audit",
+   "sampled": 2016,
+   "blocked": 0,
+   "first": []
+  }
+ ],
+ "shots": [],
+ "phases": {
+  "laneAudit": {
+   "pts": 2016,
+   "bad": [],
+   "badCount": 0,
+   "stats": {
+    "ready": true,
+    "statics": 1587,
+    "props": 646,
+    "oriented": 27,
+    "buildings": 659,
+    "cells": 1718,
+    "dynamics": 161,
+    "buildMs": 1.3,
+    "queries": 456,
+    "frames": 6,
+    "meanUs": 400,
+    "maxUs": 1400,
+    "lastUs": 100,
+    "pedsUnstuck": 11,
+    "pedsTurnedAround": 0
+   }
+  }
+ },
+ "console": [
+  {
+   "t": 1785900909524,
+   "type": "log",
+   "text": "[mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]"
+  },
+  {
+   "t": 1785900911632,
+   "type": "log",
+   "text": "[80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet"
+  },
+  {
+   "t": 1785900911633,
+   "type": "log",
+   "text": "[80-mission] installed — 3 deliveries, seed \"mirage-sf\", dormant until the first input"
+  },
+  {
+   "t": 1785900911645,
+   "type": "log",
+   "text": "[90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit"
+  },
+  {
+   "t": 1785900911646,
+   "type": "log",
+   "text": "[90-police] installed — night=false, lights=false"
+  },
+  {
+   "t": 1785900912846,
+   "type": "log",
+   "text": "[mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0"
+  },
+  {
+   "t": 1785900913581,
+   "type": "log",
+   "text": "[80-mission] awake — objective 0: pickup at -59.0, -167.9"
+  }
+ ],
+ "result": "audit",
+ "wallSeconds": 0.11,
+ "final": {
+  "t": 4314.100000143051,
+  "mode": "foot",
+  "seated": false,
+  "hero": {
+   "x": 3.38,
+   "z": -1.05,
+   "yaw": 3.141592653589793,
+   "speed": 0,
+   "key": "coupe"
+  },
+  "player": {
+   "x": 0.39,
+   "z": 0.6
+  },
+  "mission": {
+   "state": "idle",
+   "elapsed": 0,
+   "delivered": 0,
+   "carrying": false,
+   "current": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   },
+   "best": null,
+   "final": null,
+   "penalty": 0
+  },
+  "heat": {
+   "level": 0,
+   "stars": 0,
+   "sinceRaise": 0,
+   "reasons": []
+  },
+  "police": {
+   "chasing": 0,
+   "fleet": 1,
+   "wanted": 0,
+   "gap": null,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": false,
+     "role": "patrol",
+     "x": 6.25,
+     "z": -4.4,
+     "speed": 0,
+     "hasDriver": false,
+     "standoff": false
+    }
+   ],
+   "closing": {
+    "held": 0,
+    "needs": 1.2,
+    "cool": 0
+   },
+   "escape": {
+    "losing": false,
+    "held": 0,
+    "needs": 6,
+    "acquired": false,
+    "at": 90,
+    "regain": 72,
+    "acquire": 45,
+    "shed": 0,
+    "escapes": 0,
+    "lostAt": null
+   },
+   "stats": {
+    "spawned": 1,
+    "joins": 0,
+    "standDowns": 0,
+    "contact": 0,
+    "busts": 0,
+    "closest": null,
+    "minJoinGap": null,
+    "shed": 0,
+    "escapes": 0,
+    "joinsHeldOff": 0,
+    "plans": 0,
+    "commits": 0,
+    "loops": 0,
+    "sameEdgeAhead": 0,
+    "noRoute": 0,
+    "cutPlans": 0,
+    "overtakes": 0,
+    "closing": 0,
+    "standoff": 0,
+    "declined": {
+     "noBlock": 0,
+     "movingOn": 0,
+     "debounce": 0,
+     "notClear": 0,
+     "cooling": 0,
+     "corner": 0
+    }
+   },
+   "offences": {
+    "peds": 0,
+    "rams": 0,
+    "speeds": 0,
+    "speedingFor": 0,
+    "longestSpeedingWindow": 0,
+    "threshold": 23.2,
+    "needs": 15,
+    "armed": true
+   },
+   "lastBust": null,
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED  "
+   }
+  },
+  "carsTotal": 124,
+  "errors": [],
+  "hudText": " 0 / 3 DELIVERED\n00:00.0\nCOLLECT · 179 m\nBEST --:--.-\nWANTED "
+ }
+}

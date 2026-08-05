@@ -1,0 +1,412 @@
+{
+ "scenario": "careful",
+ "url": "http://127.0.0.1:65116/index.html",
+ "log": [
+  {
+   "at": 0.06,
+   "what": "boot",
+   "mode": "foot",
+   "heat": 0,
+   "police": {
+    "fleet": 1,
+    "chasing": 0
+   },
+   "objective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   }
+  },
+  {
+   "at": 0.3,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "coupe",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": []
+  },
+  {
+   "at": 0.52,
+   "what": "objective",
+   "index": 0,
+   "kind": "pickup",
+   "delivered": 0,
+   "elapsed": 0,
+   "carrying": false,
+   "heat": 0
+  },
+  {
+   "at": 29.24,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 0.03,
+   "carrying": true,
+   "heat": 0
+  },
+  {
+   "at": 14.84,
+   "what": "HEAT RAISED on the careful run",
+   "level": 1,
+   "reasons": [
+    {
+     "reason": "ped-hit",
+     "amount": 1,
+     "note": "ran a pedestrian down at 4 m/s",
+     "at": 44.02,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 55.43,
+   "what": "objective",
+   "index": 2,
+   "kind": "pickup",
+   "delivered": 1,
+   "elapsed": 26.23,
+   "carrying": false,
+   "heat": 0.874
+  },
+  {
+   "at": {
+    "x": 86.49,
+    "z": -389.06,
+    "yaw": 0.9931557147459605,
+    "speed": 0.18,
+    "key": "coupe"
+   },
+   "what": "stuck — reversing",
+   "n": 1,
+   "chasing": 0
+  },
+  {
+   "at": {
+    "x": 86.55,
+    "z": -389.2,
+    "yaw": 0.9634299212770501,
+    "speed": 0.18,
+    "key": "coupe"
+   },
+   "what": "stuck — reversing",
+   "n": 2,
+   "chasing": 0
+  },
+  {
+   "at": 485.83,
+   "what": "objective",
+   "index": 3,
+   "kind": "dropoff",
+   "delivered": 1,
+   "elapsed": 62.84,
+   "carrying": true,
+   "heat": 0
+  },
+  {
+   "at": 503.24,
+   "what": "objective",
+   "index": 4,
+   "kind": "pickup",
+   "delivered": 2,
+   "elapsed": 80.25,
+   "carrying": false,
+   "heat": 0
+  },
+  {
+   "at": 523.65,
+   "what": "objective",
+   "index": 5,
+   "kind": "dropoff",
+   "delivered": 2,
+   "elapsed": 100.66,
+   "carrying": true,
+   "heat": 0
+  },
+  {
+   "at": {
+    "x": -80.92,
+    "z": 54.76,
+    "yaw": 1.781797761333153,
+    "speed": 0.01,
+    "key": "coupe"
+   },
+   "what": "stuck — reversing",
+   "n": 3,
+   "chasing": 0
+  },
+  {
+   "at": 603.96,
+   "what": "careful run ended",
+   "res": "complete",
+   "state": "complete",
+   "delivered": 3,
+   "elapsed": 160.78,
+   "final": 160.783,
+   "heat": 0
+  }
+ ],
+ "shots": [
+  "shots/critic-run-final/careful-00-seated.png",
+  "shots/critic-run-final/careful-01-obj0.png",
+  "shots/critic-run-final/careful-02-obj1.png",
+  "shots/critic-run-final/careful-03-obj2.png",
+  "shots/critic-run-final/careful-04-obj3.png",
+  "shots/critic-run-final/careful-05-obj4.png",
+  "shots/critic-run-final/careful-06-obj5.png",
+  "shots/critic-run-final/careful-07-end.png"
+ ],
+ "phases": {
+  "firstHeat": {
+   "at": 14.84,
+   "level": 1,
+   "reasons": [
+    {
+     "reason": "ped-hit",
+     "amount": 1,
+     "note": "ran a pedestrian down at 4 m/s",
+     "at": 44.02,
+     "level": 1
+    }
+   ]
+  }
+ },
+ "console": [
+  {
+   "t": 1785903765316,
+   "type": "log",
+   "text": "[mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]"
+  },
+  {
+   "t": 1785903765946,
+   "type": "log",
+   "text": "[mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]"
+  },
+  {
+   "t": 1785903767827,
+   "type": "log",
+   "text": "[80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet"
+  },
+  {
+   "t": 1785903767827,
+   "type": "log",
+   "text": "[80-mission] installed — 3 deliveries, seed \"mirage-sf\", dormant until the first input"
+  },
+  {
+   "t": 1785903767835,
+   "type": "log",
+   "text": "[90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit"
+  },
+  {
+   "t": 1785903767836,
+   "type": "log",
+   "text": "[90-police] installed — night=false, lights=false"
+  },
+  {
+   "t": 1785903768621,
+   "type": "log",
+   "text": "[mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0"
+  },
+  {
+   "t": 1785903769334,
+   "type": "log",
+   "text": "[80-mission] awake — objective 0: pickup at -59.0, -167.9"
+  },
+  {
+   "t": 1785903798529,
+   "type": "log",
+   "text": "[80-mission] RUN STARTED — 3 deliveries, clock running"
+  },
+  {
+   "t": 1785903798529,
+   "type": "log",
+   "text": "[80-mission] picked up package 1/3 on the move at -59.0, -167.9 — t=00:00.0"
+  },
+  {
+   "t": 1785903816847,
+   "type": "log",
+   "text": "[90-police] unit 1401 pulling off the kerb"
+  },
+  {
+   "t": 1785903816848,
+   "type": "log",
+   "text": "[90-police] unit 1401 joining the pursuit at 3, -3"
+  },
+  {
+   "t": 1785903824728,
+   "type": "log",
+   "text": "[80-mission] DELIVERED 1/3 on the move — t=00:26.2"
+  },
+  {
+   "t": 1785904242395,
+   "type": "log",
+   "text": "[90-police] unit 1401 standing down — heat cleared"
+  },
+  {
+   "t": 1785904255154,
+   "type": "log",
+   "text": "[80-mission] picked up package 2/3 on the move at 86.1, -342.3 — t=01:02.8"
+  },
+  {
+   "t": 1785904272529,
+   "type": "log",
+   "text": "[80-mission] DELIVERED 2/3 on the move — t=01:20.2"
+  },
+  {
+   "t": 1785904292953,
+   "type": "log",
+   "text": "[80-mission] picked up package 3/3 on the move at -89.9, 12.0 — t=01:40.6"
+  },
+  {
+   "t": 1785904373273,
+   "type": "log",
+   "text": "[80-mission] DELIVERED 3/3 on the move — t=02:40.8"
+  },
+  {
+   "t": 1785904373278,
+   "type": "log",
+   "text": "[80-mission] RUN COMPLETE in 02:40.8 (NEW BEST)"
+  }
+ ],
+ "result": "complete",
+ "frame": {
+  "frames": 21278,
+  "wall": 190.21,
+  "sumDt": 190.21,
+  "clampedDt": 189.61,
+  "clockLost": 0.6,
+  "worstMs": 375.3
+ },
+ "wallSeconds": 606.14,
+ "final": {
+  "t": 196286.39999985695,
+  "mode": "car",
+  "seated": true,
+  "hero": {
+   "x": 4.92,
+   "z": -365.9,
+   "yaw": 3.0200057066098136,
+   "speed": 8.19,
+   "key": "coupe"
+  },
+  "player": {
+   "x": 4.92,
+   "z": -365.9
+  },
+  "mission": {
+   "state": "complete",
+   "elapsed": 160.78,
+   "delivered": 3,
+   "carrying": false,
+   "current": null,
+   "best": 160.783,
+   "final": 160.783,
+   "penalty": 0
+  },
+  "heat": {
+   "level": 0,
+   "stars": 0,
+   "sinceRaise": 35.03,
+   "reasons": [
+    {
+     "reason": "ped-hit",
+     "amount": 1,
+     "note": "ran a pedestrian down at 4 m/s",
+     "at": 44.02,
+     "level": 1
+    }
+   ]
+  },
+  "police": {
+   "chasing": 0,
+   "fleet": 1,
+   "wanted": 0,
+   "gap": null,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": false,
+     "role": "patrol",
+     "x": 86.1,
+     "z": 46.29,
+     "speed": 1.17,
+     "hasDriver": true,
+     "standoff": false
+    }
+   ],
+   "closing": {
+    "held": 0,
+    "needs": 1.2,
+    "cool": 0
+   },
+   "escape": {
+    "losing": false,
+    "held": 0,
+    "needs": 6,
+    "acquired": false,
+    "at": 90,
+    "regain": 72,
+    "acquire": 45,
+    "shed": 0,
+    "escapes": 0,
+    "lostAt": null
+   },
+   "stats": {
+    "spawned": 1,
+    "joins": 1,
+    "standDowns": 1,
+    "contact": 0,
+    "busts": 0,
+    "closest": 244.62149710817954,
+    "minJoinGap": 298.5758738165274,
+    "shed": 0,
+    "escapes": 0,
+    "joinsHeldOff": 0,
+    "plans": 3166,
+    "commits": 5,
+    "loops": 0,
+    "sameEdgeAhead": 0,
+    "noRoute": 0,
+    "cutPlans": 0,
+    "overtakes": 2,
+    "closing": 0,
+    "standoff": 0,
+    "declined": {
+     "noBlock": 0,
+     "movingOn": 0,
+     "debounce": 41,
+     "notClear": 0,
+     "cooling": 0,
+     "corner": 0
+    }
+   },
+   "offences": {
+    "peds": 1,
+    "rams": 0,
+    "speeds": 0,
+    "speedingFor": 0,
+    "longestSpeedingWindow": 0,
+    "threshold": 23.2,
+    "needs": 15,
+    "armed": true
+   },
+   "lastBust": null,
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED  "
+   }
+  },
+  "carsTotal": 124,
+  "errors": [],
+  "hudText": " 3 / 3 DELIVERED\n02:40.8\nRUN COMPLETE\nNEW BEST · previous none\nWANTED "
+ }
+}

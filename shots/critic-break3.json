@@ -1,0 +1,926 @@
+{
+ "scenario": "break3",
+ "url": "http://127.0.0.1:65019/index.html",
+ "log": [
+  {
+   "at": 0.07,
+   "what": "boot",
+   "mode": "foot",
+   "heat": 0,
+   "police": {
+    "fleet": 1,
+    "chasing": 0
+   },
+   "objective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   }
+  },
+  {
+   "at": 0.31,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "coupe",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": []
+  },
+  {
+   "at": 0.37,
+   "what": "objective",
+   "index": 0,
+   "kind": "pickup",
+   "delivered": 0,
+   "elapsed": 0,
+   "carrying": false,
+   "heat": 0
+  },
+  {
+   "at": 41.83,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 4.6,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 62.69,
+   "what": "SEATED",
+   "kind": "occupied",
+   "car": "sedan",
+   "wasOccupied": true,
+   "heat": 1,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.0 m/s",
+     "at": 62.46,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 62.69,
+   "what": "wanted up",
+   "got": true
+  },
+  {
+   "at": 62.76,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 33.05,
+   "carrying": true,
+   "heat": 1
+  },
+  {
+   "at": 509.31,
+   "what": "unit is on us",
+   "gap": null,
+   "chasing": 0,
+   "heat": 1,
+   "mode": "car",
+   "closing": {
+    "held": 0,
+    "needs": 1.2,
+    "cool": 0
+   }
+  },
+  {
+   "at": 530.89,
+   "what": "BAIL OUT ON FOOT",
+   "pre": {
+    "gap": null,
+    "chasing": 0,
+    "heat": 1,
+    "mode": "car",
+    "closing": {
+     "held": 0,
+     "needs": 1.2,
+     "cool": 0
+    }
+   },
+   "post": {
+    "mode": "foot",
+    "heat": 0.462,
+    "chasing": 1,
+    "gap": 179.7,
+    "lastBust": null
+   },
+   "gaps": [
+    null,
+    null,
+    null,
+    186.4,
+    188.3,
+    189.6,
+    190.3,
+    190.5,
+    190.5,
+    190.5,
+    190.4,
+    190.7,
+    191.6,
+    192.5,
+    193.3,
+    193.9,
+    194.3,
+    194.7,
+    195,
+    195.4,
+    196,
+    197.5,
+    198.9,
+    200.6,
+    202.6,
+    204.6,
+    206.8,
+    208.9,
+    210.3,
+    211,
+    211,
+    210.8,
+    210.1,
+    208.8,
+    206.9,
+    204.3,
+    200.9,
+    197.1,
+    193.1,
+    190.2,
+    188.1,
+    186.7,
+    185,
+    182.7,
+    179.7
+   ]
+  },
+  {
+   "at": 530.89,
+   "what": "no cop car in range",
+   "sample": [
+    {
+     "x": -89.97,
+     "z": -233.75,
+     "d": 29.62,
+     "key": "pickup",
+     "occupied": true,
+     "speed": 10.3,
+     "cop": false
+    },
+    {
+     "x": -70.59,
+     "z": -246.95,
+     "d": 30.85,
+     "key": "pickup",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    },
+    {
+     "x": -93.04,
+     "z": -212.89,
+     "d": 49.76,
+     "key": "sedan",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    },
+    {
+     "x": -76.76,
+     "z": -311.85,
+     "d": 53.46,
+     "key": "suv",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    }
+   ]
+  },
+  {
+   "at": 530.89,
+   "what": "STEAL A POLICE CAR",
+   "copSeen": [
+    {
+     "d": 179.6,
+     "occupied": true,
+     "x": -88.6,
+     "z": -83.1
+    }
+   ],
+   "seated": false,
+   "hero": {
+    "x": -89.26,
+    "z": -170.18,
+    "yaw": 0.18323520236624644,
+    "speed": 0,
+    "key": "sedan"
+   },
+   "heat": 0.461
+  }
+ ],
+ "shots": [
+  "shots/critic-break3/break3-00-obj0.png",
+  "shots/critic-break3/break3-01-obj1.png",
+  "shots/critic-break3/break3-02-unit-on-us.png",
+  "shots/critic-break3/break3-03-on-foot-chased.png",
+  "shots/critic-break3/break3-04-stolen-cruiser.png"
+ ],
+ "phases": {
+  "bailOut": {
+   "pre": {
+    "gap": null,
+    "chasing": 0,
+    "heat": 1,
+    "mode": "car",
+    "closing": {
+     "held": 0,
+     "needs": 1.2,
+     "cool": 0
+    }
+   },
+   "trace": [
+    {
+     "t": 0,
+     "mode": "foot",
+     "gap": null,
+     "heat": 1,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 0.5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 1,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 0.9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 1,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 1.4,
+     "mode": "foot",
+     "gap": 186.4,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 1.8,
+     "mode": "foot",
+     "gap": 188.3,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 2.3,
+     "mode": "foot",
+     "gap": 189.6,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 2.7,
+     "mode": "foot",
+     "gap": 190.3,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 3.1,
+     "mode": "foot",
+     "gap": 190.5,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 3.6,
+     "mode": "foot",
+     "gap": 190.5,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 4,
+     "mode": "foot",
+     "gap": 190.5,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 4.5,
+     "mode": "foot",
+     "gap": 190.4,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 5,
+     "mode": "foot",
+     "gap": 190.7,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 5.4,
+     "mode": "foot",
+     "gap": 191.6,
+     "heat": 1,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 5.9,
+     "mode": "foot",
+     "gap": 192.5,
+     "heat": 0.993,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 6.3,
+     "mode": "foot",
+     "gap": 193.3,
+     "heat": 0.976,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 6.8,
+     "mode": "foot",
+     "gap": 193.9,
+     "heat": 0.959,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 7.2,
+     "mode": "foot",
+     "gap": 194.3,
+     "heat": 0.942,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 7.7,
+     "mode": "foot",
+     "gap": 194.7,
+     "heat": 0.925,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 8.1,
+     "mode": "foot",
+     "gap": 195,
+     "heat": 0.908,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 8.6,
+     "mode": "foot",
+     "gap": 195.4,
+     "heat": 0.892,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 9,
+     "mode": "foot",
+     "gap": 196,
+     "heat": 0.875,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 9.5,
+     "mode": "foot",
+     "gap": 197.5,
+     "heat": 0.851,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 9.9,
+     "mode": "foot",
+     "gap": 198.9,
+     "heat": 0.834,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 10.3,
+     "mode": "foot",
+     "gap": 200.6,
+     "heat": 0.817,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 10.8,
+     "mode": "foot",
+     "gap": 202.6,
+     "heat": 0.8,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 11.3,
+     "mode": "foot",
+     "gap": 204.6,
+     "heat": 0.783,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 11.7,
+     "mode": "foot",
+     "gap": 206.8,
+     "heat": 0.766,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 12.2,
+     "mode": "foot",
+     "gap": 208.9,
+     "heat": 0.749,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 12.6,
+     "mode": "foot",
+     "gap": 210.3,
+     "heat": 0.732,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 13.1,
+     "mode": "foot",
+     "gap": 211,
+     "heat": 0.715,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 13.5,
+     "mode": "foot",
+     "gap": 211,
+     "heat": 0.698,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 14,
+     "mode": "foot",
+     "gap": 210.8,
+     "heat": 0.681,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 14.4,
+     "mode": "foot",
+     "gap": 210.1,
+     "heat": 0.665,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 14.8,
+     "mode": "foot",
+     "gap": 208.8,
+     "heat": 0.648,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 15.3,
+     "mode": "foot",
+     "gap": 206.9,
+     "heat": 0.631,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 15.8,
+     "mode": "foot",
+     "gap": 204.3,
+     "heat": 0.614,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 16.2,
+     "mode": "foot",
+     "gap": 200.9,
+     "heat": 0.597,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 16.7,
+     "mode": "foot",
+     "gap": 197.1,
+     "heat": 0.58,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 17.1,
+     "mode": "foot",
+     "gap": 193.1,
+     "heat": 0.563,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 17.6,
+     "mode": "foot",
+     "gap": 190.2,
+     "heat": 0.546,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 18,
+     "mode": "foot",
+     "gap": 188.1,
+     "heat": 0.529,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 18.4,
+     "mode": "foot",
+     "gap": 186.7,
+     "heat": 0.513,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 18.9,
+     "mode": "foot",
+     "gap": 185,
+     "heat": 0.496,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 19.4,
+     "mode": "foot",
+     "gap": 182.7,
+     "heat": 0.479,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    },
+    {
+     "t": 19.8,
+     "mode": "foot",
+     "gap": 179.7,
+     "heat": 0.462,
+     "chasing": 1,
+     "held": 0,
+     "bustAt": null
+    }
+   ],
+   "post": {
+    "mode": "foot",
+    "heat": 0.462,
+    "chasing": 1,
+    "gap": 179.7,
+    "lastBust": null
+   },
+   "errors": []
+  },
+  "stealCop": {
+   "copSeen": [
+    {
+     "d": 179.6,
+     "occupied": true,
+     "x": -88.6,
+     "z": -83.1
+    }
+   ],
+   "seated": false,
+   "mode": "foot",
+   "hero": {
+    "x": -89.26,
+    "z": -170.18,
+    "yaw": 0.18323520236624644,
+    "speed": 0,
+    "key": "sedan"
+   },
+   "heat": 0.461,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.0 m/s",
+     "at": 62.46,
+     "level": 1
+    }
+   ],
+   "fleet": 1,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": true,
+     "role": "trail",
+     "x": -88.65,
+     "z": -83.07,
+     "speed": 11.49,
+     "hasDriver": true,
+     "standoff": false
+    }
+   ],
+   "chasing": 1,
+   "errors": []
+  },
+  "overall": {
+   "frames": 10166,
+   "wall": 85.48,
+   "chasingFrames": 2308,
+   "pursuingUnitFrames": 2308,
+   "meanUnitSpeed": 8.58,
+   "pctUnder1ms": 1.7,
+   "pctStopped": 0.3,
+   "framesApproachingRed": 193,
+   "pctOfRedFramesStopped": 0,
+   "minGap": 177.6,
+   "maxGap": 211.1,
+   "meanGap": 196.5,
+   "joinGaps": [
+    191
+   ]
+  }
+ },
+ "console": [
+  {
+   "t": 1785903220998,
+   "type": "log",
+   "text": "[mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]"
+  },
+  {
+   "t": 1785903222863,
+   "type": "log",
+   "text": "[80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet"
+  },
+  {
+   "t": 1785903222864,
+   "type": "log",
+   "text": "[80-mission] installed — 3 deliveries, seed \"mirage-sf\", dormant until the first input"
+  },
+  {
+   "t": 1785903222882,
+   "type": "log",
+   "text": "[90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit"
+  },
+  {
+   "t": 1785903222882,
+   "type": "log",
+   "text": "[90-police] installed — night=false, lights=false"
+  },
+  {
+   "t": 1785903223700,
+   "type": "log",
+   "text": "[mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0"
+  },
+  {
+   "t": 1785903224423,
+   "type": "log",
+   "text": "[80-mission] awake — objective 0: pickup at -59.0, -167.9"
+  },
+  {
+   "t": 1785903254105,
+   "type": "log",
+   "text": "[80-mission] RUN STARTED — 3 deliveries, clock running"
+  },
+  {
+   "t": 1785903254105,
+   "type": "log",
+   "text": "[80-mission] picked up package 1/3 on the move at -59.0, -167.9 — t=00:00.0"
+  },
+  {
+   "t": 1785903736274,
+   "type": "log",
+   "text": "[90-police] unit 1401 pulling off the kerb"
+  },
+  {
+   "t": 1785903736274,
+   "type": "log",
+   "text": "[90-police] unit 1401 joining the pursuit at 3, -3"
+  }
+ ],
+ "result": "break3-done",
+ "wallSeconds": 532.15,
+ "final": {
+  "t": 90197.39999985695,
+  "mode": "foot",
+  "seated": false,
+  "hero": {
+   "x": -89.26,
+   "z": -170.18,
+   "yaw": 0.18323520236624644,
+   "speed": 0,
+   "key": "sedan"
+  },
+  "player": {
+   "x": -97.25,
+   "z": -262.47
+  },
+  "mission": {
+   "state": "running",
+   "elapsed": 56.84,
+   "delivered": 0,
+   "carrying": true,
+   "current": {
+    "index": 1,
+    "kind": "dropoff",
+    "delivery": 1,
+    "x": -89.9,
+    "y": -25.287078967514574,
+    "z": -358.088383312244,
+    "radius": 9.5,
+    "street": "z-1",
+    "edgeId": "z-1S0:n-1_-5>n-1_-4"
+   },
+   "best": null,
+   "final": null,
+   "penalty": 0
+  },
+  "heat": {
+   "level": 0.423,
+   "stars": 0,
+   "sinceRaise": 23.59,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.0 m/s",
+     "at": 62.46,
+     "level": 1
+    }
+   ]
+  },
+  "police": {
+   "chasing": 1,
+   "fleet": 1,
+   "wanted": 1,
+   "gap": 168.2,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": true,
+     "role": "trail",
+     "x": -86.1,
+     "z": -94.66,
+     "speed": 11.2,
+     "hasDriver": true,
+     "standoff": false
+    }
+   ],
+   "closing": {
+    "held": 0,
+    "needs": 1.2,
+    "cool": 0
+   },
+   "escape": {
+    "losing": false,
+    "held": 0,
+    "needs": 6,
+    "acquired": false,
+    "at": 90,
+    "regain": 72,
+    "acquire": 45,
+    "shed": 0,
+    "escapes": 0,
+    "lostAt": null
+   },
+   "stats": {
+    "spawned": 1,
+    "joins": 1,
+    "standDowns": 0,
+    "contact": 0,
+    "busts": 0,
+    "closest": 168.17825822211745,
+    "minJoinGap": 186.749623224959,
+    "shed": 0,
+    "escapes": 0,
+    "joinsHeldOff": 0,
+    "plans": 2405,
+    "commits": 3,
+    "loops": 0,
+    "sameEdgeAhead": 0,
+    "noRoute": 0,
+    "cutPlans": 0,
+    "overtakes": 1,
+    "closing": 0,
+    "standoff": 0,
+    "declined": {
+     "noBlock": 39,
+     "movingOn": 0,
+     "debounce": 0,
+     "notClear": 0,
+     "cooling": 0,
+     "corner": 0
+    }
+   },
+   "offences": {
+    "peds": 0,
+    "rams": 0,
+    "speeds": 0,
+    "speedingFor": 0,
+    "longestSpeedingWindow": 0,
+    "threshold": 23.2,
+    "needs": 15,
+    "armed": true
+   },
+   "lastBust": null,
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED  "
+   }
+  },
+  "carsTotal": 124,
+  "errors": [],
+  "hudText": " 0 / 3 DELIVERED\n00:56.8\nDELIVER · 96 m\nBEST --:--.-\nWANTED "
+ }
+}

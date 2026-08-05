@@ -1,0 +1,3440 @@
+{
+ "scenario": "break2",
+ "url": "http://127.0.0.1:64670/index.html",
+ "log": [
+  {
+   "at": 0.08,
+   "what": "boot",
+   "mode": "foot",
+   "heat": 0,
+   "police": {
+    "fleet": 1,
+    "chasing": 0
+   },
+   "objective": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   }
+  },
+  {
+   "at": 0.32,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "coupe",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": []
+  },
+  {
+   "at": 0.39,
+   "what": "objective",
+   "index": 0,
+   "kind": "pickup",
+   "delivered": 0,
+   "elapsed": 0,
+   "carrying": false,
+   "heat": 0
+  },
+  {
+   "at": 29.32,
+   "what": "break2: run under way",
+   "carrying": true,
+   "delivered": 0
+  },
+  {
+   "at": 80.5,
+   "what": "SEATED",
+   "kind": "occupied",
+   "car": "coupe",
+   "wasOccupied": true,
+   "heat": 1,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving coupe at 0.0 m/s",
+     "at": 80.28,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 80.5,
+   "what": "wanted",
+   "level": 1,
+   "why": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving coupe at 0.0 m/s",
+     "at": 80.28,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 80.56,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 51.27,
+   "carrying": true,
+   "heat": 1
+  },
+  {
+   "at": 111.89,
+   "what": "BUST TEST 0",
+   "res": "busted",
+   "boosted": true,
+   "before": {
+    "elapsed": 51.22,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 0,
+    "heat": 1,
+    "gap": null
+   },
+   "after": {
+    "elapsed": 102.61,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 0,
+    "mode": "car",
+    "state": "running",
+    "gap": null
+   },
+   "lastBust": {
+    "at": 113.05,
+    "gap": 4.77,
+    "penalty": 20,
+    "charged": 20,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": -18.852022623528036,
+     "z": -223.66750109487236,
+     "yaw": 0,
+     "back": 36,
+     "street": "z-1"
+    },
+    "copGap": 38.81
+   },
+   "hud": {
+    "strip": false,
+    "banner": true,
+    "stripText": "",
+    "bannerText": "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+   },
+   "errors": [],
+   "secondsFromWantedToOutcome": 31.4
+  },
+  {
+   "at": 125.8,
+   "what": "SEATED",
+   "kind": "occupied",
+   "car": "sedan",
+   "wasOccupied": true,
+   "heat": 1,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 2.0 m/s",
+     "at": 125.58,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 125.8,
+   "what": "wanted",
+   "level": 1,
+   "why": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 2.0 m/s",
+     "at": 125.58,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 125.87,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 116.58,
+   "carrying": true,
+   "heat": 1
+  },
+  {
+   "at": {
+    "x": -80.45,
+    "z": -172.8,
+    "yaw": 1.8106587883185707,
+    "speed": 0.01,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 1,
+   "chasing": 1
+  },
+  {
+   "at": 160.65,
+   "what": "BUST TEST 1",
+   "res": "heat-expired",
+   "boosted": true,
+   "before": {
+    "elapsed": 116.53,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 1,
+    "gap": 85
+   },
+   "after": {
+    "elapsed": 151.36,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 0,
+    "mode": "car",
+    "state": "running",
+    "gap": null
+   },
+   "lastBust": {
+    "at": 113.05,
+    "gap": 4.77,
+    "penalty": 20,
+    "charged": 20,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": -18.852022623528036,
+     "z": -223.66750109487236,
+     "yaw": 0,
+     "back": 36,
+     "street": "z-1"
+    },
+    "copGap": 38.81
+   },
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+   },
+   "errors": [],
+   "secondsFromWantedToOutcome": 34.8
+  },
+  {
+   "at": 162.18,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.18,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.19,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.19,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.19,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.2,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.2,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.21,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.21,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.22,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.22,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.23,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.85,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.36,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.92,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.49,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 162.74,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.15,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 163.25,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.43,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.27,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.28,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.29,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.29,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.3,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.31,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.31,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.32,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.33,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.34,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.34,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.35,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.36,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.37,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 3.21,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 164.6,
+   "what": "SEATED",
+   "kind": "occupied",
+   "car": "sedan",
+   "wasOccupied": true,
+   "heat": 1,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.3 m/s",
+     "at": 164.39,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 164.61,
+   "what": "wanted",
+   "level": 1,
+   "why": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.3 m/s",
+     "at": 164.39,
+     "level": 1
+    }
+   ]
+  },
+  {
+   "at": 164.67,
+   "what": "objective",
+   "index": 1,
+   "kind": "dropoff",
+   "delivered": 0,
+   "elapsed": 155.39,
+   "carrying": true,
+   "heat": 1
+  },
+  {
+   "at": {
+    "x": -86.87,
+    "z": -168.31,
+    "yaw": 3.1399698880713554,
+    "speed": 0.47,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 1,
+   "chasing": 1
+  },
+  {
+   "at": 176.13,
+   "what": "RESTART MID-CHASE",
+   "pre": {
+    "boosted": true,
+    "waited": "hit",
+    "heat": 0.923,
+    "chasing": 1,
+    "gap": 89.7,
+    "fleet": 2,
+    "elapsed": 165.19,
+    "penalty": 20,
+    "delivered": 0
+   },
+   "post": {
+    "heat": 0,
+    "chasing": 0,
+    "gap": null,
+    "fleet": 2,
+    "elapsed": 0,
+    "delivered": 0,
+    "penalty": 0,
+    "state": "idle",
+    "mode": "car"
+   },
+   "errors": []
+  },
+  {
+   "at": 218.77,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 1.68,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.53,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.54,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.54,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.54,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.55,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.56,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.56,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.56,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.56,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.57,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.57,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.57,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.58,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.58,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.59,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.59,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.59,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.59,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.6,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.6,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.6,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.61,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.61,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.61,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.62,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.62,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.62,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.63,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.63,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.64,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.64,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.65,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.65,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.65,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.66,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.66,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.66,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.66,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.66,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.49,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 219.88,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "sedan",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": [
+    {
+     "reason": "mission restart",
+     "amount": 0,
+     "note": "",
+     "at": 174.47,
+     "level": 0
+    }
+   ]
+  },
+  {
+   "at": 220.87,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.18,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.75,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.75,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.75,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.76,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.77,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.78,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.78,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.79,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.79,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.79,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.8,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.8,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.81,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.82,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.83,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.84,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.84,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.84,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.84,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.85,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.85,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.85,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.86,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.86,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.86,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.87,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.87,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.88,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.88,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.88,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.88,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.89,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.9,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.9,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 221.92,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.69,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 222.14,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "sedan",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": [
+    {
+     "reason": "mission restart",
+     "amount": 0,
+     "note": "",
+     "at": 174.47,
+     "level": 0
+    }
+   ]
+  },
+  {
+   "at": 223.88,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.89,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.89,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.89,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.89,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.9,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.9,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.91,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.92,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.92,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.93,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.93,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.93,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.94,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.94,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.94,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.95,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.95,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.96,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.96,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.97,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.97,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.97,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.98,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.98,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.99,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.99,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 223.99,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224.01,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224.01,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224.01,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224.02,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.41,
+    "occupied": false,
+    "key": "sedan",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "occupied"
+  },
+  {
+   "at": 224.25,
+   "what": "SEATED",
+   "kind": "parked",
+   "car": "sedan",
+   "wasOccupied": false,
+   "heat": 0,
+   "reasons": [
+    {
+     "reason": "mission restart",
+     "amount": 0,
+     "note": "",
+     "at": 174.47,
+     "level": 0
+    }
+   ]
+  },
+  {
+   "at": 224.3,
+   "what": "objective",
+   "index": 0,
+   "kind": "pickup",
+   "delivered": 0,
+   "elapsed": 0,
+   "carrying": false,
+   "heat": 0
+  },
+  {
+   "at": {
+    "x": -75.91,
+    "z": -246.42,
+    "yaw": 1.2040140318035084,
+    "speed": 0.3,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 1,
+   "chasing": 0
+  },
+  {
+   "at": {
+    "x": -75.9,
+    "z": -246.67,
+    "yaw": 1.2949848286365326,
+    "speed": 0.18,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 2,
+   "chasing": 1
+  },
+  {
+   "at": {
+    "x": -78.52,
+    "z": -247.47,
+    "yaw": 0.2088747024170323,
+    "speed": 0.18,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 3,
+   "chasing": 1
+  },
+  {
+   "at": {
+    "x": -78.31,
+    "z": -247.44,
+    "yaw": 0.16052239994912942,
+    "speed": 0.18,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 4,
+   "chasing": 1
+  },
+  {
+   "at": 242.37,
+   "what": "detour — driving back down the lane",
+   "x": -88,
+   "z": -318
+  },
+  {
+   "at": {
+    "x": -80.15,
+    "z": -247.24,
+    "yaw": -0.8224090485673368,
+    "speed": 0.3,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 5,
+   "chasing": 1
+  },
+  {
+   "at": {
+    "x": -80.54,
+    "z": -247.23,
+    "yaw": -0.8288790349634751,
+    "speed": 0.3,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 6,
+   "chasing": 1
+  },
+  {
+   "at": {
+    "x": -86.52,
+    "z": -249.58,
+    "yaw": -2.117998734027196,
+    "speed": 0.22,
+    "key": "sedan"
+   },
+   "what": "stuck — reversing",
+   "n": 7,
+   "chasing": 1
+  },
+  {
+   "at": {
+    "x": -86.52,
+    "z": -249.58,
+    "yaw": -2.117998734027196,
+    "speed": 0.22,
+    "key": "sedan"
+   },
+   "what": "WEDGED — abandoning the car and taking another, the way a player would"
+  },
+  {
+   "at": 293.81,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 1.76,
+    "occupied": true,
+    "key": "pickup",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "parked"
+  },
+  {
+   "at": 533.04,
+   "what": "nearest car is the wrong kind, moving on",
+   "near": {
+    "d": 2.03,
+    "occupied": true,
+    "key": "pickup",
+    "cop": false,
+    "speed": 0
+   },
+   "want": "parked"
+  },
+  {
+   "at": 533.1,
+   "what": "bailed to another car",
+   "got": false
+  },
+  {
+   "at": 556.21,
+   "what": "BAIL OUT ON FOOT",
+   "pre": {
+    "boosted": false,
+    "waited": "wedged",
+    "gap": null,
+    "chasing": 0,
+    "heat": 0,
+    "mode": "foot"
+   },
+   "post": {
+    "mode": "foot",
+    "heat": 0,
+    "chasing": 0,
+    "gap": null,
+    "lastBust": {
+     "at": 113.05,
+     "gap": 4.77,
+     "penalty": 20,
+     "charged": 20,
+     "carrying": true,
+     "respawnedAt": {
+      "x": -89.9,
+      "y": -18.852022623528036,
+      "z": -223.66750109487236,
+      "yaw": 0,
+      "back": 36,
+      "street": "z-1"
+     },
+     "copGap": 38.81
+    }
+   },
+   "gaps": []
+  },
+  {
+   "at": 556.38,
+   "what": "no cop car in range",
+   "sample": [
+    {
+     "x": 61.04,
+     "z": -246.95,
+     "d": 16.28,
+     "key": "pickup",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    },
+    {
+     "x": 25.03,
+     "z": -237.05,
+     "d": 21.07,
+     "key": "hatch",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    },
+    {
+     "x": 86.18,
+     "z": -249.63,
+     "d": 41.42,
+     "key": "coupe",
+     "occupied": true,
+     "speed": 0,
+     "cop": false
+    },
+    {
+     "x": 83,
+     "z": -223.32,
+     "d": 42.25,
+     "key": "sedan",
+     "occupied": false,
+     "speed": 0,
+     "cop": false
+    }
+   ]
+  },
+  {
+   "at": 556.38,
+   "what": "STEAL A POLICE CAR",
+   "copSeen": {
+    "total": 125,
+    "cops": [
+     {
+      "d": 116.4,
+      "occupied": true
+     },
+     {
+      "d": 136.9,
+      "occupied": true
+     }
+    ]
+   },
+   "seated": false,
+   "hero": {
+    "x": -86.52,
+    "z": -249.58,
+    "yaw": -2.117998734027196,
+    "speed": 0,
+    "key": "sedan"
+   },
+   "heat": 0,
+   "fleet": 2
+  }
+ ],
+ "shots": [
+  "shots/critic-break2/break2-00-obj0.png",
+  "shots/critic-break2/break2-01-obj1.png",
+  "shots/critic-break2/break2-02-bust0.png",
+  "shots/critic-break2/break2-03-obj1.png",
+  "shots/critic-break2/break2-04-bust1.png",
+  "shots/critic-break2/break2-05-obj1.png",
+  "shots/critic-break2/break2-06-restart.png",
+  "shots/critic-break2/break2-07-obj0.png",
+  "shots/critic-break2/break2-08-bailout.png",
+  "shots/critic-break2/break2-09-stolen-cruiser.png"
+ ],
+ "phases": {
+  "bust0": {
+   "res": "busted",
+   "boosted": true,
+   "before": {
+    "elapsed": 51.22,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 0,
+    "heat": 1,
+    "gap": null
+   },
+   "after": {
+    "elapsed": 102.61,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 0,
+    "mode": "car",
+    "state": "running",
+    "gap": null
+   },
+   "lastBust": {
+    "at": 113.05,
+    "gap": 4.77,
+    "penalty": 20,
+    "charged": 20,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": -18.852022623528036,
+     "z": -223.66750109487236,
+     "yaw": 0,
+     "back": 36,
+     "street": "z-1"
+    },
+    "copGap": 38.81
+   },
+   "hud": {
+    "strip": false,
+    "banner": true,
+    "stripText": "",
+    "bannerText": "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+   },
+   "errors": [],
+   "secondsFromWantedToOutcome": 31.4
+  },
+  "bust1": {
+   "res": "heat-expired",
+   "boosted": true,
+   "before": {
+    "elapsed": 116.53,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 1,
+    "gap": 85
+   },
+   "after": {
+    "elapsed": 151.36,
+    "carrying": true,
+    "delivered": 0,
+    "penalty": 20,
+    "heat": 0,
+    "mode": "car",
+    "state": "running",
+    "gap": null
+   },
+   "lastBust": {
+    "at": 113.05,
+    "gap": 4.77,
+    "penalty": 20,
+    "charged": 20,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": -18.852022623528036,
+     "z": -223.66750109487236,
+     "yaw": 0,
+     "back": 36,
+     "street": "z-1"
+    },
+    "copGap": 38.81
+   },
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+   },
+   "errors": [],
+   "secondsFromWantedToOutcome": 34.8
+  },
+  "restartMidChase": {
+   "pre": {
+    "boosted": true,
+    "waited": "hit",
+    "heat": 0.923,
+    "chasing": 1,
+    "gap": 89.7,
+    "fleet": 2,
+    "elapsed": 165.19,
+    "penalty": 20,
+    "delivered": 0
+   },
+   "post": {
+    "heat": 0,
+    "chasing": 0,
+    "gap": null,
+    "fleet": 2,
+    "elapsed": 0,
+    "delivered": 0,
+    "penalty": 0,
+    "state": "idle",
+    "mode": "car"
+   },
+   "errors": []
+  },
+  "bailOut": {
+   "pre": {
+    "boosted": false,
+    "waited": "wedged",
+    "gap": null,
+    "chasing": 0,
+    "heat": 0,
+    "mode": "foot"
+   },
+   "trace": [
+    {
+     "t": 0,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 0.5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 0.9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 1.4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 1.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 2.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 2.7,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 3.1,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 3.6,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 4.5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 5.4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 5.9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 6.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 6.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 7.2,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 7.7,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 8.1,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 8.6,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 9.5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 9.9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 10.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 10.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 11.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 11.7,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 12.2,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 12.6,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 13.1,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 13.5,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 14,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 14.4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 14.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 15.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 15.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 16.2,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 16.7,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 17.1,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 17.6,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 18,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 18.4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 18.9,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 19.4,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 19.8,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 20.3,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 20.7,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 21.2,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 21.6,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    },
+    {
+     "t": 22.1,
+     "mode": "foot",
+     "gap": null,
+     "heat": 0,
+     "chasing": 0,
+     "held": 0,
+     "bustAt": 113.05
+    }
+   ],
+   "post": {
+    "mode": "foot",
+    "heat": 0,
+    "chasing": 0,
+    "gap": null,
+    "lastBust": {
+     "at": 113.05,
+     "gap": 4.77,
+     "penalty": 20,
+     "charged": 20,
+     "carrying": true,
+     "respawnedAt": {
+      "x": -89.9,
+      "y": -18.852022623528036,
+      "z": -223.66750109487236,
+      "yaw": 0,
+      "back": 36,
+      "street": "z-1"
+     },
+     "copGap": 38.81
+    }
+   },
+   "errors": []
+  },
+  "stealCop": {
+   "copSeen": {
+    "total": 125,
+    "cops": [
+     {
+      "d": 116.4,
+      "occupied": true
+     },
+     {
+      "d": 136.9,
+      "occupied": true
+     }
+    ]
+   },
+   "seated": false,
+   "mode": "foot",
+   "hero": {
+    "x": -86.52,
+    "z": -249.58,
+    "yaw": -2.117998734027196,
+    "speed": 0,
+    "key": "sedan"
+   },
+   "heat": 0,
+   "reasons": [
+    {
+     "reason": "ram-vehicle",
+     "amount": 0.5,
+     "note": "rammed a pickup at 15 m/s closing",
+     "at": 202.8,
+     "level": 1
+    },
+    {
+     "reason": "ram-vehicle",
+     "amount": 0.5,
+     "note": "rammed a sedan at 14 m/s closing",
+     "at": 228.01,
+     "level": 0.86
+    }
+   ],
+   "fleet": 2,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": false,
+     "role": "patrol",
+     "x": -43.99,
+     "z": -167.95,
+     "speed": 0,
+     "hasDriver": true,
+     "standoff": false
+    },
+    {
+     "unit": 1402,
+     "pursuing": false,
+     "role": "patrol",
+     "x": -89.9,
+     "z": -263.46,
+     "speed": 0,
+     "hasDriver": true,
+     "standoff": false
+    }
+   ],
+   "chasing": 0,
+   "errors": []
+  },
+  "overall": {
+   "frames": 36530,
+   "wall": 307.93,
+   "chasingFrames": 15418,
+   "pursuingUnitFrames": 15418,
+   "meanUnitSpeed": 5.53,
+   "pctUnder1ms": 33.8,
+   "pctStopped": 32.4,
+   "framesApproachingRed": 442,
+   "pctOfRedFramesStopped": 0,
+   "minGap": 4.8,
+   "maxGap": 210.7,
+   "meanGap": 107.4,
+   "joinGaps": [
+    202,
+    82.9,
+    210.6,
+    126.5
+   ]
+  }
+ },
+ "console": [
+  {
+   "t": 1785902182136,
+   "type": "log",
+   "text": "[mirage] discovered 9 module(s): [10-terrain-streets.js, 20-sky-atmosphere.js, 30-buildings.js, 40-street-props.js, 50-vehicles-traffic.js, 60-actors.js, 70-gameplay.js, 80-mission.js, 90-police.js]"
+  },
+  {
+   "t": 1785902184370,
+   "type": "log",
+   "text": "[80-mission] run laid out — 3 deliveries, 6 sites, 1722.2 m of driving over 5 legs (293 / 344 / 238 / 293 / 555 m), covering 6/9 of the district (span 0.894 x 0.776), layout 1lpskg4, best none yet"
+  },
+  {
+   "t": 1785902184370,
+   "type": "log",
+   "text": "[80-mission] installed — 3 deliveries, seed \"mirage-sf\", dormant until the first input"
+  },
+  {
+   "t": 1785902184394,
+   "type": "log",
+   "text": "[90-police] standby unit 1401 at the kerb 6.3, -4.4 — parked, bar lit"
+  },
+  {
+   "t": 1785902184395,
+   "type": "log",
+   "text": "[90-police] installed — night=false, lights=false"
+  },
+  {
+   "t": 1785902185403,
+   "type": "log",
+   "text": "[mirage] READY after 30 frames — preset=onfoot-day seed=mirage-sf errors=0"
+  },
+  {
+   "t": 1785902186120,
+   "type": "log",
+   "text": "[80-mission] awake — objective 0: pickup at -59.0, -167.9"
+  },
+  {
+   "t": 1785902215386,
+   "type": "log",
+   "text": "[80-mission] RUN STARTED — 3 deliveries, clock running"
+  },
+  {
+   "t": 1785902215386,
+   "type": "log",
+   "text": "[80-mission] picked up package 1/3 on the move at -59.0, -167.9 — t=00:00.0"
+  },
+  {
+   "t": 1785902269886,
+   "type": "log",
+   "text": "[90-police] unit 1401 pulling off the kerb"
+  },
+  {
+   "t": 1785902269887,
+   "type": "log",
+   "text": "[90-police] unit 1401 joining the pursuit at 3, -3"
+  },
+  {
+   "t": 1785902297962,
+   "type": "log",
+   "text": "[80-mission] +20 s penalty — total 20 s, elapsed now 01:42.6"
+  },
+  {
+   "t": 1785902297963,
+   "type": "log",
+   "text": "[80-mission] respawned 36 m back at -89.9, -223.7 on z-1 — still carrying=true"
+  },
+  {
+   "t": 1785902297963,
+   "type": "log",
+   "text": "[90-police] unit 1401 standing down — suspect in custody"
+  },
+  {
+   "t": 1785902297963,
+   "type": "log",
+   "text": "[90-police] BUSTED at 4.8 m — +20 s (bank 20 s), respawned still carrying the package, nearest unit 38.8 m"
+  },
+  {
+   "t": 1785902311695,
+   "type": "log",
+   "text": "[90-police] unit 1401 joining the pursuit at -33, -240"
+  },
+  {
+   "t": 1785902346708,
+   "type": "log",
+   "text": "[90-police] unit 1401 standing down — heat cleared"
+  },
+  {
+   "t": 1785902350501,
+   "type": "log",
+   "text": "[90-police] unit 1402 joining the pursuit at -90, -378"
+  },
+  {
+   "t": 1785902360578,
+   "type": "log",
+   "text": "[80-mission] R pressed — back to delivery 1 of 3, clock zeroed"
+  },
+  {
+   "t": 1785902360582,
+   "type": "log",
+   "text": "[90-police] unit 1402 standing down — heat cleared"
+  },
+  {
+   "t": 1785902417735,
+   "type": "log",
+   "text": "[90-police] unit 1401 joining the pursuit at -90, -121"
+  },
+  {
+   "t": 1785902475305,
+   "type": "log",
+   "text": "[90-police] unit 1401 standing down — heat cleared"
+  }
+ ],
+ "result": "break2-done",
+ "wallSeconds": 561.19,
+ "final": {
+  "t": 316839,
+  "mode": "foot",
+  "seated": false,
+  "hero": {
+   "x": -86.52,
+   "z": -249.58,
+   "yaw": -2.117998734027196,
+   "speed": 0,
+   "key": "sedan"
+  },
+  "player": {
+   "x": 45.37,
+   "z": -242.54
+  },
+  "mission": {
+   "state": "idle",
+   "elapsed": 0,
+   "delivered": 0,
+   "carrying": false,
+   "current": {
+    "index": 0,
+    "kind": "pickup",
+    "delivery": 1,
+    "x": -58.98366744953673,
+    "y": -15.501328042862319,
+    "z": -167.9,
+    "radius": 9.5,
+    "street": "x-2",
+    "edgeId": "x-2W0:n0_-2>n-1_-2"
+   },
+   "best": null,
+   "final": null,
+   "penalty": 0
+  },
+  "heat": {
+   "level": 0,
+   "stars": 0,
+   "sinceRaise": 31.34,
+   "reasons": [
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving coupe at 0.0 m/s",
+     "at": 80.28,
+     "level": 1
+    },
+    {
+     "reason": "busted",
+     "amount": 0,
+     "note": "",
+     "at": 111.86,
+     "level": 0
+    },
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 2.0 m/s",
+     "at": 125.58,
+     "level": 1
+    },
+    {
+     "reason": "boost-occupied",
+     "amount": 1,
+     "note": "boosted a moving sedan at 0.3 m/s",
+     "at": 164.39,
+     "level": 1
+    },
+    {
+     "reason": "mission restart",
+     "amount": 0,
+     "note": "",
+     "at": 174.47,
+     "level": 0
+    },
+    {
+     "reason": "ram-vehicle",
+     "amount": 0.5,
+     "note": "rammed a pickup at 15 m/s closing",
+     "at": 197.15,
+     "level": 0.5
+    },
+    {
+     "reason": "ram-vehicle",
+     "amount": 0.5,
+     "note": "rammed a pickup at 15 m/s closing",
+     "at": 202.8,
+     "level": 1
+    },
+    {
+     "reason": "ram-vehicle",
+     "amount": 0.5,
+     "note": "rammed a sedan at 14 m/s closing",
+     "at": 228.01,
+     "level": 0.86
+    }
+   ]
+  },
+  "police": {
+   "chasing": 0,
+   "fleet": 2,
+   "wanted": 0,
+   "gap": null,
+   "units": [
+    {
+     "unit": 1401,
+     "pursuing": false,
+     "role": "patrol",
+     "x": -43.99,
+     "z": -167.95,
+     "speed": 0,
+     "hasDriver": true,
+     "standoff": false
+    },
+    {
+     "unit": 1402,
+     "pursuing": false,
+     "role": "patrol",
+     "x": -89.9,
+     "z": -263.46,
+     "speed": 0,
+     "hasDriver": true,
+     "standoff": false
+    }
+   ],
+   "closing": {
+    "held": 0,
+    "needs": 1.2,
+    "cool": -0.01
+   },
+   "escape": {
+    "losing": false,
+    "held": 0,
+    "needs": 6,
+    "acquired": false,
+    "at": 90,
+    "regain": 72,
+    "acquire": 45,
+    "shed": 0,
+    "escapes": 0,
+    "lostAt": null
+   },
+   "stats": {
+    "spawned": 2,
+    "joins": 4,
+    "standDowns": 4,
+    "contact": 180,
+    "busts": 1,
+    "closest": 4.768086820184351,
+    "minJoinGap": 82.9138926532976,
+    "shed": 0,
+    "escapes": 0,
+    "joinsHeldOff": 0,
+    "plans": 15419,
+    "commits": 14,
+    "loops": 228,
+    "sameEdgeAhead": 2759,
+    "noRoute": 0,
+    "cutPlans": 0,
+    "overtakes": 18,
+    "closing": 354,
+    "standoff": 354,
+    "declined": {
+     "noBlock": 78,
+     "movingOn": 0,
+     "debounce": 450,
+     "notClear": 0,
+     "cooling": 1861,
+     "corner": 0
+    }
+   },
+   "offences": {
+    "peds": 0,
+    "rams": 3,
+    "speeds": 0,
+    "speedingFor": 0,
+    "longestSpeedingWindow": 0,
+    "threshold": 23.2,
+    "needs": 15,
+    "armed": true
+   },
+   "lastBust": {
+    "at": 113.05,
+    "gap": 4.77,
+    "penalty": 20,
+    "charged": 20,
+    "carrying": true,
+    "respawnedAt": {
+     "x": -89.9,
+     "y": -18.852022623528036,
+     "z": -223.66750109487236,
+     "yaw": 0,
+     "back": 36,
+     "street": "z-1"
+    },
+    "copGap": 38.81
+   },
+   "hud": {
+    "strip": false,
+    "banner": false,
+    "stripText": "",
+    "bannerText": "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+   }
+  },
+  "carsTotal": 125,
+  "errors": [],
+  "hudText": " 0 / 3 DELIVERED\n00:00.0\nCOLLECT · 128 m\nBEST --:--.-\nWANTED "
+ }
+}
