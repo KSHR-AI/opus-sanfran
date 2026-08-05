@@ -1,0 +1,138 @@
+{
+  "scenario": "careful",
+  "result": {
+    "res": "time",
+    "fleet0": 1,
+    "worst": {
+      "heat": 1,
+      "chasing": 2,
+      "fleet": 2,
+      "speed": 14.25
+    },
+    "end": {
+      "heat": 0,
+      "chasing": 0,
+      "fleet": 2,
+      "mission": {
+        "state": "running",
+        "elapsed": 119.63,
+        "carrying": false,
+        "delivered": 1,
+        "penalty": 20,
+        "current": {
+          "index": 2,
+          "kind": "pickup",
+          "delivery": 2,
+          "x": 86.1,
+          "y": -20.098033985132936,
+          "z": -342.320906931744,
+          "radius": 9.5,
+          "street": "z1",
+          "edgeId": "z1S0:n1_-5>n1_-4"
+        }
+      }
+    },
+    "reasons": [
+      {
+        "reason": "ram-vehicle",
+        "amount": 0.5,
+        "note": "rammed a sedan at 10 m/s closing",
+        "at": 52.76,
+        "level": 0.5
+      },
+      {
+        "reason": "ram-vehicle",
+        "amount": 0.5,
+        "note": "rammed a sedan at 10 m/s closing",
+        "at": 88.34,
+        "level": 0.5
+      },
+      {
+        "reason": "ram-vehicle",
+        "amount": 0.5,
+        "note": "rammed a sedan at 12 m/s closing",
+        "at": 94.32,
+        "level": 1
+      },
+      {
+        "reason": "busted",
+        "amount": 0,
+        "note": "",
+        "at": 115.52,
+        "level": 0
+      }
+    ]
+  },
+  "final": {
+    "wall": 134.67469999980926,
+    "sim": 131.58196666666666,
+    "mode": "car",
+    "x": 91.53,
+    "z": -364.5,
+    "yaw": 4.328919434784725,
+    "speed": 4.5,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 2,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": -0.01
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": {
+      "at": 116.48,
+      "gap": 6.23,
+      "penalty": 20,
+      "charged": 20,
+      "carrying": false,
+      "respawnedAt": {
+        "x": 86.1,
+        "y": -25.944671233752757,
+        "z": -384.8,
+        "yaw": 0,
+        "back": 24,
+        "street": "z1"
+      },
+      "copGap": 10.48
+    },
+    "mission": {
+      "state": "running",
+      "elapsed": 119.65,
+      "carrying": false,
+      "delivered": 1,
+      "penalty": 20,
+      "current": {
+        "index": 2,
+        "kind": "pickup",
+        "delivery": 2,
+        "x": 86.1,
+        "y": -20.098033985132936,
+        "z": -342.320906931744,
+        "radius": 9.5,
+        "street": "z1",
+        "edgeId": "z1S0:n1_-5>n1_-4"
+      }
+    },
+    "moving": 27,
+    "cars": 125,
+    "errors": []
+  }
+}

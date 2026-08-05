@@ -1,0 +1,100 @@
+{
+  "scenario": "traffic",
+  "result": {
+    "note": [
+      "during: heat staged with heat.raise(3); after: police.standDown() + heat.clear()"
+    ],
+    "before": {
+      "label": "before",
+      "mean": 25.9,
+      "min": 21,
+      "cars": 124,
+      "rows": 40
+    },
+    "during": {
+      "mean": 29.8,
+      "min": 24,
+      "peakChasing": 8,
+      "rows": 156
+    },
+    "after": {
+      "label": "after",
+      "mean": 24.7,
+      "min": 20,
+      "cars": 132,
+      "rows": 40
+    }
+  },
+  "final": {
+    "wall": 76.98570000004769,
+    "sim": 73.76966666666667,
+    "mode": "car",
+    "x": -5.23,
+    "z": -14.57,
+    "yaw": -1.2795757757302646,
+    "speed": 0,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 9,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 0
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": {
+      "at": 45.1,
+      "gap": 4.06,
+      "penalty": 20,
+      "charged": 20,
+      "carrying": false,
+      "respawnedAt": {
+        "x": -3.375,
+        "y": -7.870184603042809,
+        "z": -71.17695126089339,
+        "yaw": 0,
+        "back": 50,
+        "street": "z0"
+      },
+      "copGap": 53.59
+    },
+    "mission": {
+      "state": "idle",
+      "elapsed": 0,
+      "carrying": false,
+      "delivered": 0,
+      "penalty": 20,
+      "current": {
+        "index": 0,
+        "kind": "pickup",
+        "delivery": 1,
+        "x": -58.98366744953673,
+        "y": -15.501328042862319,
+        "z": -167.9,
+        "radius": 9.5,
+        "street": "x-2",
+        "edgeId": "x-2W0:n0_-2>n-1_-2"
+      }
+    },
+    "moving": 23,
+    "cars": 132,
+    "errors": []
+  }
+}
