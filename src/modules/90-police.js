@@ -106,6 +106,9 @@ const BUST_COOL = 4.0;
 /** What an arrest costs, in seconds on the run clock. Asked for explicitly
  *  rather than left to 80-mission's default, because the banner quotes it. */
 const BUST_SECONDS = 20;
+/** Metres of daylight an arrest owes you between the respawn and any unit.
+ *  80-mission's own rule is 5 m for any car; a cruiser gets a wider berth. */
+const RESPAWN_COP_CLEAR = 9;
 
 /* ------------------------------------------------------------- getting away
  *
@@ -734,20 +737,41 @@ function arrest(gap) {
   // If 80-mission is not in this build, the wanted level still has to be served
   // — otherwise the same units re-arrest the same player every frame.
   if (!out && S.heat && S.heat.clear) S.heat.clear('busted');
-  /* WHERE THEY PUT YOU BACK, MEASURED BEFORE ANYBODY MOVES. The respawn walks
-     BACK down the lane you were on — which is the direction the unit that just
-     caught you came from — and 80-mission's own `occupied()` test rejects a
-     spot within 5 m of any car. That is the check that keeps a respawn off a
-     cop's bonnet, and it is worth nothing unless somebody reads it: this
-     records the nearest police car to the spot on the frame of the arrest,
-     while the fleet is still standing exactly where it made it. */
-  const where = out && out.respawnedAt;
-  let copGap = Infinity;
-  if (where) {
+  /* WHERE THEY PUT YOU BACK, AND WHY IT IS CHECKED FROM HERE.
+   *
+   * The respawn walks BACK down the lane you were on — which is, by
+   * construction, the direction the unit that just caught you came from.
+   * 80-mission's own `occupied()` rejects a spot within 5 m of any car, which
+   * is enough to keep the player out of a parked van but is a car's length
+   * between bumpers, and it does not know a police car from a sedan. Measured
+   * in playtest: five arrests put the nearest unit 24.9 / 25.0 / 25.1 / 25.3 /
+   * 26.6 m away, and the sixth put it at 5.89 m — the whole distribution, from
+   * "down the block" to "close enough to read the door number".
+   *
+   * So this reads the result and asks for another one, through the same public
+   * `respawn()` 80-mission published, rather than reaching into another
+   * builder's clearance rule. A second call re-walks from the position the
+   * first one produced, so the unit that was 5.9 m away is 30 m behind the
+   * candidate and the retry lands clear. Twice at most: the cost of a retry is
+   * another 24 m of setback and being 6 m from a cruiser that has already been
+   * stood down is not a failure worth paying that repeatedly for. */
+  const nearestCop = (p) => {
+    let best = Infinity;
+    if (!p) return best;
     for (const r of S.fleet) {
-      const d = Math.hypot(r.v.x - where.x, r.v.z - where.z);
-      if (d < copGap) copGap = d;
+      const d = Math.hypot(r.v.x - p.x, r.v.z - p.z);
+      if (d < best) best = d;
     }
+    return best;
+  };
+  let where = out && out.respawnedAt;
+  let copGap = nearestCop(where);
+  for (let i = 0; i < 2 && where && copGap < RESPAWN_COP_CLEAR && m && m.respawn; i++) {
+    const again = m.respawn();
+    if (!again) break;
+    console.log(`${TAG} respawn was ${copGap.toFixed(1)} m off a unit — asked for another`);
+    where = again;
+    copGap = nearestCop(where);
   }
   for (const r of S.fleet) standDown(r, 'suspect in custody');
   resetEscape();
