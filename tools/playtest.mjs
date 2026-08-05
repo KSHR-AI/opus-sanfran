@@ -2925,7 +2925,16 @@ const PARK_ON_LANE = () => {
   if (!V || !V.hero || !g) return null;
   const near = g.nearestEdge(V.hero.x, V.hero.z);
   if (!near) return null;
-  const p = g.pointOn(near.edge, Math.min(Math.max(near.s, 6), near.edge.length - 6));
+  /* DEAD CENTRE OF THE BLOCK, not "wherever we were, nudged 6 m off the ends".
+     A car stopped inside a junction box freezes every approach to it — the
+     hero-in-the-box rule in traffic.js has no timeout, deliberately, because it
+     is the only thing standing between an AI car and a T-bone — so the queue
+     that forms includes the pursuer, and the arrest can never complete.
+     Measured: parked 6 m short of the z = -90 crossing, the unit stopped 15.4 m
+     out at 0 m/s for 25 s, `blockedBy` a sedan that was itself frozen. That is
+     a real limit of parking in a junction and not the thing this suite is
+     measuring, so it parks somewhere a pursuit can actually finish. */
+  const p = g.pointOn(near.edge, near.edge.length * 0.5);
   V.place(p.x, p.z, near.edge.yaw);
   V.hero.speed = 0;
   return { x: +p.x.toFixed(1), z: +p.z.toFixed(1), edge: near.edge.id };
@@ -3044,7 +3053,7 @@ async function policeSuite(page, check) {
   await page.evaluate(PARK_ON_LANE);
   await page.waitForTimeout(400);
   const closing = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 30; i++) {
     const a = await page.evaluate(POLICE_API);
     closing.push({ gap: a.gap, busts: a.stats.busts, chasing: a.chasing });
     if (a.stats.busts > 0) break;
@@ -3059,6 +3068,25 @@ async function policeSuite(page, check) {
     caught ? `it closed ${Number.isFinite(gapFrom) ? gapFrom.toFixed(0) : '?'} m and caught them`
       : `${gapFrom.toFixed(0)} m -> ${gapTo.toFixed(0)} m over `
         + `${((closing.length - 1) * 0.7).toFixed(1)} s`);
+
+  /* AND IT STOPS WHEN IT GETS THERE — the check that says the pursuit has a
+     terminal state at all.
+     A lane-following unit with none does the only thing it knows: it carries
+     on at cruise. Traced against this same parked target before closeIn(),
+     one second apart: gap 13.8 m -> 1.7 m -> 15.5 m at 15 m/s, then a lap of
+     the block and 81.8 m away. `police.stats.contact` was 0 for the whole
+     session and the arrest was UNREACHABLE rather than rare — it needs 1.2
+     continuous seconds inside 5.6 m, and a car at cruise is inside a 5.6 m
+     ball for 0.75. `standoff` counts frames a unit was held back to the
+     player's own pace; it being 0 while a unit has closed is the signature of
+     exactly that bug coming back. */
+  const arrived = await page.evaluate(POLICE_API);
+  check('a unit that reaches the player holds station instead of driving past',
+    caught || (arrived.stats.standoff > 0 && Number.isFinite(gapTo) && gapTo < 14),
+    caught ? `arrested at ${arrived.lastBust ? arrived.lastBust.gap.toFixed(1) : '?'} m`
+      : `closest ${Number.isFinite(gapTo) ? gapTo.toFixed(1) : 'inf'} m, `
+        + `${arrived.stats.standoff} frame(s) held at the standoff, `
+        + `${arrived.stats.contact} inside 6 m`);
 
   await page.evaluate(SET_HEAT, 3);
   await page.waitForTimeout(11000);

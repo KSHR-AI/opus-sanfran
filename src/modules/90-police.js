@@ -102,6 +102,9 @@ const BUST_SPEED = 6.0;
 const BUST_HOLD = 1.2;
 /** After an arrest, nobody may re-arrest inside this many seconds. */
 const BUST_COOL = 4.0;
+/** Closer than this to the target, a unit stops trying to go round traffic:
+ *  the only thing left in front of it is the person it has cornered. */
+const OVERTAKE_UNTIL = 8.0;
 
 /* ------------------------------------------------------------------- state */
 
@@ -858,10 +861,19 @@ export function update(ctx, dt) {
            lane's, so a unit that catches somebody stops on them instead of
            sailing through at cruise and taking a lap of the block. This is what
            makes an arrest reachable at all — see closeIn() in lib/pursuit.js. */
-        const arrived = S.pursuit.closeIn(r, a, t,
-          Math.hypot(r.v.x - t.x, r.v.z - t.z));
-        // ...get it out from behind whatever it is queuing behind — but not
-        // round the person it has just cornered.
+        const gapNow = Math.hypot(r.v.x - t.x, r.v.z - t.z);
+        S.pursuit.closeIn(r, a, t, gapNow);
+        /* ...get it out from behind whatever it is queuing behind — but not
+           round the person it has just cornered.
+           THE THRESHOLD IS THE STANDOFF, NOT THE CLOSE-IN BAND. Gating the
+           overtake on "is closeIn holding this car" gated it for the whole last
+           24 m, and that stranded a unit permanently: measured against a player
+           parked 6 m short of the z = -90 crossing, the pursuer sat 15.4 m out
+           at 0 m/s for 25 s, `blockedBy` a sedan 6.4 m in front of it that was
+           itself frozen by the hero-in-the-box rule, which has no timeout. Its
+           own stop line was 12.8 m ahead and 3 m from the player — it had to go
+           round one car to make the arrest and was forbidden to try. */
+        const arrived = gapNow <= OVERTAKE_UNTIL;
         if (!arrived) S.pursuit.overtake(r, a, d, S.vehicles.all, S.onRoad);
         else if (r.passing) {
           // An overtake in flight when the unit arrives has to be put away, or
