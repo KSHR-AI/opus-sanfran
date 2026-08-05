@@ -98,7 +98,7 @@ const JOIN_INTERVAL = 2.2;
 /** The speed a pursuit really makes through this city, m/s — see the leads.
  *  Raised with PURSUIT_LIMIT_SCALE so a cut unit aims where the pack can
  *  actually be, not where a 2x-limit car would have been. */
-const CUT_SPEED = 19;
+const CUT_SPEED = 13;
 /** ...and the longest a cut unit may extrapolate the player's heading, seconds.
  *  Longer lead = units peel off to cut you off two blocks ahead, not tail. */
 const CUT_LEAD_MAX = 11;

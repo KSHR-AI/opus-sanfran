@@ -1059,42 +1059,8 @@ export function createTraffic(graph, opts = {}) {
       }
     }
 
-    /* Room to land in on the far side, always.
-     *
-     * "ALWAYS" NOW HAS ONE EXCEPTION AND IT IS THE EXPENSIVE ONE, so here is
-     * exactly what it costs and exactly what is kept.
-     *
-     * `roomOn` is an instantaneous read of where the first car on the far edge
-     * is SITTING, and the hold it drives is a stop line — so a car braking for
-     * it gives up speed over the whole approach. Traced one sample per 0.5 s on
-     * a pursuing unit with a clear road in front of it:
-     *
-     *     toStop 44.1  sp 26.3   noRoom
-     *     toStop 31.1  sp 22.3   noRoom
-     *     toStop 20.3  sp 18.3   noRoom
-     *     toStop 11.7  sp 14.4   noRoom
-     *     toStop  5.1  sp 10.3   noRoom
-     *     toStop  0.3  sp  9.1   —          <- cleared, and the block is gone
-     *
-     * The far side was occupied by traffic that was MOVING, it had moved on by
-     * the time the unit arrived, and the hold cost 45 m of a 76 m block anyway.
-     * That is the shape of it every time: it is not that a pursuer waits, it is
-     * that it spends a whole block's worth of road paying for a wait it does not
-     * end up doing. 22-27% of pursuing-unit samples, and every one of them a
-     * deceleration from cruise rather than a pause.
-     *
-     * WHAT IS KEPT. The rule still binds a pursuer at a crawl: below 3 m/s it
-     * cannot stop and it cannot creep into a box with nowhere to land, which is
-     * the state the district actually seizes from — a car ADDING ITSELF to a
-     * blocked junction. What it may no longer do is brake from cruise, half a
-     * block out, for a queue that is going to be gone. And it is at most the
-     * three or four cars on one call: every one of them is put back to an
-     * ordinary agent by standDown, and the other ~40 are bit-identical.
-     *
-     * Item 4 of the chase bar is the check on this and it is not a formality —
-     * measured with it in, on 40 samples either side of a four-unit pursuit:
-     * see the commit. */
-    if (conn && !(a.pursuit && a.speed > 3)) {
+    // Room to land in on the far side, always.
+    if (conn) {
       const arc = cornerArc(conn);
       if (roomOn(conn.to) < arc.exit + a.half + GAP_MIN) { a.holdWhy = 'noRoom'; return true; }
     }
