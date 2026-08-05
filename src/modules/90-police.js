@@ -167,6 +167,7 @@ const S = {
   lastBust: null,
   /** The escape: have they had you, and how long have you been clear. */
   acquired: false,
+  losing: false,
   evade: 0,
   lostAt: null,
   /** Set for a moment when a star is shed, so the HUD can say so. */
@@ -505,7 +506,7 @@ function escalate(dt) {
    *
    * While the evade window is open the call is HELD, not cancelled: get seen
    * again and the very next frame is eligible to dispatch. */
-  if (S.evade > 0 && active.length < want) S.stats.joinsHeldOff++;
+  if (S.losing && active.length < want) S.stats.joinsHeldOff++;
   else if (active.length < want && S.sinceJoin >= JOIN_INTERVAL) {
     const t = targetState();
     if (t) {
@@ -819,6 +820,7 @@ function tickArrest(dt, t) {
  */
 function resetEscape() {
   S.acquired = false;
+  S.losing = false;
   S.evade = 0;
 }
 
@@ -887,14 +889,24 @@ function tickEscape(dt, t) {
   }
   S.gapNow = gap;
   // You cannot lose somebody who has not found you. See ACQUIRE_DIST.
-  if (!on) { S.evade = 0; return gap; }
+  if (!on) { S.losing = false; S.evade = 0; return gap; }
   if (gap <= ACQUIRE_DIST) S.acquired = true;
-  if (!S.acquired) { S.evade = 0; return gap; }
-  if (gap <= (S.evade > 0 ? EVADE_REGAIN : EVADE_DIST)) {
-    if (S.evade > 0) console.log(`${TAG} they have you again at ${gap.toFixed(0)} m`);
+  if (!S.acquired) { S.losing = false; S.evade = 0; return gap; }
+  /* THE STATE AND THE TIMER ARE TWO DIFFERENT THINGS, and conflating them cost
+     the dispatch gate a unit. `losing` is "you are outrunning them RIGHT NOW";
+     `evade` is how long that has been true, and shedding a star necessarily
+     zeroes the timer — it has just been spent. When the gate was written
+     against the timer, the frame a star was shed read as "not losing them" for
+     one frame, escalate() found `sinceJoin` long past JOIN_INTERVAL and called
+     a unit in through the gap. Measured in playtest: 424 frames correctly
+     refused and exactly one join, at the instant of the shed. */
+  if (gap <= (S.losing ? EVADE_REGAIN : EVADE_DIST)) {
+    if (S.losing) console.log(`${TAG} they have you again at ${gap.toFixed(0)} m`);
+    S.losing = false;
     S.evade = 0;
     return gap;
   }
+  S.losing = true;
   S.evade += dt;
   if (S.evade >= EVADE_HOLD) shedStar(gap);
   return gap;
@@ -982,7 +994,7 @@ export function install(ctx) {
      */
     get escape() {
       return {
-        losing: S.evade > 0, held: +S.evade.toFixed(2), needs: EVADE_HOLD,
+        losing: S.losing, held: +S.evade.toFixed(2), needs: EVADE_HOLD,
         acquired: S.acquired, at: EVADE_DIST, regain: EVADE_REGAIN,
         acquire: ACQUIRE_DIST, shed: S.stats.shed, escapes: S.stats.escapes,
         lostAt: S.lostAt,
@@ -1085,7 +1097,7 @@ export function update(ctx, dt) {
      nothing has flashed and nobody is losing anybody. */
   if (S.hud) {
     S.hud.set({
-      losing: S.evade > 0, held: S.evade, needs: EVADE_HOLD,
+      losing: S.losing, held: S.evade, needs: EVADE_HOLD,
       gap: S.gapNow, flash: S.flash, elapsed: ctx.time.elapsed,
     });
     if (S.flash && ctx.time.elapsed - S.flash.at
