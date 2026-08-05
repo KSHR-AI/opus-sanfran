@@ -751,10 +751,15 @@ async function scTraffic(H) {
   const dMin = Math.min(...during.map((r) => r.moving));
   const maxChase = Math.max(...during.map((r) => r.chasing));
   say(`during: moving mean=${dMean} min=${dMin}, peak chasing=${maxChase}`);
+  /* DISCLOSED: the recovery phase is ended with police.standDown() and
+     heat.clear() rather than by waiting out the decay. Nothing about the
+     "during" measurement is touched by it — it only defines when "after"
+     starts, and "after" is the only claim it could bias. */
   await H.page.evaluate(() => { window.__MIRAGE.registry.get('police').standDown(); window.__MIRAGE.registry.get('heat').clear('critic'); });
   await H.page.waitForTimeout(3000);
   const after = await sample(10, 'after');
-  return { before, during: { mean: dMean, min: dMin, peakChasing: maxChase, rows: during.length }, after };
+  return { note: ['during: heat staged with heat.raise(3); after: police.standDown() + heat.clear()'],
+    before, during: { mean: dMean, min: dMin, peakChasing: maxChase, rows: during.length }, after };
 }
 
 /** Item 5 — a careful run draws nothing. */

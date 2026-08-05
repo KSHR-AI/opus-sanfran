@@ -1,0 +1,102 @@
+{
+  "scenario": "careful",
+  "result": {
+    "res": "time",
+    "fleet0": 1,
+    "worst": {
+      "heat": 0.5,
+      "chasing": 0,
+      "fleet": 1,
+      "speed": 13.08
+    },
+    "end": {
+      "heat": 0,
+      "chasing": 0,
+      "fleet": 1,
+      "mission": {
+        "state": "running",
+        "elapsed": 100.67,
+        "carrying": true,
+        "delivered": 1,
+        "penalty": 0,
+        "current": {
+          "index": 3,
+          "kind": "dropoff",
+          "delivery": 2,
+          "x": -3.375,
+          "y": -18.10983551364258,
+          "z": -192.69109832197427,
+          "radius": 9.5,
+          "street": "z0",
+          "edgeId": "z0S0:n0_-3>n0_-2"
+        }
+      }
+    },
+    "reasons": [
+      {
+        "reason": "ram-vehicle",
+        "amount": 0.5,
+        "note": "rammed a suv at 10 m/s closing",
+        "at": 76.45,
+        "level": 0.5
+      }
+    ]
+  },
+  "final": {
+    "wall": 134.10740000009537,
+    "sim": 131.4709666666667,
+    "mode": "car",
+    "x": 50.25,
+    "z": -243.55,
+    "yaw": 4.715131877180945,
+    "speed": 10.46,
+    "heat": 0,
+    "stars": 0,
+    "chasing": 0,
+    "fleet": 1,
+    "gap": null,
+    "nearSpeed": null,
+    "nearStandoff": null,
+    "nearRole": null,
+    "units": [],
+    "closing": {
+      "held": 0,
+      "needs": 1.2,
+      "cool": 0
+    },
+    "escape": {
+      "losing": false,
+      "held": 0,
+      "needs": 7,
+      "acquired": false,
+      "at": 105,
+      "regain": 85,
+      "acquire": 45,
+      "shed": 0,
+      "escapes": 0,
+      "lostAt": null
+    },
+    "bust": null,
+    "mission": {
+      "state": "running",
+      "elapsed": 100.67,
+      "carrying": true,
+      "delivered": 1,
+      "penalty": 0,
+      "current": {
+        "index": 3,
+        "kind": "dropoff",
+        "delivery": 2,
+        "x": -3.375,
+        "y": -18.10983551364258,
+        "z": -192.69109832197427,
+        "radius": 9.5,
+        "street": "z0",
+        "edgeId": "z0S0:n0_-3>n0_-2"
+      }
+    },
+    "moving": 26,
+    "cars": 124,
+    "errors": []
+  }
+}
