@@ -321,12 +321,13 @@ async function main() {
   const cars = () => page.evaluate(() => {
     const M = window.__MIRAGE; const R = M.registry;
     const v = R.get('vehicles'); const p = R.get('player');
-    const pol = R.get('police');
-    const copKeys = new Set((pol ? pol.units : []).map((u) => `${u.x},${u.z}`));
+    /* `v.police` is set on the vehicle itself by buildCruiser. Matching on
+       rounded coordinates instead does not work: police.units already rounds,
+       so "86.1" never equals "86.10". */
     return v.drivableNear(p.position.x, p.position.z, 1e9).slice(0, 24).map((c) => ({
       x: +c.v.x.toFixed(2), z: +c.v.z.toFixed(2), d: +c.d.toFixed(2), key: c.v.key,
       occupied: !!c.occupied, speed: +(c.speed || 0).toFixed(2),
-      cop: copKeys.has(`${c.v.x.toFixed(2)},${c.v.z.toFixed(2)}`),
+      cop: !!c.v.police,
     }));
   });
 
@@ -606,9 +607,13 @@ async function main() {
       const t = Date.now();
       const before = await page.evaluate(READ);
       const res = await drive(async (s, p, m) => {
+        // Drive for twelve seconds so they have to come and find us, THEN stop
+        // and take it. `mem` is live — setting it here is what makes the halt
+        // happen at all (a value computed in the object literal never changes).
+        if (Date.now() - t > 12000) { m.halt = true; m.hot = false; }
         if (s.police.lastBust && (!before.police.lastBust || s.police.lastBust.at !== before.police.lastBust.at)) return 'busted';
         return Date.now() - t > 100000 ? 'never' : null;
-      }, { halt: Date.now() - t > 12000, hot: true }, 105000);
+      }, { halt: false, hot: true }, 105000);
       st = await page.evaluate(READ);
       out.phases[`bust${i}`] = {
         res,
@@ -694,6 +699,15 @@ function summarise(R) {
   let chFrames = 0, unitFrames = 0, slow = 0, stopped = 0, atRedStopped = 0, atRed = 0;
   let sumSpeed = 0, minGap = Infinity, maxGap = 0, sumGap = 0, gapN = 0;
   const gapSeries = [];
+  /* How far away a unit was on the frame it joined the chase. SPAWN_MAX is
+     190 m; a recycled unit is chosen for being the FARTHEST one available. */
+  const wasPursuing = new Map(); const joinGaps = [];
+  for (const r of rows) {
+    for (const u of r.units || []) {
+      if (u.p && !wasPursuing.get(u.u)) joinGaps.push(u.d);
+      wasPursuing.set(u.u, u.p);
+    }
+  }
   for (const r of rows) {
     if (r.ch > 0) chFrames++;
     if (r.gap != null) { sumGap += r.gap; gapN++; if (r.gap < minGap) minGap = r.gap; if (r.gap > maxGap) maxGap = r.gap; }
@@ -715,6 +729,7 @@ function summarise(R) {
       pctStopped: unitFrames ? +(100 * stopped / unitFrames).toFixed(1) : null,
       framesApproachingRed: atRed, pctOfRedFramesStopped: atRed ? +(100 * atRedStopped / atRed).toFixed(1) : null,
       minGap: minGap === Infinity ? null : minGap, maxGap, meanGap: gapN ? +(sumGap / gapN).toFixed(1) : null,
+      joinGaps,
     },
     gapSeries,
   };
