@@ -131,7 +131,12 @@ export function makePoliceHud(container) {
 
   const last = {
     text: '', fill: -1, stripOn: null, bannerOn: null,
-    head: 'BUSTED', cost: '', note: '', starsPulsing: null, colour: '',
+    head: 'BUSTED', cost: '', note: '', colour: '',
+    /* FALSE, NOT NULL. Seeded null, the first dormant frame of a screenshot run
+       fell through the "already off" guard below, went looking for another
+       module's element and wrote `animation: ''` onto it — one DOM write in a
+       run that is supposed to make none, on a node this file does not own. */
+    starsPulsing: false,
   };
 
   /** The mission module's wanted row, looked up lazily — it may not exist. */
