@@ -733,7 +733,7 @@ function drawHud(ctx) {
     best = `BEST ${formatTime(S.best)}${S.state === 'complete' ? ' · NOT BEATEN' : ''}`
       + (S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : '');
   } else {
-    best = `BEST --:--.-  ·  R RESTART${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`;
+    best = `BEST --:--.-${S.penalty > 0 ? ` · +${S.penalty.toFixed(0)}s PENALTY` : ''}`;
   }
 
   S.hud.set({
