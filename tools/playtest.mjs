@@ -2812,6 +2812,7 @@ const POLICE_API = () => {
     units: p.units, chasing: p.chasing, fleet: p.fleet,
     stats: p.stats, offences: p.offences, gap: p.gap,
     wanted: p.wanted, lastBust: p.lastBust, closing: p.closing,
+    escape: p.escape, hud: p.hud,
     cars: cars.length, bars,
     wheels: V.wheelBudget,
     heat: { level: H ? H.level : null, stars: H ? H.stars : null },
@@ -2994,6 +2995,57 @@ const PICK_TARGETS = () => {
     })
     .sort((a, b) => a.d - b.d).slice(0, 4);
   return { parked, peds };
+};
+
+/**
+ * Drop the player `metres` up a pursuing unit's own lane — close enough that
+ * the pursuit has plainly acquired them, far enough that it is not an arrest.
+ *
+ * The escape suite needs "they had you" to be a fact, not a wait: whether a
+ * dispatched car reaches the player inside a sampling window is a property of
+ * which corner of the district it answered from.
+ */
+const STAGE_NEAR = (metres) => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), g = R.get('navgraph'), P = R.get('police');
+  const u = P.units.find((x) => x.pursuing);
+  if (!u || !V.hero) return null;
+  const near = g.nearestEdge(u.x, u.z);
+  if (!near) return null;
+  const s = Math.max(2, Math.min(near.s + metres, near.edge.length - 2));
+  const p = g.pointOn(near.edge, s);
+  V.place(p.x, p.z, near.edge.yaw);
+  V.hero.speed = 0;
+  return { gap: +Math.hypot(V.hero.x - u.x, V.hero.z - u.z).toFixed(1), unit: u.unit };
+};
+
+/**
+ * Put the player as far from every police car as the lane graph allows.
+ *
+ * The getaway, staged. How long it takes to actually DRIVE 300 m clear depends
+ * on which corner of the district the call came from — it is a measurement of
+ * the road network, not of the police — so the distance is made and what the
+ * police do about it is what gets measured. Same `place` hook the arrest and
+ * the respawn checks use: it moves the car the player is sitting in, and the
+ * pursuit is left to notice on its own.
+ */
+const FLEE_FROM_EVERY_UNIT = () => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), g = R.get('navgraph'), P = R.get('police');
+  const cops = P.units.map((u) => ({ x: u.x, z: u.z }));
+  if (!cops.length || !V.hero) return null;
+  let best = null, bestD = -1;
+  for (const n of g.nodes) {
+    let d = Infinity;
+    for (const c of cops) d = Math.min(d, Math.hypot(n.x - c.x, n.z - c.z));
+    if (d > bestD) { bestD = d; best = n; }
+  }
+  if (!best) return null;
+  const near = g.nearestEdge(best.x, best.z);
+  const p = g.pointOn(near.edge, Math.min(near.edge.length * 0.5, 20));
+  V.place(p.x, p.z, near.edge.yaw);
+  V.hero.speed = 0;
+  return { x: +p.x.toFixed(1), z: +p.z.toFixed(1), clear: bestD };
 };
 
 const HEAT_REASONS = () => {
@@ -3293,6 +3345,29 @@ async function policeSuite(page, check) {
   await page.waitForTimeout(200);
   let seat2 = await page.evaluate(SNAP);
   if (seat2.mode === 'foot') { await page.keyboard.press('e'); await page.waitForTimeout(250); seat2 = await page.evaluate(SNAP); }
+  /* WITH CARGO ABOARD, or the most important half of the consequence is
+     untested. "You keep the package" is the line between a setback and a run
+     that has been taken away from you, and a restarted run is carrying nothing
+     — so the first package is COLLECTED, for real, off the mission's own
+     trigger, before anybody is arrested. */
+  const carried = await page.evaluate(() => {
+    const R = window.__MIRAGE.registry;
+    const m = R.get('mission'), V = R.get('vehicles');
+    const site = m.current;
+    if (!site || !V.hero) return null;
+    V.place(site.x, site.z, V.heroYaw());
+    V.hero.speed = 0;
+    return { kind: site.kind };
+  });
+  await page.waitForTimeout(600);
+  const cargo = await page.evaluate(() => {
+    const m = window.__MIRAGE.registry.get('mission');
+    return { state: m.state, carrying: m.carrying, delivered: m.delivered };
+  });
+  check('the suite is carrying a package to be arrested with',
+    !!carried && cargo.carrying && cargo.state === 'running',
+    carried ? `collected off the ${carried.kind} trigger — state=${cargo.state}, `
+      + `carrying=${cargo.carrying}` : 'no pickup site to drive onto');
   await page.evaluate(SET_HEAT, 1);
   let joined = null;
   for (let i = 0; i < 20; i++) {
@@ -3347,9 +3422,193 @@ async function policeSuite(page, check) {
     !!busted && busted.chasing === 0 && busted.heat.level === 0 && busted.wanted === 0,
     busted ? `heat ${busted.heat.level}, ${busted.chasing} chasing, wanted ${busted.wanted}`
       : 'no arrest to check');
+  /* THE RUN NEVER ENDS AND THE PACKAGE STAYS IN THE BOOT. Everything else about
+     the arrest is recoverable; these two are the design. A bust that took the
+     package would make one unlucky corner cost the whole leg, and a bust that
+     ended the run would make the police a fail state in a game whose only
+     score is a clock. */
+  const cost = busted && busted.lastBust ? busted.lastBust.charged : null;
+  check('an arrest costs exactly twenty seconds, keeps the package, and the run goes on',
+    !!busted && cost === 20 && after.carrying === true && after.state === 'running'
+    && before.carrying === true,
+    busted ? `charged ${cost} s (bank ${before.penalty} -> ${after.penalty}), `
+      + `carrying ${before.carrying} -> ${after.carrying}, state ${after.state}`
+      : 'no arrest to check');
+  /* AND THEY DO NOT PUT YOU BACK INSIDE SOMETHING. The respawn walks BACK down
+     the lane you were on — which is the direction the unit that just caught you
+     came from — so "on the road, off the cop" is not free. 80-mission's own
+     occupied() test is what enforces the second half; this is what reads it. */
+  const spot = busted && busted.lastBust ? busted.lastBust.respawnedAt : null;
+  const sane = spot ? await page.evaluate((q) => {
+    const R = window.__MIRAGE.registry;
+    const t = R.get('terrain'), g = R.get('navgraph'), V = R.get('vehicles');
+    return {
+      onRoad: t && t.isRoad ? !!t.isRoad(q.x, q.z) : null,
+      inside: !!g.inside(q.x, q.z),
+      drift: +Math.hypot(V.hero.x - q.x, V.hero.z - q.z).toFixed(2),
+    };
+  }, spot) : null;
+  check('the respawn is on the road, inside the district, and not on a cop',
+    !!sane && sane.onRoad && sane.inside && busted.lastBust.copGap > 8 && sane.drift < 6,
+    sane ? `${spot.back} m back on `
+      + `${spot.street}: onRoad=${sane.onRoad}, inside=${sane.inside}, `
+      + `nearest unit ${busted.lastBust.copGap} m, drifted ${sane.drift} m since`
+      : 'no respawn recorded');
+  /* READ A BEAT LATER, and this is not slack in the test. The banner is
+     revealed with a 120 ms opacity transition — the compositor-only reveal that
+     keeps a full-screen canvas out of a relayout — and the poll above breaks on
+     the first frame the arrest is visible, which can be inside a millisecond of
+     the transition starting. The first version of this check read 1.0 as
+     "HIDDEN" for exactly that reason. It is up for 3.4 s; a quarter of a second
+     is nowhere near the end of it. */
+  await page.waitForTimeout(280);
+  const bhud = (await page.evaluate(POLICE_API)).hud;
+  check('the HUD says you were busted, what it cost and that you kept the package',
+    !!busted && !!bhud && bhud.banner
+    && /BUSTED/.test(bhud.bannerText) && /\+20 s/.test(bhud.bannerText)
+    && /PACKAGE KEPT/.test(bhud.bannerText),
+    bhud ? `banner ${bhud.banner ? 'up' : 'HIDDEN'}: "${bhud.bannerText.trim()}"`
+      : 'no police HUD');
+
+  await escapeSuite(page, check);
 
   await page.evaluate(SET_HEAT, 0);
   await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
+}
+
+/* ================================================== 8. GETTING AWAY WITH IT
+ *
+ * The other end of the same mechanic, and the one that makes a chase worth
+ * driving. Without it a wanted level is a tax: it falls at 0.037/s whatever you
+ * do, so the correct play is to park in a side street and wait, and the pursuit
+ * is something that happens TO you.
+ *
+ * WHAT IS ACTUALLY BEING ASSERTED, in the order it has to happen:
+ *   1. nothing is an escape until they had you (police.escape.acquired)
+ *   2. breaking clear opens a window that FILLS — and the HUD says so, because
+ *      an invisible cooldown is indistinguishable from luck
+ *   3. the window pays out: a whole star, or the level cleared and every unit
+ *      stood down
+ *   4. DISPATCH DOES NOT REINFORCE A CAR IT HAS LOST. This is the one that
+ *      makes the rest reachable rather than theoretical: SPAWN_MIN 60 m to
+ *      SPAWN_MAX 190 m straddles the 90 m evade radius, so an escalation that
+ *      kept calling units in would drop one INSIDE the radius every 3.5 s and
+ *      the timer could never fill. Measured before the gate existed, that is
+ *      exactly what it did.
+ *
+ * The getaway is staged with `place` rather than driven, for the same reason
+ * the arrest is: how long it takes to put 300 m of city between you and a
+ * pursuer depends on where the call put them, and that is not what this is
+ * measuring. What is measured is what the police do about a target that is
+ * gone.
+ */
+async function escapeSuite(page, check) {
+  /* MID-DISTRICT, not wherever the arrest above left us. Dispatch recycles the
+     FARTHEST stood-down cruiser it can find (so that a unit never pops into
+     existence next to the player), and from a corner of the map that can be a
+     car 400 m away which never arrives inside the sampling window — measured,
+     twice, before this line existed. */
+  await page.evaluate(SET_HEAT, 0);
+  await page.evaluate(() => window.__MIRAGE.registry.get('police').standDown());
+  await page.waitForTimeout(800);
+  await page.evaluate(() => {
+    const R = window.__MIRAGE.registry;
+    const V = R.get('vehicles'), g = R.get('navgraph');
+    const near = g.nearestEdge(0, -90);
+    const p = g.pointOn(near.edge, near.edge.length * 0.5);
+    V.place(p.x, p.z, near.edge.yaw);
+    V.hero.speed = 0;
+  });
+  await page.evaluate(SET_HEAT, 1);
+
+  /* WAITING FOR A UNIT TO DRIVE ALL THE WAY IN IS A MEASUREMENT OF THE ROAD,
+     NOT OF THE POLICE. Dispatch answers from 60-190 m away and recycles the
+     FARTHEST idle cruiser it has, so how long the first car takes to reach the
+     player is a coin toss on which corner it started in: on one run it was
+     43 m out inside twenty seconds, on the next it never got inside 45 m in
+     thirty-one and this whole suite skipped. So the contact is staged, exactly
+     as the arrest above is, and what is asserted is the state machine either
+     side of it — nothing acquired while they were still coming, acquired once
+     one of them was on you. */
+  let far = null;
+  for (let i = 0; i < 30 && !far; i++) {
+    await page.waitForTimeout(500);
+    const a = await page.evaluate(POLICE_API);
+    if (a.chasing >= 1) far = a;
+  }
+  let staged = null, acq = null;
+  for (let i = 0; i < 12 && !acq; i++) {
+    staged = await page.evaluate(STAGE_NEAR, 26);
+    await page.waitForTimeout(400);
+    const a = await page.evaluate(POLICE_API);
+    if (a.escape && a.escape.acquired) acq = a;
+  }
+  check('a unit has to get close before anything counts as escaping it',
+    !!far && !!acq && far.escape.acquired === false && far.gap > acq.escape.acquire
+    && acq.escape.held === 0,
+    far ? `nothing to escape while it was still ${far.gap.toFixed(0)} m out `
+      + `(acquired=${far.escape.acquired}); ${acq ? `they had you at `
+        + `${staged.gap} m and the window is still closed at ${acq.escape.held} s`
+        : 'never acquired even when staged on top of them'}`
+      : 'nobody ever joined the pursuit');
+  if (!acq) return;
+
+  /* Three stars called with fewer units than that on the road, and the target
+     gone in the same breath: the state the hold-off gate exists for. */
+  await page.evaluate(SET_HEAT, 3);
+  const j0 = (await page.evaluate(POLICE_API)).stats;
+  const fled = await page.evaluate(FLEE_FROM_EVERY_UNIT);
+  const track = [];
+  let shedAt = null, lost = null;
+  for (let i = 0; i < 26 && !lost; i++) {
+    await page.waitForTimeout(1000);
+    const a = await page.evaluate(POLICE_API);
+    track.push(a);
+    if (!shedAt && a.escape.shed > j0.shed) shedAt = a;
+    if (a.heat.level === 0 && a.chasing === 0) lost = a;
+    // Keep the getaway a getaway: if a unit closes back inside the radius, run.
+    if (Number.isFinite(a.gap) && a.gap < 90) await page.evaluate(FLEE_FROM_EVERY_UNIT);
+  }
+  const filling = track.find((a) => a.escape.losing && a.escape.held > 0.5);
+  check('breaking clear of every unit opens a window, and the HUD counts it down',
+    !!fled && !!filling && !!filling.hud && filling.hud.strip
+    && /LOSING THEM/.test(filling.hud.stripText),
+    fled ? `${fled.clear.toFixed(0)} m clear: held ${filling ? filling.escape.held : 0} s `
+      + `of ${acq.escape.needs}, strip "${filling && filling.hud ? filling.hud.stripText : ''}"`
+      : 'nowhere on the graph was clear of every unit');
+  check('holding the distance sheds a whole star of the wanted level',
+    !!shedAt && shedAt.wanted <= 2 && shedAt.escape.shed > j0.shed,
+    shedAt ? `wanted 3 -> ${shedAt.wanted} after ${acq.escape.needs} s clear `
+      + `(heat ${shedAt.heat.level.toFixed(2)})`
+      : `no star shed in ${track.length} s — held ${track.length ? track[track.length - 1].escape.held : 0} s`);
+  check('keep it up and the heat goes to zero and every unit goes home',
+    !!lost && lost.chasing === 0 && lost.heat.level === 0 && lost.stats.escapes > j0.escapes,
+    lost ? `heat 0, ${lost.chasing} chasing, ${lost.units.filter((u) => u.pursuing).length} `
+      + `unit(s) still on the call, ${lost.stats.escapes} escape(s) this session`
+      : `still wanted after ${track.length} s: heat `
+        + `${track.length ? track[track.length - 1].heat.level : '?'}`);
+  /* THE GATE. `joins` must not move while the window is open, and `joinsHeldOff`
+     is the count of frames where the dispatcher wanted another unit and was
+     refused one. Both together: the calls were WANTED and were not made. */
+  /* MEASURED ONLY ACROSS INTERVALS WHERE THE WINDOW WAS OPEN AT BOTH ENDS.
+     The getaway is re-staged whenever a unit works its way back inside the
+     radius, and the moment it is inside, dispatch is ALLOWED to call somebody —
+     that is the gate working, not failing. Differencing the counter from the
+     start of the run therefore charges the gate for joins made in exactly the
+     seconds it was correctly open: the first version of this check failed with
+     "1 unit called in", and that unit was called in while the pursuit had the
+     player back at 60 m. */
+  let heldOff = 0, joined = 0, windows = 0;
+  for (let i = 1; i < track.length; i++) {
+    if (!(track[i].escape.losing && track[i - 1].escape.losing)) continue;
+    windows++;
+    heldOff += track[i].stats.joinsHeldOff - track[i - 1].stats.joinsHeldOff;
+    joined += track[i].stats.joins - track[i - 1].stats.joins;
+  }
+  check('a pursuit that has lost you does not get reinforcements',
+    windows > 0 && heldOff > 0 && joined === 0,
+    `over ${windows} second(s) with the window open end to end: ${heldOff} frame(s) `
+    + `where dispatch wanted another unit and was refused one, ${joined} called in`);
 }
 
 async function missionSuite(page, check, spawn) {
@@ -3886,6 +4145,16 @@ async function runPreset(browser, baseUrl, preset, timeout) {
     lens0.length === 2 && Math.min(...lens0) > 0
     && Math.max(...lens0) > Math.min(...lens0) * 2.5,
     `emissive ${lens0.join(' / ')}`);
+  /* THE POLICE HUD IS BUILT AND INVISIBLE. Both elements are laid out and
+     layerised at install, at opacity 0, so that the frame an arrest happens on
+     is an opacity write and not a compositor relayout over a full-screen canvas
+     — 70-gameplay measured that swap at 45-56 ms. A transparent element
+     contributes no pixels, which is what keeps the five preset screenshots
+     identical with a police HUD in the build; this is the check that says so. */
+  check('the police HUD exists and shows nothing before anything happens',
+    !!p0.hud && p0.hud.strip === false && p0.hud.banner === false,
+    p0.hud ? `strip ${p0.hud.strip ? 'VISIBLE' : 'transparent'}, `
+      + `banner ${p0.hud.banner ? 'VISIBLE' : 'transparent'}` : 'no police HUD');
 
   /* ---- the frame itself, before any input has moved the camera ---------
      This has to run here and not with the rest of the district suite: the
