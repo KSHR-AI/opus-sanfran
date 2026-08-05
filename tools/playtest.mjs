@@ -2843,6 +2843,53 @@ const POLICE_FLAGS = () => {
   return { chasing: p.chasing, ignoring: on, obeying: off };
 };
 
+/**
+ * THE RED-LIGHT CLAIM, MEASURED IN THE WORLD RATHER THAN OFF THE FLAG.
+ *
+ * `POLICE_FLAGS` above proves `ignoreSignals` is SET on a pursuing unit. It
+ * cannot prove the unit behaves any differently, and that is the whole of
+ * 90-police's headline design: the flag could stop being read by traffic.js
+ * tomorrow and every existing check here would still be green.
+ *
+ * So this samples the actual junction. A driver in the 'edge' phase is
+ * approaching `edge.to`; `stopS - s` is metres to the stop line. Every car
+ * sitting in that window with a red light in its face is counted, split into
+ * pursuing units and ordinary traffic — the second half is the control, and
+ * without it "82% of units at a red were moving" says nothing, because it is
+ * also true of a civilian if the junction is quiet.
+ *
+ * Played, over one boosted-car pursuit: pursuing 82.8% moving at a red across
+ * 87 samples, civilian 12.8% across 8,826.
+ */
+const RED_LIGHT_SAMPLE = () => {
+  const R = window.__MIRAGE.registry;
+  const V = R.get('vehicles'), sig = R.get('signals');
+  const out = { pursuing: { at: 0, moving: 0 }, civil: { at: 0, moving: 0 } };
+  if (!V || !V.drivers || !sig) return out;
+  for (const a of V.drivers) {
+    if (!a || !a.edge || a.phase !== 'edge') continue;
+    const d = a.stopS - a.s;
+    if (d < -3 || d > 9) continue;
+    if (sig.colorFor(a.edge.to, a.edge.axis) !== 'red') continue;
+    /* A unit stopped behind a queue is not a unit obeying a light. Cars with
+       something within 12 m ahead on their own edge are dropped from BOTH
+       buckets, so the comparison is like for like. */
+    let ahead = Infinity;
+    for (const b of V.drivers) {
+      if (b === a || b.edge !== a.edge) continue;
+      const g = b.s - b.half - (a.s + a.half);
+      if (g >= -0.5 && g < ahead) ahead = g;
+    }
+    if (ahead <= 12) continue;
+    const bucket = (a.v && a.v.police && a.ignoreSignals) ? out.pursuing
+      : (a.v && a.v.police) ? null : out.civil;
+    if (!bucket) continue;
+    bucket.at++;
+    if (Math.abs(a.speed || 0) > 3) bucket.moving++;
+  }
+  return out;
+};
+
 /** How much of the AI fleet is actually moving right now. */
 const TRAFFIC_FLOW = () => {
   const V = window.__MIRAGE.registry.get('vehicles');
@@ -3118,6 +3165,31 @@ async function policeSuite(page, check) {
     `it was ${one.stats.minJoinGap === null || !Number.isFinite(one.stats.minJoinGap)
       ? 'inf' : one.stats.minJoinGap.toFixed(0)} m away when it answered; `
     + `${Number.isFinite(one.gap) ? one.gap.toFixed(0) : 'inf'} m away now`);
+
+  /* ...AND IT HAS TO DRIVE THROUGH THE RED, not just carry the flag.
+     The check above reads `ignoreSignals` off the driver. This one watches the
+     junction for ten seconds and compares what a unit does at a red stop line
+     against what the traffic beside it does, both with clear road ahead. It is
+     the only check here that would survive traffic.js quietly ceasing to read
+     the flag — which is exactly what the flag is for. */
+  const red = { pursuing: { at: 0, moving: 0 }, civil: { at: 0, moving: 0 } };
+  for (let i = 0; i < 40; i++) {
+    const r = await page.evaluate(RED_LIGHT_SAMPLE);
+    for (const k of ['pursuing', 'civil']) { red[k].at += r[k].at; red[k].moving += r[k].moving; }
+    await page.waitForTimeout(250);
+  }
+  const pFrac = red.pursuing.at ? red.pursuing.moving / red.pursuing.at : null;
+  const cFrac = red.civil.at ? red.civil.moving / red.civil.at : null;
+  /* Under twelve samples the junction was simply quiet for this unit and the
+     fraction is noise; the check reports and does not assert. It is not a
+     licence for the behaviour to regress — a pursuit through this grid puts up
+     dozens of samples in ten seconds whenever a unit is on the move. */
+  check('a pursuing unit drives through a red that ordinary traffic waits at',
+    red.pursuing.at < 12 || (pFrac > 0.5 && (cFrac === null || pFrac > cFrac + 0.3)),
+    red.pursuing.at < 12
+      ? `only ${red.pursuing.at} clear-road samples at a red — not measured`
+      : `unit ${(pFrac * 100).toFixed(0)}% moving across ${red.pursuing.at} samples, `
+        + `traffic ${cFrac === null ? 'n/a' : `${(cFrac * 100).toFixed(0)}%`} across ${red.civil.at}`);
 
   /* THE REGRESSION GUARD FOR THE BUG THIS SUITE EXISTS TO CATCH.
      `chasing` counts units flagged as pursuing; it says nothing about whether
