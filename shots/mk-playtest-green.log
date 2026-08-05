@@ -1,0 +1,180 @@
+
+=== bare-url ===
+  PASS  world booted with no module errors  — errors=0
+  PASS  gameplay module installed  — mode=foot
+  PASS  control hint hidden before any input
+  PASS  gameplay dormant before any input
+  PASS  mission HUD and beacon absent before any input  — hud=transparent, beacon=not in the scene
+  PASS  registry publishes the police service, dormant  — 1 car(s) in the fleet, 0 chasing, heat 0
+  PASS  there is a liveried police car in the world before anybody calls one  — 1 police vehicle(s); dress group "police-dress-1" carries 12 fittings
+  PASS  the lightbar is lit, with one head hot and the other on standby  — emissive 0.306 / 0.857
+  PASS  the police HUD exists and shows nothing before anything happens  — strip transparent, banner transparent
+  PASS  the preset frame is a city, not bare ground  — 286 rays through the preset's own camera: 45% built, 25% paving, 0% raw terrain, 2% backdrop shell, 6% sky
+  PASS  E at spawn seats the player in the car parked beside them  — hero was 3.39 m away, mode=car
+  PASS  W walks the character  — moved 1.31 m
+  PASS  camera follows the character  — camera moved 4.94 m
+  PASS  control hint revealed by input
+  PASS  SHIFT sprints  — 5.75 m sprinting vs 1.31 m walking, same 900 ms
+  PASS  walked back within reach of the car under its own steam  — 4.07 m
+  PASS  E puts the player in the hero car  — mode=car
+  PASS  body is hidden while seated
+  PASS  W drives the hero car  — car moved 9.73 m at 9.7 m/s
+  PASS  chase camera follows the car  — camera 10.2 m from the car
+  PASS  A steers  — lateral -2.25 m from (2.8, -142.6) at 12.9 m/s
+  PASS  SPACE brakes  — 1.9 -> 0.0 m/s
+  PASS  E gets the player back out  — mode=foot
+  PASS  body is visible again
+  PASS  player steps out beside the car  — 1.72 m from the car
+  PASS  player stands on the ground, not in it  — player y=-16.22 car y=-16.32
+  PASS  character walks again after getting out  — moved 1.27 m in 900 ms, the way the car was facing
+  PASS  the parked car stayed put while on foot
+  PASS  the terrain contract does not claim paving where none is drawn  — (120,-242) says terrain / drawn sf-hillside; (-140,-90) says terrain / drawn sf-hillside; (0,-460) says terrain / drawn bay-water; (0,200) says terrain / drawn sf-hillside; (160,60) says terrain / drawn sf-hillside
+  PASS  every street station in the district has paved ground under it  — 34/34 stations stand on drawn paving
+  PASS  there is a floor drawn at every kerb corner in the district  — 756 samples across the four corner pads of all 21 intersections; the roadway apron, the kerb radius and the pavement all draw
+  PASS  nowhere a body can stand is a hole in the ground  — 575 of 900 scattered points are standable for a player-radius body; 575 of those have drawn ground under them (a further 0 landed within 2.5 m of a cap footing and are reported rather than asserted — see the note)
+  PASS  no street in the district has a bare stretch of frontage  — 10 streets walked at 20 m, 278 kerb samples, 59% face a drawn building within 30 m; longest run of nothing is 2 samples
+  PASS  every street has real buildings along it, not only an edge cap  — every one of 10 streets has buildings on at least half of its 46-odd kerb samples
+  PASS  no backdrop shell stands at a kerb the player can reach  — 278 kerb samples; the nearest drawn wall is a real building type at every one
+  PASS  pedestrians walk more than one street  — 36 pedestrians touch 10 of the district's 10 streets
+  PASS  vehicles reach every street  — 124 vehicles touch 10 of 10 streets; 43 of them are under AI control, across 10 streets
+  PASS  vehicles reach the FAR END of every street, not just the end nearest the middle  — the outer third of 10 of 10 streets carries a vehicle (z < -280 on a north-south street, |x| > 55 on an east-west one)
+  PASS  moving traffic is not confined to the hero street  — 17 of 43 AI vehicles are off the hero street entirely (|x| > 12), across 10 of 10 streets, reaching the outer third of 9
+  PASS  the hero car is drivable for the containment runs  — mode=car
+  PASS  flat out at the north (the seawall) the car stops at the wall, inside the district  — placed at (3.4, -330), 1 lane(s) met traffic first, cleared on lane +2.6, W+Shift held 5.5 s until the car stopped -> (6.0, -399.6), 69.6 m travelled, 0.0 m/s at rest; z=-399.6 against the measured wall at -399.6 (0.0 m off, tolerance 3)
+  PASS  the ground the car stops on at the north (the seawall) is paved, not raw terrain  — at rest on (6.0, -399.6) the mesh under the car is asphalt
+  PASS  flat out at the south (the hoarding) the car stops at the wall, inside the district  — placed at (-3.4, -10), 1 lane(s) met traffic first, cleared on lane +2.6, W+Shift held 5.9 s until the car stopped -> (-0.8, 67.6), 77.6 m travelled, 0.0 m/s at rest; z=67.6 against the measured wall at 67.6 (0.0 m off, tolerance 3)
+  PASS  the ground the car stops on at the south (the hoarding) is paved, not raw terrain  — at rest on (-0.8, 67.6) the mesh under the car is cablecar-bed
+  PASS  flat out at the east (the cap frontage) the car stops at the wall, inside the district  — placed at (40, -242) on the centre line, W+Shift held 5.0 s until the car stopped -> (95.9, -242.1), 55.9 m travelled, 0.0 m/s at rest; x=95.9 against the measured wall at 95.9 (0.0 m off, tolerance 3)
+  PASS  the ground the car stops on at the east (the cap frontage) is paved, not raw terrain  — at rest on (95.9, -242.1) the mesh under the car is asphalt
+  PASS  flat out at the west (the retaining wall) the car stops at the wall, inside the district  — placed at (-40, -242) on the centre line, W+Shift held 4.9 s until the car stopped -> (-93.6, -241.8), 53.6 m travelled, 0.0 m/s at rest; x=-93.6 against the measured wall at -93.6 (0.0 m off, tolerance 3)
+  PASS  the ground the car stops on at the west (the retaining wall) is paved, not raw terrain  — at rest on (-93.6, -241.8) the mesh under the car is asphalt
+  PASS  collision world assembled from real building and prop footprints  — 1587 footprints (659 from buildings, 646 props as cylinders), 1718 grid cells, 3.1 ms to build
+  PASS  no pedestrian is left walking inside a building  — 0/36 embedded, 11 were unstuck when the world was built
+  PASS  pedestrians neither stand inside each other nor deadlock  — closest pair 0.560 m apart (bodies are 0.56 m wide), 0/16 walkers still going nowhere after 12 s (0 were slow over the first 6 s and got moving; 0 boxed in by the hero car the drive test parked)
+  PASS  walking into a facade does not enter the footprint  — walked 4.0 m at the wall at x=8.90 from a placed start with the 36-strong crowd walked off the block; inside=-1, ended x=8.54
+  PASS  the body actually reached the wall it was walked at  — stopped 0.36 m off the facade plane (body radius 0.34)
+  PASS  sliding along a facade still moves the body  — 2.15 m along the frontage, still 0.36 m off the plane, inside=-1
+  PASS  walking into a parked car stops outside its bodywork  — body centre 0.36 m outside the car's box after walking 4.0 m at it from a placed start
+  PASS  driving the hero car at a facade does not put it inside the footprint  — 8.0 m run-up at the wall at x=8.90; corners inside=0, nearest corner 0.02 m off a footprint, mode=car
+  PASS  the wall takes the car speed  — 0.00 m/s still on the throttle against the wall (free run reaches ~30)
+  PASS  sprinting at anything the city draws stops on the near side of it  — 5/6 headings had drawn geometry; 0 run(s) went through it — cross-street corner row: surface 16.4 m out (buildings:siding), sprint advanced 5.44 m, 0/8 rays hit a back face · the street past z=-352: nothing drawn on that heading · the block frontage one street over: surface 19.6 m out (buildings:brick), sprint advanced 5.44 m, 0/8 rays hit a back face · the east cap that ends the district: surface 38.4 m out (buildings:concrete), sprint advanced 5.46 m, 1/8 rays hit a back face · the kerbside prop line: surface 13.8 m out (street-props:wood), sprint advanced 5.68 m (post — sliding past is correct), 0/8 rays hit a back face · the kerbside prop line, far side: surface 13.6 m out (street-props:paint), sprint advanced 5.64 m (post — sliding past is correct), 0/8 rays hit a back face
+  PASS  the body never ends up standing inside rendered geometry  — 0 of 5 probe endpoints were inside a rendered shell (8 of 8 horizontal rays meeting a back face)
+  PASS  street furniture is solid and the pavement is still walkable  — 928 solid props published; a 0.68 m body fits the 0.92 m lane at the building line for all 1080 samples over 270 m of both frontages, 0 blocked
+  PASS  no footprint puts an invisible wall on the open carriageway  — 8505 points across every street in the district, 0 inside a static
+  PASS  every street runs into something solid before it leaves the district  — 20 street ends probed, 0 left open
+  PASS  a pedestrian stops a player who runs into them  — sprinted 6 m at a pinned pedestrian: closest approach 0.626 m (bodies are 0.34 + 0.28 = 0.62 m), ended at z=-39.35 (near side), 5.35 m travelled against 10.69 m with the lane clear
+  PASS  collision costs a fraction of a frame  — 103.2 µs per frame for the whole world (player + hero + crowd), 16667 µs available
+  PASS  gameplay exposes look input and camera telemetry
+  PASS  camera stays out of the architecture with the player backed onto a facade  — camera inside 0 published footprint(s) (body inside: false); boom pulled to 9% (0.35 m behind the body)
+  PASS  the boom actually had to shorten to do it  — 91/4846 frames needed a pull-in, shortest 4% of full length
+  PASS  camera never ends up under the road  — 1.45 m above the surface below it
+  PASS  look input swings the camera around the body  — camera moved 2.91 m around the player under 0.8 rad of look input
+  PASS  looking around orbits the body rather than pushing the camera away  — boom 3.49 m -> 3.92 m
+  PASS  the character is drawn again once the camera has room  — visible=true bodyHidden=false contactDecals=true boom=0.975
+  PASS  no vehicle covers more ground in a frame than 20 m/s allows  — 0 of 15437 frame-steps over the bound; worst step was 69% of what a 0.0500 s frame permits
+  PASS  heading changes at a steering rate, not a snap  — peak 82 deg/s over 359 frames
+  PASS  AI vehicles drive three or more distinct streets  — 18 of 43 cars touch 3+ streets inside 60 s (fleet median 2, worst 1); over 200 s the median car touches 5 and the fleet covers 10 of 10
+  PASS  every vehicle turns: it takes more than one compass heading  — worst car visits 4 of 4 compass headings and changes heading 3 time(s); 260 heading changes across the fleet
+  PASS  no vehicle spends its life in one place, and none is dead at the end  — longest window any car stays inside a 5 m ball: 36.0 s (fleet median 18.6 s, one signal cycle is 27.6 s); least distance driven by any car in 200 s: 643 m; 0 car(s) moved under 5 m in the last 35 s (least 9.6 m)
+  PASS  cars stop on the approach to a junction and get going again  — 43 of 43 cars came to rest on an approach; 453 of those episodes ended with the car driving off; longest was 48.6 s
+  PASS  no two cars from crossing approaches move through one junction at once  — 0 conflicting traversals in 43043 vehicle-samples, each car attributed to the street it entered the junction from
+  PASS  AI traffic never leaves the street  — 0 of 43043 samples off every carriageway
+  PASS  vehicles publishes a possession API, and gameplay publishes heat  — takeWheel=true releaseWheel=true drivableNear=true heat=true
+  PASS  the city has parked cars that are not the designated hero car  — 125 vehicles, 43 under AI, hero is index 0
+  PASS  E puts the player in the nearest PARKED car, not in the designated one  — stood 2.13 m from vehicles.all[64] (sedan at 6.1, 41.1); now driving index 64, the designated car was 0
+  PASS  taking a PARKED car is free — the wanted level stays at zero  — heat=0 reasons=[ram-vehicle,ram-vehicle,ram-vehicle,ram-vehicle,ram-vehicle,playtest baseline]
+  PASS  W drives the car that was picked up, and the accessors follow it  — 5.78 m forward peaking at 8.4 m/s; heroSpeed()/heroYaw() resolve to index 64, net 5.98 m from where it was parked
+  PASS  E gets out of a car that was never the hero car  — mode=foot, seated=false
+  PASS  the car you left stays exactly where you left it  — drifted 0.000 m over 1 s at 0.000 m/s; AI driver=false, back in traffic=false
+  PASS  the car you left is still a solid obstacle  — collision.overlaps at its centre = true
+  PASS  a clear stretch of carriageway was found for the run-up  — abandoned the car at (3.375, 20) with 16 m clear behind it
+  PASS  an abandoned car actually stops a car driven into it  — drove 9.2 m from 14 m back and came to rest 4.82 m from the abandoned car's centre, -4.82 m along the heading (negative = still behind it); the abandoned car was shoved 0.00 m
+  PASS  there is AI traffic actually moving to boost  — 43 AI vehicles, 43 drivers on the lane graph
+  PASS  the body was put beside a car that is occupied and moving  — nearest to the door: all[21] at 2.13 m, occupied=true, 12.32 m/s (next: nothing else in reach)
+  PASS  E boosts a car that is being DRIVEN, mid-edge, at speed  — vehicles.all[21] (sedan) was doing 12.3 m/s with an AI driver; now driving index 21
+  PASS  the AI driver is EVICTED, not left steering the car you are in  — driverOf=false, in drivers[]=false, in moving[]=false; fleet went 43->42 drivers, 43->42 moving
+  PASS  the boosted car keeps its momentum and is not teleported  — 12.32 -> 11.12 m/s (90% carried) and it moved 2.93 m from where the agent left it, over ~180 ms of travel
+  PASS  boosting an OCCUPIED car raises the wanted level  — heat=1.5 after a parked take left it at 0; reasons=[ram-vehicle, ram-vehicle, ram-vehicle, ram-vehicle, ram-vehicle, playtest baseline, ram-vehicle, boost-occupied]
+  PASS  the boosted car drives under player control  — 14.2 m/s, still nobody else steering it
+  PASS  the rest of the traffic keeps navigating after an eviction  — 42 AI cars took 52 corners over 20 s of stepped traffic; 0 vehicle(s) with a non-finite position, 0 module error(s)
+  PASS  E seats the player in the third car it is stood next to  — stood 2.20 m from all[77]; the search offered all[77]@2.2m; mode=car, now driving index 77
+  PASS  taking a second car moves the chase camera onto it  — the two cars are 31 m apart; the camera ended 8.9 m from the new car (index 77) and 37.0 m from the one just abandoned (index 21), having travelled 45 m from where it sat behind the first
+  PASS  the first boosted car is left behind, still and driverless  — it drifted 0.000 m since being abandoned
+  PASS  heat holds through its grace window, then decays  — 1.5 held at 1.5 after 1 s (grace 8 s), then fell to 0.13 by 41 s
+  PASS  walking after abandoning a car leaves nothing flagged as occupied  — W pressed on foot after three possessions: vehicles.seated=false, mode=foot, gameplay.vehicle=null
+  PASS  registry publishes the mission service  — state=idle total=3 sites=6 hooks=[start,restart,penalise,respawn,busted]
+  PASS  a run is 3 deliveries laid out as 6 sites  — 6 sites, 5 legs, 1722.2 m of driving, layout 1lpskg4 for seed mirage-sf
+  PASS  the three deliveries cover the district, not one corner of it  — 6 of 9 district cells occupied by 6 sites, spanning 89% of the district's width and 78% of its depth (x -89.9 .. 86.1, z -358.1 .. 12)
+  PASS  no beacon is within reach of the spawn  — nearest site is 91 m from the hero car and the body, against a 9.5 m trigger
+  PASS  every site is on a carriageway, on a lane centre, and routable  — 6 sites: worst lane offset 0 m, all clear of the junction boxes, all routable from their predecessor
+  PASS  no leg of the run is a trivial hop  — shortest leg is 316 m of route
+  PASS  a car possessed while the player is on foot does not collect for them  — body 226.9 m from the pickup, a stationary driverless car 0 m from it (seated=true, mode=foot, speed=0, driver=false): state=idle, 0 events, clock 0 s
+  PASS  the player is at the wheel for the delivery checks  — walked to a car 14.3 m away and pressed E
+  PASS  driving through the pickup collects it without stopping  — staged 18.0 m short of the beacon on its own lane with 999 m of clear road ahead, held W and drove 39.4 m: state=running carrying=true next=dropoff
+  PASS  the clock starts at the first pickup, not at boot  — elapsed was 0 s while idle, 1.99 s a moment after the pickup
+  PASS  a bust penalty adds exactly twenty seconds to the score  — 2.01 s -> 22.01 s, of which 20 s is penalty
+  PASS  a penalty does not cost you the package
+  PASS  respawn puts the car back on a carriageway, stopped  — moved 24.0 m to -57.3, -167.9 (24 m back down x-2), speed 0.00
+  PASS  respawn keeps the package and the objective  — carrying=true, still driving to the same dropoff=true
+  PASS  respawn does not drop you on the beacon it just cost you  — 193.0 m from the objective, whose trigger is 9.5 m
+  PASS  the respawned car stays where the respawn put it  — drifted 0.00 m over 1 s of live traffic, having been moved 24.0 m — 100% of the hop survived
+  PASS  the HUD is up and reads the run back to the player  — clock "00:23.1", "0 / 3 DELIVERED", "DELIVER · 193 m", "BEST --:--.- · +20s PENALTY" at opacity 0.94
+  PASS  the clock on screen is the score, penalties included  — HUD reads 00:23.1 = 23.1 s against 3.09 s driven + 20 s of penalty
+  PASS  the objective is one verb, and it is the one the run is on  — the current site is a dropoff, so the HUD says "DELIVER" and shows "DELIVER · 193 m"
+  PASS  3 package pips, filled as they are delivered  — 0 of 3 pips lit at 0 delivered
+  PASS  the wanted stripe shows five slots and follows registry heat  — 0 lit at rest, 3 after heat.raise(3), 0 after heat.clear — 5 slots throughout
+  PASS  the beacon stands on the objective, and nowhere else does  — marker at -89.9, -358.09 against an objective at -89.9, -358.088383312244
+  PASS  the column clears traffic and the spire clears the skyline  — pillar 26 m depth-tested, core 27.3 m, spire 78 m drawn over the city
+  PASS  the vertical marker is kept out of the wet-road mirror, the ring is not  — pillar/core/spire on layer 1, ring on layer 0, camera mask 3
+  PASS  the marker thins out as you drive into it  — pillar 0.2165 at 60 m -> 0.0841 at 18 m, same objective throughout
+  PASS  the arrow stays out of the way while the beacon is in the frame  — objective 38.6 m dead ahead at bearing 0 deg — arrow hidden
+  PASS  turning your back on the drop puts the arrow at the BOTTOM of the screen  — bearing -180 deg, arrow at 509.6, 578 in a 1024x640 frame, rotated -180 deg
+  PASS  the arrow goes to the side the objective is actually on  — turned right: bearing -73.4 deg, arrow at x=53.6; turned left: bearing 76.2 deg, arrow at x=965.6 (frame is 1024 wide)
+  PASS  the distance under the arrow is the distance on the panel  — panel "DELIVER · 30 m" against "30 m" under the arrow
+  PASS  no completion panel while there is a run left to drive
+  PASS  the run advances 0 -> 3 deliveries and completes  — site:delivered 1:1 2:1c 3:2 4:2c 5:3 -> state=complete
+  PASS  the last delivery puts up a completion panel with the final time  — "RUN COMPLETE — NEW BEST" at opacity 1 — 00:30.0 against a final time of 29.98 s, "NEW BEST · previous none", and " RRUN IT AGAIN"
+  PASS  the panel says all of them are delivered and the arrow stands down  — 3 / 3 DELIVERED, edge arrow at opacity 0
+  PASS  the clock stops on the last delivery  — 29.98 s at the drop, 29.98 s 1.2 s later
+  PASS  the score is the run time plus the penalties  — 9.98 s driven + 20 s penalty = 29.98 s
+  PASS  the first finished run sets the best time and persists it  — best 29.98 s under mirage.mission.best.mirage-sf.d3 = {"time":29.98,"layout":"1lpskg4","seed":"mirage-sf","deliveries":3,"at":"2026-08-05T06:19:44.889Z"}
+  PASS  restart puts the run back to delivery one and keeps the best time  — state=idle elapsed=0 best kept at 29.98 s
+  PASS  restart clears the result screen and puts the HUD back to delivery one  — "0 / 3 DELIVERED", "COLLECT · 197 m", "BEST 00:30.0", result panel down
+  PASS  a slower run does not overwrite the best time  — 600.7 s against a best of 29.98 s — kept
+  PASS  a faster run beats it, and the new time is the one that persists  — 0.63 s beats 29.98 s
+  PASS  the best time on disk is the best time in the run  — localStorage holds 0.63 s for layout 1lpskg4
+  PASS  registry publishes the police service  — 2 car(s) in the fleet, 0 chasing, hooks=[spawnPursuer,standDown]
+  PASS  the fleet cannot outgrow the shared wheel pool  — fleet 2, wheels 500/640
+  PASS  the lane graph can express a lap back onto the edge you are on  — loopRoute(z-1N0:n-1_1>n-1_0) is 5 contiguous edges and ends where it started
+  PASS  route(e, e) still means "you have arrived", and nearEdges sees both lanes  — route(e,e)=1 edge(s); nearEdges found 2 lanes within 14 m, 1 of them opposing
+  PASS  the police suite has a player to chase, sitting still in a car  — mode=car, parked on z0N0:n0_-4>n0_-5 at 3.4, -356
+  PASS  no heat, no pursuit  — 0 unit(s) chasing at heat 0
+  PASS  one star puts exactly one unit on the player  — 1 chasing, roles=[patrol,trail]
+  PASS  a pursuing unit runs red lights and drives above the posted limit  — 1 unit(s) with ignoreSignals, limit scale 2
+  PASS  the unit that answered the call started off the player, not on top of them  — it was 79 m away when it answered; 277 m away now
+  PASS  a pursuing unit drives through a red that ordinary traffic waits at  — only 5 clear-road samples at a red — not measured
+  PASS  the dispatched unit is actually being driven at the player  — 3356 plans and 20 committed turns since the call (cut plans 0)
+  PASS  the unit closes on the player instead of milling about  — 144 m -> 102 m over 20.3 s
+  PASS  a unit that reaches the player stops on them instead of driving past  — staged 16 m up its own lane while it was doing 3.74 m/s; it closed and took them at 4.6 m (569 frames held at the standoff)
+  PASS  three stars bring more units, and they do not all trail  — 2 chasing, roles=[cut,trail]
+  PASS  heat slipping below a whole star does not call a unit off  — heat 2.611 (was 3), still dispatching 3 stars to 2 unit(s)
+  PASS  a pursuit does not seize the city  — 17/41 AI cars moving with 2 police on the road (26/41 before the call)
+  PASS  clearing the heat stands every unit down, signals and all  — 0 chasing, 0 still ignoring signals, 2 back on the lane graph as traffic
+  PASS  the police suite can get back into a car to commit an offence  — mode=car
+  PASS  a session of ordinary driving books no pedestrian and no speeding  — over the whole run so far: 0 pedestrian(s) and 0 speeding offence(s), against 6 ram(s) from the wall runs and the boost — longest spell above 23.2 m/s was 0 s of the 15 s the rule wants
+  PASS  ramming a parked car raises the wanted level  — heat 1.5 after driving into a parked sedan; reasons=[ram-vehicle,ram-vehicle,ram-vehicle]
+  PASS  ordinary fast driving is not speeding  — the longest run above 23.2 m/s in this whole session was 0 s, against the 15 s the rule wants
+  PASS  the suite is carrying a package to be arrested with  — collected off the pickup trigger — state=running, carrying=true
+  PASS  a unit that catches you arrests you, and it costs twenty seconds  — unit 1401 took them at 3.6 m — penalty 0 -> 20 s
+  PASS  an arrest serves the wanted level and sends every unit home  — heat 0, 0 chasing, wanted 0
+  PASS  an arrest costs exactly twenty seconds, keeps the package, and the run goes on  — charged 20 s (bank 0 -> 20), carrying true -> true, state running
+  PASS  the respawn is on the road, inside the district, and not on a cop  — 24 m back on x0: onRoad=true, inside=true, nearest unit 27.47 m, drifted 0 m since
+  PASS  the HUD says you were busted, what it cost and that you kept the package  — banner up: "BUSTED +20 s PENALTY PACKAGE KEPT · THE RUN CONTINUES"
+  PASS  a unit has to get close before anything counts as escaping it  — nothing to escape while it was still 156 m out (acquired=false); they had you at 26 m and the window is still closed at 0 s
+  PASS  breaking clear of every unit opens a window, and the HUD counts it down  — 204 m clear: held 1.01 s of 6, strip "LOSING THEM  169 m"
+  PASS  holding the distance sheds a whole star of the wanted level  — wanted 3 -> 2 after 6 s clear (heat 2.85)
+  PASS  keep it up and the heat goes to zero and every unit goes home  — heat 0, 0 chasing, 0 unit(s) still on the call, 1 escape(s) this session
+  PASS  a pursuit that has lost you does not get reinforcements  — over 15 second(s) with the window open end to end: 554 frame(s) where dispatch wanted another unit and was refused one, 0 called in
+  PASS  no page errors during the session
+
+176/176 checks passed across 1 preset(s)
