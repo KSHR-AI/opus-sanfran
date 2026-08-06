@@ -1,0 +1,16 @@
+{
+  "name": "opus-sanfran",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A procedural third-person open-world game set in San Francisco.",
+  "license": "MIT",
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "pnpm@11.7.0",
+  "scripts": {
+    "build:mirage": "node tools/build-mirage.mjs",
+    "verify:mirage": "node tools/verify-mirage.mjs"
+  }
+}

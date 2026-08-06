@@ -1,5 +1,7 @@
 tools/node_modules/
 node_modules/
+.pnpm-store/
+dist/
 .DS_Store
 *.log
 

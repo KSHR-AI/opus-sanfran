@@ -55,7 +55,7 @@ async function autoindex(dirAbs, urlPath) {
 }
 
 /**
- * @param {{ root?: string, port?: number, host?: string }} opts
+ * @param {{ root?: string, port?: number, host?: string, autoindex?: boolean }} opts
  * @returns {Promise<{ port:number, url:string, server:import('node:http').Server, close:()=>Promise<void> }>}
  */
 export function startStaticServer(opts = {}) {
@@ -84,6 +84,10 @@ export function startStaticServer(opts = {}) {
         if (fs.existsSync(indexFile)) {
           abs = indexFile;
           stat = await fsp.stat(abs);
+        } else if (opts.autoindex === false) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end(`404 directory listing disabled: ${url.pathname}`);
+          return;
         } else {
           const body = await autoindex(abs, url.pathname);
           res.writeHead(200, {
